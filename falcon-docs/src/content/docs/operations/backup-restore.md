@@ -20,12 +20,15 @@ Four things, in order of pain-if-lost:
 
 1. **`FALCON_MASTER_KEY`** (or the key file, for the `file` vault). With
    encryption enabled, **losing the master key loses all encrypted
-   footage** — there is no recovery path, and because the AAD is the
-   storage key ([../storage/encryption.md](../storage/encryption.md) D3),
-   sealed objects cannot even be re-homed under a different key without
-   decrypt-and-re-encrypt. Store the key in a secret manager or offline,
+   footage** — there is no recovery path. It wraps the data keys in the
+   database's `data_keys` table, so **losing the database loses the
+   footage too** ([../storage/encryption.md](../storage/encryption.md));
+   replace the key only through `falcon keys rotate`. Store the key in a
+   secret manager or offline,
    never alongside the backups it protects.
-2. **The SQLite database.** The one supported online method is:
+2. **The SQLite database** — **at least once per UTC day** when
+   encryption is on (see *The data-key window* below). The one supported
+   online method is:
 
    ```sql
    VACUUM INTO '/backup/falcon-YYYY-MM-DD.sqlite';
@@ -42,6 +45,35 @@ Four things, in order of pain-if-lost:
    encryption is on, so the backup medium needs no additional trust.
 4. **The config TOML** (and any env files feeding `FALCON_*` variables).
 
+### The data-key window
+
+Each camera's footage of a UTC day is sealed under that camera's data key
+for the day, and that key exists only in the database
+([../storage/encryption.md](../storage/encryption.md)). Falcon makes each
+key ahead: at boot, and then hourly, a provisioning pass stores the keys
+of today, tomorrow and the day after for every camera, and a camera's
+first seal of a day stores that day's and the next day's. Passes are not
+aligned to midnight, so the last pass before a snapshot taken during day
+D ran on D or late on D−1, and either way stored the keys of D and D+1.
+So a snapshot of a running server taken during day D holds every key for
+D and D+1, for every camera that existed at the last pass before it
+(passes start hourly).
+
+Restoring that snapshot opens all footage sealed through the end of
+D+1. Footage sealed **on D+2 or later** — on this host or in its
+replicas — needs a key the snapshot lacks and is lost for good. So is
+the footage of a camera added less than an hour before the snapshot
+(after the last pass before it) that it sealed after the snapshot on a
+day whose key none of its seals before the snapshot made: such a camera
+holds only the keys its own seals made, each seal day's and the next. If
+it sealed on D before the snapshot, it loses nothing through D+1; if it
+had not sealed yet, it loses its D and D+1 footage. A pass that fails is logged as
+a warning and retried an hour later; until one succeeds, the window is
+the last successful pass's. Hence the daily backup: with one each day, a
+restore loses no footage the object backup holds, beyond those
+exceptions. Keys are never deleted, so a newer snapshot opens everything
+an older one did.
+
 ### Restore order
 
 Key → config → database → objects → start → verify:
@@ -52,8 +84,8 @@ Key → config → database → objects → start → verify:
 4. Restore the object store root/bucket.
 5. Start Falcon. Boot runs migrations and `quick_check`; a corrupt
    snapshot fails here, loudly.
-6. `curl /health/ready` — `database`, `storage` (and `disk`) checks must
-   all be `ok`.
+6. `curl :9464/readyz` — the `cameras`, `database` and `storage` checks
+   must all be `ok`.
 
 ### Consistency after a partial restore
 
@@ -78,16 +110,16 @@ never resurrects deleted footage.
 
 | Failure | Handled by | How |
 |---|---|---|
-| Process crash / panic | **Falcon + orchestrator** | `panic = "abort"` (release profile); any supervised task death trips whole-process shutdown ([../architecture.md](../architecture.md) D5); the orchestrator restarts (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
+| Process crash / panic | **Falcon + orchestrator** | `panic = "unwind"` (release profile); a panicking or failing task is restarted alone with jittered backoff and the process keeps running (adr/0054); a process that dies outright is restarted by the orchestrator (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
 | Camera flaps | **Falcon** | supervisor reconnect loop with exponential backoff ([../stream/supervision.md](../stream/supervision.md)) |
 | Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget`, async replicas ([../storage/redundancy.md](../storage/redundancy.md)) |
-| Disk filling up | **Falcon (signal) + operator (action)** | disk gauges + readiness `disk` watermark ([../storage/interface.md](../storage/interface.md)); readiness is the alert channel, recording continues best-effort ([../api/http.md](../api/http.md) D5); freeing space / retention tuning is the operator's move |
+| Disk filling up | **Falcon (signal) + operator (action)** | disk gauges and below-watermark eviction ([../storage/interface.md](../storage/interface.md)); the gauges are the alert channel, `/readyz` never checks disk (adr/0017), recording continues best-effort; freeing space / retention tuning is the operator's move |
 | Filesystem remounted read-only / ENOSPC on write | **Falcon (signal)** | classified as `MediaCondition` → `falcon_storage_media_condition_total` + warn; writes fail over to fallbacks if configured, else the camera chain retries with backoff |
 | SQLite file corruption | **Falcon (detect) + operator (restore)** | boot `quick_check` refuses to start and names this runbook; restore the DB snapshot — segment bytes are unaffected |
 | Corrupted/tampered segment bytes | **Falcon (detect)** | with encryption on, every read is Poly1305-authenticated — corrupt bytes fail loudly (`OpenFailed`), never play garbage ([../storage/encryption.md](../storage/encryption.md)) |
 | Disk/hardware redundancy | **Admin** | RAID/ZFS/battery-backed storage; Falcon's fallbacks/replicas complement, not replace, device redundancy |
-| Memory corruption | **Admin (ECC) + Falcon (containment)** | ECC RAM is the real defense; Falcon's containment is `panic = "abort"` + fail-fast restart + authenticated reads + boot `quick_check` — corrupt state dies with the process instead of persisting |
-| Power loss | **Falcon (bounded window) + admin (hardware)** | segment bytes fsync on close (A1) **and** every SQLite commit fsyncs the WAL (`synchronous=FULL`, A3) — a committed segment row and its bytes both survive; what dies is the in-flight segment per camera (never committed), and a segment whose bytes landed but whose row-insert had not yet committed is reconciled by the orphan sweeper ([../stream/retention.md](../stream/retention.md)). Admin still owns UPS and honest drive write caches — an fsync a disk lies about is below every software layer |
+| Memory corruption | **Admin (ECC) + Falcon (containment)** | ECC RAM is the real defense; Falcon's containment is per-task restart + authenticated reads + boot `quick_check` — a task's corrupt in-memory state dies with the task instead of persisting |
+| Power loss | **Falcon (bounded window) + admin (hardware)** | a sealed chunk is fsynced on upload; the open chunk lives in the never-fsynced spool and SQLite runs `synchronous=NORMAL` (adr/0036) — a power loss can lose the open chunk's tail and the commits since the last checkpoint, and boot chunk recovery keeps the fragments whose bytes survived whole and seals them; an uploaded object whose row was rolled back is reconciled by the orphan sweeper ([../stream/retention.md](../stream/retention.md)). Admin still owns UPS and honest drive write caches — an fsync a disk lies about is below every software layer |
 | TLS, network policy | **Admin** | reverse proxy + firewall ([reverse-proxy.md](reverse-proxy.md)) |
 
 ### Reliability targets
@@ -102,14 +134,14 @@ the committed baseline is
 
 | Target | Value | Measured (baseline above: 5 × SIGKILL under load, 4 cams @ 30 fps, NVMe) |
 |---|---|---|
-| Crash-to-ready | **≤ 30 s** from process exit to `/health/ready` 200 | max **0.052 s**, mean 0.052 s over 5 post-kill restarts; `quick_check` ok 5/5 |
+| Crash-to-ready | **≤ 30 s** from process exit to `/readyz` 200 | max **0.052 s**, mean 0.052 s over 5 post-kill restarts; `quick_check` ok 5/5 |
 | Bounded footage loss per crash | **at most the one in-flight segment per camera** — ≤ `max_segment_duration` = **8 s** ([../stream/recording.md](../stream/recording.md)) | rows-without-bytes and bytes-without-rows both **0** in every iteration (bound: ≤ 1 per camera); the in-flight segment buffer dies whole — bytes and row together — so the loss is exactly the unsealed tail |
 | Recording availability | **≥ 99.9 %** of wall-clock time per camera per 30-day window, excluding planned restarts and camera-side outages | the gap query below; no 30-day production window has been recorded against it yet |
 
 The measured column is evidence about **process crash only** (SIGKILL —
-the kernel still flushes every completed write). Power-loss durability of
-the metadata plane holds by `synchronous=FULL` semantics (A3), not by
-measurement — the residual fault-injection confirmation is
+the kernel still flushes every completed write). Power-loss durability
+rests on boot chunk recovery under `synchronous=NORMAL` (adr/0036), not
+on measurement — the residual fault-injection confirmation is
 [benchmarks.md](benchmarks.md) V2 — and neither number above may be
 quoted as a power-loss guarantee.
 
@@ -144,7 +176,7 @@ SELECT camera_id,
 FROM gaps GROUP BY camera_id;
 ```
 
-The window must not exceed the camera's `retention_days` (default 7) —
+The window must not exceed the camera's `recording.continuous_days` (default 7) —
 the retention sweeper deletes older rows, and a swept row is not a gap.
 With retention shorter than 30 days, run the query per retention window
 and accumulate. Live, the same signal is
@@ -152,7 +184,7 @@ and accumulate. Live, the same signal is
 2 × `max_segment_duration` while the camera is healthy — usable as an
 alert rule on any Prometheus setup scraping `/metrics`.
 
-What crash-to-ready **does** cover: process exit (panic/abort, SIGKILL,
+What crash-to-ready **does** cover: process exit (abort, SIGKILL,
 OOM kill, host reboot) through orchestrator restart, migrations, boot
 `PRAGMA quick_check` ([../db/repositories.md](../db/repositories.md) D8),
 storage probe, and camera supervisor start. What it **does not** cover:
@@ -161,13 +193,15 @@ party), first-boot model loading for CV, and restore from backup — a
 restore is a human procedure, not a recovery-time target.
 
 What the 8 s loss bound **does** cover: frames buffered in the recorder's
-`SegmentBuffer` that had not yet been flushed and sealed. Once a segment
-is written it is fsynced by default (`storage.fsync_on_write`, A1), and
-once its row commits, the commit itself is fsynced (`synchronous=FULL`,
-A3) — so the bound holds for **power loss as well as process crash**: a
-committed segment survives on both planes, and the loss is the one
-in-flight segment per camera. The bound does **not** cover a disk whose
-write cache acknowledges flushes it has not performed — battery-backed or
+`SegmentBuffer` that had not yet been flushed into a fragment, on a
+**process crash** — a fragment appended to the spool survives it in the
+page cache, and boot chunk recovery seals it. Under **power loss** the
+bound widens to the open chunk (adr/0036): the spool is never fsynced and
+SQLite runs `synchronous=NORMAL` (A3), so a camera can lose up to
+`storage.chunk_duration` (60 s by default) of footage that had not been
+sealed. A sealed chunk is fsynced on upload (`storage.fsync_on_write`,
+A1) and survives. The bound does **not** cover a disk whose write cache
+acknowledges flushes it has not performed — battery-backed or
 honest-flush storage is the admin's half of the failure model above.
 
 The three targets compose to a single operator-facing statement: an
@@ -218,44 +252,44 @@ recorder is capturing again inside half a minute.
 
 ## Assumptions
 
-- **A1 — Segment fsync is on by default; the SQLite plane matches it.**
-  Filesystem segment writes fsync file + parent directory on close
+- **A1 — A sealed chunk is fsynced; the open chunk and the WAL tail are
+  not.** Filesystem writes fsync file + parent directory on close
   (`storage.fsync_on_write`, default `true`,
-  [../storage/backends.md](../storage/backends.md)), so a completed
-  segment survives power loss; opting out (`false`) restores the
-  page-cache window for flash-wear-sensitive installs. SQLite runs
-  `synchronous = FULL` in WAL
-  ([../db/repositories.md](../db/repositories.md) D1), so a committed
-  row is fsynced too — the two planes now make the same durability
-  promise (A3). This resolves the configurable-fsync ask tracked as
+  [../storage/backends.md](../storage/backends.md)), once per sealed
+  chunk; opting out (`false`) restores the page-cache window for
+  flash-wear-sensitive installs. The open chunk lives in the never-fsynced
+  spool and SQLite runs `synchronous = NORMAL` in WAL
+  ([../db/repositories.md](../db/repositories.md) D1), so the open chunk
+  and the commits since the last checkpoint are the power-loss window,
+  which boot chunk recovery reconciles (A3). This resolves the
+  configurable-fsync ask tracked as
   [#5](https://github.com/justin13888/Falcon/issues/5).
 - **A2** — Backups are taken from the deployment's persistent volume
   ([deployment.md](deployment.md) A1); the memory storage backend is
   dev-only and has nothing to back up.
-- **A3 — `synchronous=FULL` closes the WAL tail-loss window; the loss
-  bound holds under power loss by design.** The pool ran
-  `synchronous = NORMAL` in WAL mode until this was reconciled: under
-  NORMAL, SQLite does **not** fsync the WAL on every commit (it syncs at
-  checkpoints), so a power loss or host-level hard reset — not a process
-  crash — could lose recently committed transactions the application was
-  told had succeeded. Because segment *bytes* are fsynced on close (A1)
-  while their *rows* were not, the asymmetry produced bytes-without-row:
-  footage physically on disk, permanently invisible to the API, and
-  eventually deleted by the orphan sweeper. The resolution taken is
-  `synchronous = FULL` on every pool connection
-  ([../db/repositories.md](../db/repositories.md) D1) — one fsync per
-  commit, ~6/s at 50 cameras, trivial on the SSD the metadata plane
-  belongs on. With it, the power-loss failure mode collapses into the
-  designed divergence model: a committed segment row survives; the
-  remaining window is, per camera, the in-flight segment whose row was
-  never committed — bytes-without-row that the **orphan sweeper
-  reconciles as designed**
-  ([../stream/retention.md](../stream/retention.md)) instead of a lost
-  committed write. This holds by SQLite's documented FULL semantics, not
-  by measurement (no fault-injection rig has demonstrated it end to
-  end, [benchmarks.md](benchmarks.md) V2); it assumes fsync reaches
-  stable media — a drive cache that lies about flushes is the admin's
-  problem in the failure model above, below every software layer.
+- **A3 — Power-loss loss is bounded by boot chunk recovery, not by
+  `synchronous=FULL`** (adr/0036, which reverses the earlier `FULL`
+  choice). Under `NORMAL`, SQLite does not fsync the WAL at every commit,
+  so a power loss can roll back commits since the last checkpoint, and
+  the spool can lose its unsynced tail. Neither leaves a row naming
+  missing bytes: at boot, before any camera starts, every chunk still
+  `open` is reconciled — the fragments wholly inside the bytes that
+  survived are kept, the index rows past them deleted, and the rest
+  sealed ([../stream/recording.md](../stream/recording.md)). A sealed
+  chunk whose `sealed` mark was rolled back is re-marked from its stored
+  object; an uploaded object whose row was rolled back entirely is
+  reconciled by the orphan sweeper
+  ([../stream/retention.md](../stream/retention.md)). The window is, per
+  camera, at most the open chunk. This holds by design, not by
+  measurement (no fault-injection rig has demonstrated it end to end,
+  [benchmarks.md](benchmarks.md) V2); it assumes fsync reaches stable
+  media — a drive cache that lies about flushes is the admin's problem
+  in the failure model above, below every software layer.
+
+- **A4 — Database backups run at least daily when encryption is on.**
+  Data keys are made one UTC day ahead, so a snapshot opens footage
+  sealed through the end of the day after it was taken, and no later
+  (*The data-key window*).
 
 ## Current deviations
 

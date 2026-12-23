@@ -3,19 +3,17 @@
 //! `ort` is built with `load-dynamic` (workspace manifest), so it resolves
 //! `libonnxruntime.so` with `dlopen` the first time an ORT API is touched.
 //! That path has **no error return**: `ort` panics inside `lib_handle()` when
-//! the library cannot be loaded, and the release profile sets
-//! `panic = "abort"` — so a missing runtime aborts the process outright,
-//! with no typed error, no `SystemHealth` transition, and no graceful
-//! shutdown. The one honest log line an operator would get is a panic
-//! message naming a path.
+//! the library cannot be loaded — so a missing runtime is a panic, with no
+//! typed error and no `SystemHealth` transition, that supervision contains
+//! and restarts into the same panic (adr/0054). The one honest log line an
+//! operator would get is a panic message naming a path.
 //!
 //! This module closes that hole by checking the library is present *before*
 //! any ORT session is constructed, and turning its absence into an ordinary
 //! [`CvError`] that the composition root aborts on cleanly, naming the
-//! remedy. It deliberately mirrors the staged host-prerequisite check in
-//! [`crate::decoder::nvdec`]: same `LD_LIBRARY_PATH`-plus-standard-dirs
-//! search, same injectable paths so the failure is unit-testable on a
-//! machine that does have the runtime installed.
+//! remedy. It searches `LD_LIBRARY_PATH` plus the standard library
+//! directories, through injectable paths so the failure is unit-testable on
+//! a machine that does have the runtime installed.
 //!
 //! It is a *presence* check, not a load: performing a real `dlopen` would
 //! need `unsafe`, which is forbidden workspace-wide (philosophy.md T2). A
@@ -25,6 +23,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use falcon_core::ExecutionProvider;
 
 use crate::error::CvError;
 
@@ -198,6 +198,121 @@ pub(crate) fn ort_environment() -> Result<&'static ort::environment::Environment
     Ok(ENVIRONMENT.get_or_init(|| environment))
 }
 
+/// How a detector session runs (adr/0012-inference-runtime-models.pkl).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTuning {
+    pub provider: ExecutionProvider,
+    /// OpenVINO `device_type`: `CPU`, `GPU`, `AUTO`.
+    pub openvino_device: String,
+    /// ONNX Runtime intra-op threads: the inference pool's core budget.
+    pub intra_threads: usize,
+}
+
+impl Default for SessionTuning {
+    fn default() -> Self {
+        Self {
+            provider: ExecutionProvider::Auto,
+            openvino_device: "AUTO".to_string(),
+            intra_threads: 1,
+        }
+    }
+}
+
+/// The execution provider a session was built on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderChoice {
+    OpenVino,
+    Cpu,
+}
+
+impl ProviderChoice {
+    /// Stable name for logs and metric labels.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenVino => "openvino",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// Which provider to try first, given whether the loaded runtime offers
+/// OpenVINO.
+///
+/// # Errors
+///
+/// [`CvError::ProviderUnavailable`] when OpenVINO is required and absent.
+pub(crate) fn resolve_provider(
+    requested: ExecutionProvider,
+    openvino_available: bool,
+) -> Result<ProviderChoice, CvError> {
+    match (requested, openvino_available) {
+        (ExecutionProvider::Cpu, _) | (ExecutionProvider::Auto, false) => Ok(ProviderChoice::Cpu),
+        (ExecutionProvider::Auto | ExecutionProvider::Openvino, true) => {
+            Ok(ProviderChoice::OpenVino)
+        }
+        (ExecutionProvider::Openvino, false) => Err(CvError::ProviderUnavailable(
+            "detection.execution_provider = \"openvino\", but the loaded ONNX Runtime was built \
+             without the OpenVINO execution provider; install an OpenVINO-enabled onnxruntime or \
+             set it to \"auto\" or \"cpu\""
+                .into(),
+        )),
+    }
+}
+
+/// The graph optimisation every tuned session runs with.
+pub(crate) const SESSION_OPTIMIZATION: ort::session::builder::GraphOptimizationLevel =
+    ort::session::builder::GraphOptimizationLevel::All;
+
+/// Build a session for `path` on the provider `tuning` selects, with the
+/// CPU provider's threads set to the pool's budget. Under `auto`, an
+/// OpenVINO registration that fails falls back to the CPU provider.
+///
+/// # Errors
+///
+/// [`CvError::Ort`] when ONNX Runtime cannot build the session, and
+/// [`CvError::ProviderUnavailable`] when OpenVINO is required and absent.
+pub(crate) fn tuned_session(
+    path: &Path,
+    tuning: &SessionTuning,
+) -> Result<(ort::session::Session, ProviderChoice), CvError> {
+    use ort::ep::ExecutionProvider as _;
+    use ort::session::Session;
+
+    let environment = ort_environment()?;
+    let builder = || -> Result<ort::session::builder::SessionBuilder, CvError> {
+        Ok(Session::builder(environment)?
+            .with_optimization_level(SESSION_OPTIMIZATION)
+            .map_err(ort::Error::from)?
+            .with_intra_threads(tuning.intra_threads.max(1))
+            .map_err(ort::Error::from)?)
+    };
+    let openvino_available = ort::ep::OpenVINO::is_available().unwrap_or(false);
+    match resolve_provider(tuning.provider, openvino_available)? {
+        ProviderChoice::OpenVino => {
+            let openvino = ort::ep::OpenVINO::default()
+                .with_device_type(&tuning.openvino_device)
+                .with_num_threads(tuning.intra_threads.max(1))
+                .build()
+                .error_on_failure();
+            let attempt = builder()?
+                .with_execution_providers([openvino])
+                .map_err(ort::Error::from)
+                .and_then(|mut b| b.commit_from_file(path));
+            match attempt {
+                Ok(session) => Ok((session, ProviderChoice::OpenVino)),
+                Err(e) if tuning.provider == ExecutionProvider::Auto => {
+                    tracing::warn!(error = %e,
+                        "OpenVINO execution provider failed to load the model; using the CPU provider");
+                    Ok((builder()?.commit_from_file(path)?, ProviderChoice::Cpu))
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+        ProviderChoice::Cpu => Ok((builder()?.commit_from_file(path)?, ProviderChoice::Cpu)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +410,56 @@ mod tests {
         // pins that the default name is what gets searched for.
         let probe = OrtRuntimeProbe::with_paths(None, None, vec![]);
         assert_eq!(probe.requested(), PathBuf::from(DEFAULT_DYLIB_NAME));
+    }
+
+    /// adr/0012: OpenVINO when the runtime has it, the CPU provider
+    /// otherwise; `openvino` refuses to start without it; `cpu` never tries.
+    #[test]
+    fn provider_selection_follows_the_configuration() {
+        use ExecutionProvider::{Auto, Cpu, Openvino};
+        assert_eq!(
+            resolve_provider(Auto, true).unwrap(),
+            ProviderChoice::OpenVino
+        );
+        assert_eq!(resolve_provider(Auto, false).unwrap(), ProviderChoice::Cpu);
+        assert_eq!(resolve_provider(Cpu, true).unwrap(), ProviderChoice::Cpu);
+        assert_eq!(
+            resolve_provider(Openvino, true).unwrap(),
+            ProviderChoice::OpenVino
+        );
+        assert!(matches!(
+            resolve_provider(Openvino, false),
+            Err(CvError::ProviderUnavailable(_))
+        ));
+    }
+
+    /// A tuned CPU session builds on the runtime `ORT_DYLIB_PATH` names,
+    /// which must be the version deploy/Dockerfile ships. ort's session
+    /// builder always sets an automatic EP selection policy, and ONNX
+    /// Runtime 1.22 lists no EP devices for it to select from: it aborts
+    /// the process (or, without assertions, reads past an empty vector).
+    #[test]
+    #[ignore = "requires ORT_DYLIB_PATH to name the shipped ONNX Runtime"]
+    fn a_tuned_session_builds_on_the_shipped_runtime() {
+        ensure_ort_runtime().unwrap();
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/identity.onnx");
+        let tuning = SessionTuning {
+            provider: ExecutionProvider::Cpu,
+            ..SessionTuning::default()
+        };
+        let (session, provider) = tuned_session(&model, &tuning).unwrap();
+        assert_eq!(provider, ProviderChoice::Cpu);
+        assert_eq!(session.inputs().len(), 1);
+    }
+
+    /// ONNX Runtime 1.22 refuses `ORT_ENABLE_LAYOUT` ("graph_optimization_level
+    /// is not valid"), which ort maps `Level3` to; only `ORT_ENABLE_ALL`
+    /// means full optimisation on every runtime ort's api-22 floor admits.
+    #[test]
+    fn sessions_optimise_at_a_level_every_runtime_accepts() {
+        assert_eq!(
+            ort::sys::GraphOptimizationLevel::from(SESSION_OPTIMIZATION),
+            ort::sys::GraphOptimizationLevel::ORT_ENABLE_ALL
+        );
     }
 }

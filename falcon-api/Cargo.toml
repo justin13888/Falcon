@@ -16,9 +16,6 @@ dev-noauth = []
 falcon-core = { workspace = true }
 falcon-storage = { workspace = true }
 falcon-db = { workspace = true }
-falcon-media = { workspace = true }
-falcon-ingest = { workspace = true }
-falcon-live = { workspace = true }
 falcon-vision = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
@@ -34,10 +31,16 @@ bytes = { workspace = true }
 http = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
+# `cookie`: the session cookie a login sets (adr/0005); no new dependency.
+kynos = { workspace = true, features = ["cookie"] }
 axum = { workspace = true }
+argon2 = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 tower-http = { workspace = true }
-async-graphql = { workspace = true }
-async-graphql-axum = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
 jsonwebtoken = { workspace = true }
 base64 = { workspace = true }
 parking_lot = { workspace = true }
@@ -45,18 +48,27 @@ arc-swap = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tokio-util = { workspace = true }
-# `tower::ServiceExt::oneshot` drives the router in tests/schema.rs.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# `TestClient`: drives the built service in-process and checks every
+# response against the document (`assert_conformance`).
+kynos = { workspace = true, features = ["test-util"] }
+# `tower::ServiceExt::oneshot` drives the axum host in-process.
 tower = { workspace = true, features = ["util"] }
 wiremock = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
 mockall = { workspace = true }
+proptest = { workspace = true }
 serde_json = { workspace = true }
 falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-record = { workspace = true }
+# The end-to-end test drives a synthetic camera through the real ingest,
+# muxer and recorder.
+falcon-ingest = { workspace = true }
+falcon-media = { workspace = true }
 falcon-vision = { workspace = true, features = ["mocks"] }
+# The alert routes' tests send test notifications through the real engine.
+falcon-alerts = { workspace = true }
 testkit = { workspace = true }
 tracing-subscriber = { workspace = true }
 

@@ -70,6 +70,7 @@ export default defineConfig({
           ["Server", "server"],
           ["Operations", "operations"],
           ["Cameras", "cameras"],
+          ["Reference", "reference"],
           ["Project", "project"],
         ].map(([label, directory]) => ({ label, items: [{ autogenerate: { directory } }] })),
         {

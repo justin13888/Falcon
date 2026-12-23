@@ -3,17 +3,15 @@
 use std::sync::Arc;
 
 use falcon_core::{
-    BroadcastEventBus, DecodeBackend, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
-    spawn_supervised, spawn_supervised_unit,
+    BroadcastEventBus, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
+    spawn_supervised,
 };
 use falcon_db::{DbError, Pool, Repositories, SystemEventSeverity};
 use falcon_media::VideoCodec;
 use falcon_storage::StorageError;
 use falcon_vision::{
-    AnalysisCapability, AudioStreamSpec, CvError, DecodeBackendSelection, G711Law, LumaDeltaConfig,
-    LumaDeltaGate,
+    AnalysisCapability, AudioStreamSpec, CvError, G711Law, LumaDeltaConfig, LumaDeltaGate,
 };
-use futures::StreamExt as _;
 use url::Url;
 
 use super::WiringError;
@@ -21,13 +19,12 @@ use super::wire_api::resolve_public_origin;
 use super::wire_db::record_health_events;
 use super::wire_models::{analyzer_audio_frame, build_audio_rig};
 use super::wire_motion::{
-    MotionGateDirectory, analysis_capability_from_decoder, build_onvif_motion_source,
-    resolve_motion_zones, select_motion_gate,
+    MotionGateDirectory, analysis_capability_from_decoder, camera_motion, resolve_motion_zones,
+    select_motion_gate,
 };
-use super::wire_vision::publish_decode_backend_health;
 
 /// S43: a `SystemHealth` bus event lands as a `system_events` row with
-/// the pinned severity mapping, making the GraphQL `systemHealth` query
+/// the pinned severity mapping, making `GET /api/system/health-events`
 /// observe live degradations ([core/event-bus] convention).
 #[tokio::test]
 async fn health_recorder_persists_system_health_events() {
@@ -72,21 +69,31 @@ async fn health_recorder_persists_system_health_events() {
     assert_eq!(row.message, "deferred queue overflow");
 }
 
-/// Mirrors the wiring pattern: a long-running task that exits early (a
-/// dead retention sweeper / CV scheduler) must trip the shared root token
-/// so the whole process winds down rather than running half-alive
-/// ([architecture] D5, [core/shutdown] D1).
-#[tokio::test]
-async fn dead_supervised_task_trips_root_token() {
+/// Mirrors the wiring pattern: a long-running task that dies (a retention
+/// sweeper, a CV scheduler) is made again and run again, and the process
+/// keeps running ([core/shutdown] D1, adr/0054).
+#[tokio::test(start_paused = true)]
+async fn a_dead_supervised_task_restarts_without_tripping_the_root() {
     let shutdown = GracefulShutdown::new();
-    let handle = spawn_supervised("sweeper-like", shutdown.clone(), async {
-        Err::<(), &str>("sweeper died")
+    let (restarted_tx, restarted_rx) = tokio::sync::oneshot::channel();
+    let mut restarted_tx = Some(restarted_tx);
+    let mut runs = 0u32;
+    let handle = spawn_supervised("sweeper-like", shutdown.clone(), move || {
+        runs += 1;
+        if runs == 2
+            && let Some(tx) = restarted_tx.take()
+        {
+            let _ = tx.send(());
+        }
+        async { Err::<(), &str>("sweeper died") }
     });
-    let _ = handle.await;
+    restarted_rx.await.unwrap();
     assert!(
-        shutdown.is_shutting_down(),
-        "a supervised task exit must trip the root token"
+        !shutdown.is_shutting_down(),
+        "a supervised task's death must not trip the root token"
     );
+    shutdown.trigger();
+    handle.await.unwrap();
 }
 
 /// Mirrors the post-serve drain: supervised tasks that honor their child
@@ -98,13 +105,12 @@ async fn drain_joins_cancellation_aware_tasks_within_timeout() {
     let mut handles = Vec::new();
     for _ in 0..3 {
         let token = shutdown.child_token();
-        handles.push(spawn_supervised_unit(
-            "worker",
-            shutdown.clone(),
+        handles.push(spawn_supervised("worker", shutdown.clone(), move || {
+            let token = token.clone();
             async move {
                 token.cancelled().await;
-            },
-        ));
+            }
+        }));
     }
     shutdown.trigger();
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
@@ -125,6 +131,70 @@ fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
     // honest error must not pretend a config file was read.
     assert!(!msg.contains("storage.primary"), "{msg}");
     assert!(!msg.contains("read configuration file"), "{msg}");
+}
+
+/// The master key is read while the storage stack is built, so a key that
+/// cannot be used fails boot before `/startupz` reports `keys` done
+/// (adr/0017), instead of failing the first recording.
+#[tokio::test]
+async fn storage_build_reads_the_master_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("master.key");
+    let mut config = testkit::ConfigBuilder::in_memory().build();
+    config.storage.encryption = falcon_core::EncryptionConfig {
+        enabled: true,
+        key_vault: falcon_core::KeyVaultConfig::File { path: key.clone() },
+    };
+    let infra = testkit::TestInfra::new().await.unwrap();
+
+    std::fs::write(&key, [7u8; 31]).unwrap();
+    let Err(err) = super::wire_storage::build_storage(&config, &infra.repos).await else {
+        panic!("a 31-byte key must fail the storage build");
+    };
+    assert!(matches!(err, WiringError::Storage(_)), "{err}");
+
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    assert!(
+        super::wire_storage::build_storage(&config, &infra.repos)
+            .await
+            .is_ok()
+    );
+}
+
+/// A master key replaced without `falcon keys rotate` does not wrap the
+/// stored data keys: boot fails naming the command, rather than every read
+/// of old footage failing later (adr/0051).
+#[tokio::test]
+async fn storage_build_refuses_a_master_key_that_does_not_wrap_the_data_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("master.key");
+    let mut config = testkit::ConfigBuilder::in_memory().build();
+    config.storage.encryption = falcon_core::EncryptionConfig {
+        enabled: true,
+        key_vault: falcon_core::KeyVaultConfig::File { path: key.clone() },
+    };
+    let infra = testkit::TestInfra::new().await.unwrap();
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    let stack = super::wire_storage::build_storage(&config, &infra.repos)
+        .await
+        .unwrap();
+    let chunk = falcon_storage::StorageKey::new("cameras/c/chunk").unwrap();
+    stack.media.begin(&chunk).await.unwrap();
+    stack
+        .media
+        .append(
+            &chunk,
+            falcon_core::CameraId::new(),
+            bytes::Bytes::from_static(b"f"),
+        )
+        .await
+        .unwrap();
+
+    std::fs::write(&key, [8u8; 32]).unwrap();
+    let Err(err) = super::wire_storage::build_storage(&config, &infra.repos).await else {
+        panic!("a key that wraps no stored data key must fail the storage build");
+    };
+    assert!(err.to_string().contains("falcon keys rotate"), "{err}");
 }
 
 fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {
@@ -170,71 +240,18 @@ fn explicit_public_origin_always_wins_even_for_wildcard_bind() {
     assert_eq!(origin.as_str(), "https://falcon.example.com/");
 }
 
-/// S62: an `auto` fallback degrades `cv:decode` with the probe reason as
-/// the detail — the standing, never-recovering degradation pinned in
-/// [core/event-bus] and [cv/pipeline] "Observability of backend state".
-#[tokio::test]
-async fn decode_fallback_degrades_cv_decode_with_reason() {
-    use falcon_core::{EventPayload, HealthStatus};
-
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
-    let mut sub = bus.subscribe();
-
-    let probe_reason = "nvdec probe failed at stage `kernel-driver`: no NVIDIA kernel driver";
-    let selection = DecodeBackendSelection {
-        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
-        backend: "openh264",
-        fallback_reason: Some(probe_reason.to_owned()),
-    };
-    publish_decode_backend_health(DecodeBackend::Auto, &selection, &bus);
-
-    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
-        .await
-        .expect("event within deadline")
-        .expect("bus open");
-    let EventPayload::SystemHealth(h) = &evt.payload else {
-        panic!("expected SystemHealth, got {:?}", evt.payload);
-    };
-    assert_eq!(h.component, "cv:decode");
-    assert_eq!(h.status, HealthStatus::Degraded);
-    let detail = h.detail.as_deref().expect("degradation carries a detail");
-    assert!(detail.contains(probe_reason), "{detail}");
-    assert!(detail.contains("openh264"), "{detail}");
-    assert!(detail.contains("until restart"), "{detail}");
+/// The shared keyframe decoder is the timed CPU backend: H.264 only, so
+/// an H.265 camera's motion gate fails open (adr/0013).
+#[test]
+fn keyframe_decoder_is_timed_openh264_with_h264_only_capability() {
+    let decoder = super::wire_vision::keyframe_decoder();
+    assert_eq!(decoder.name(), "openh264");
+    let capability = analysis_capability_from_decoder(&decoder);
+    assert_eq!(capability.backend, "openh264");
+    assert_eq!(capability.codecs, vec![VideoCodec::H264]);
 }
 
-/// S62: a non-fallback selection publishes `cv:decode` Up naming the
-/// backend, so the selected backend is admin-visible beyond boot logs
-/// ([server/wiring] step 7a "either outcome publishes").
-#[tokio::test]
-async fn decode_selection_without_fallback_publishes_up() {
-    use falcon_core::{EventPayload, HealthStatus};
-
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
-    let mut sub = bus.subscribe();
-
-    let selection = DecodeBackendSelection {
-        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
-        backend: "openh264",
-        fallback_reason: None,
-    };
-    publish_decode_backend_health(DecodeBackend::Cpu, &selection, &bus);
-
-    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
-        .await
-        .expect("event within deadline")
-        .expect("bus open");
-    let EventPayload::SystemHealth(h) = &evt.payload else {
-        panic!("expected SystemHealth, got {:?}", evt.payload);
-    };
-    assert_eq!(h.component, "cv:decode");
-    assert_eq!(h.status, HealthStatus::Up);
-    let detail = h.detail.as_deref().expect("selection detail");
-    assert!(detail.contains("openh264"), "{detail}");
-    assert!(detail.contains("decode.backend = cpu"), "{detail}");
-}
-
-/// Stand-in for the step-7a selection in gate-selection tests: the CPU
+/// Stand-in for the keyframe decoder in gate-selection tests: the CPU
 /// backend's capability (H.264 only, cv/pipeline.md D7).
 fn cpu_capability() -> AnalysisCapability {
     AnalysisCapability {
@@ -261,14 +278,17 @@ fn analysis_capability_mirrors_decoder_supports() {
 }
 
 #[test]
-fn motion_gating_on_selects_luma_delta_gate() {
-    // `cameras.*.motion_gating = true` selects the production
+fn motion_mode_selects_luma_delta_gate() {
+    // A camera whose recording settings use motion mode gets the production
     // `LumaDeltaGate` built from the camera's thresholds; the
     // `PayloadDeltaGate` stand-in is never reachable from config
     // ([stream/recording] Design, [server/wiring] matrix).
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         ..cfg
     };
     let selected = select_motion_gate(&cfg, &cpu_capability());
@@ -284,10 +304,13 @@ fn motion_gating_on_selects_luma_delta_gate() {
 /// device-backed gate in hand for the moment analysis turns out to be
 /// impossible ([stream/recording] D11 handover).
 #[test]
-fn onvif_events_with_motion_gating_selects_the_composite() {
+fn onvif_events_with_motion_mode_selects_the_composite() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         onvif_events: true,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
@@ -297,7 +320,9 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
     assert!(selected.luma.is_some());
     assert!(selected.onvif.is_some());
     assert!(
-        build_onvif_motion_source(&cfg, &selected).is_some(),
+        camera_motion(&cfg, &cpu_capability(), false)
+            .onvif_source(&cfg)
+            .is_some(),
         "an opted-in camera with an endpoint must get a driver"
     );
 }
@@ -306,10 +331,9 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
 /// the shape that gives a camera Falcon cannot decode real gating
 /// instead of unconditional recording.
 #[test]
-fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
+fn onvif_events_without_motion_mode_selects_the_onvif_gate() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: false,
         onvif_events: true,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
@@ -320,12 +344,105 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
     assert!(selected.onvif.is_some());
 }
 
+/// adr/0035: one subscription serves the recording gates and the analysis
+/// trigger, so a device motion edge reaches all of them.
+#[test]
+fn the_onvif_subscription_also_drives_the_analysis_trigger() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        onvif_events: true,
+        motion_source: falcon_core::MotionSource::Onvif,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..cfg
+    };
+    let motion = camera_motion(&cfg, &cpu_capability(), true);
+    let device = motion
+        .device
+        .clone()
+        .expect("an onvif motion source gets a trigger");
+    let sink = motion.onvif_sink.clone().unwrap();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    sink.motion(true, jiff::Timestamp::now());
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Motion);
+    sink.feed_lost();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    assert!(motion.onvif_source(&cfg).is_some());
+}
+
+/// The camera chain takes its analyzer's device and its pull-point sink
+/// from one `camera_motion`: for every source that reads the device, with
+/// or without a visual gate, the analyzer's device is the one the driver
+/// delivers into, so an onvif or both camera never falls back to luma
+/// because its device was never fed.
+#[test]
+fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
+    use falcon_core::MotionSource;
+    use falcon_vision::{AnalysisMotion, DeviceVerdict};
+    for source in [MotionSource::Onvif, MotionSource::Both] {
+        for mode in [
+            falcon_core::RecordingMode::Continuous,
+            falcon_core::RecordingMode::Motion,
+        ] {
+            let cfg = falcon_core::CameraConfig {
+                recording: falcon_core::RecordingSettings {
+                    mode,
+                    ..falcon_core::RecordingSettings::default()
+                },
+                onvif_events: true,
+                motion_source: source,
+                onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+                ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+            };
+            let motion = camera_motion(&cfg, &cpu_capability(), true);
+            let analyzer = AnalysisMotion::new(cfg.motion_source, motion.device.clone());
+            let device = match &analyzer {
+                AnalysisMotion::Onvif(d) | AnalysisMotion::Both(d) => d.clone(),
+                AnalysisMotion::Luma => panic!("{source:?} analysed as luma"),
+            };
+            motion
+                .onvif_sink
+                .as_ref()
+                .unwrap()
+                .motion(true, jiff::Timestamp::now());
+            assert_eq!(
+                device.verdict(),
+                DeviceVerdict::Motion,
+                "{source:?} mode={mode:?}: the driver's motion reaches the analyzer"
+            );
+        }
+    }
+
+    // A luma camera, or one the chain does not analyse, gets no trigger,
+    // while its subscription still serves the recording gates.
+    let onvif = falcon_core::CameraConfig {
+        onvif_events: true,
+        motion_source: MotionSource::Onvif,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let unanalysed = camera_motion(&onvif, &cpu_capability(), false);
+    assert!(unanalysed.device.is_none());
+    assert!(unanalysed.onvif_sink.is_some());
+    let luma = falcon_core::CameraConfig {
+        motion_source: MotionSource::Luma,
+        ..onvif
+    };
+    assert!(
+        camera_motion(&luma, &cpu_capability(), true)
+            .device
+            .is_none()
+    );
+}
+
 /// No opt-in, no driver — the subscription is never opened speculatively.
 #[test]
 fn no_onvif_events_means_no_driver() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-    let selected = select_motion_gate(&cfg, &cpu_capability());
-    assert!(build_onvif_motion_source(&cfg, &selected).is_none());
+    assert!(
+        camera_motion(&cfg, &cpu_capability(), true)
+            .onvif_source(&cfg)
+            .is_none()
+    );
 }
 
 /// S65: `cameras.<label>.zones` reach the gate with each zone's
@@ -336,18 +453,23 @@ fn no_onvif_events_means_no_driver() {
 fn motion_zones_resolve_inherited_sensitivity() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         motion_sensitivity: 0.05,
         zones: vec![
             falcon_core::ZoneConfig {
                 name: "explicit".to_string(),
                 polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                 sensitivity: Some(0.015),
+                ..falcon_core::ZoneConfig::default()
             },
             falcon_core::ZoneConfig {
                 name: "inherits".to_string(),
                 polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
                 sensitivity: None,
+                ..falcon_core::ZoneConfig::default()
             },
         ],
         ..cfg
@@ -367,8 +489,8 @@ fn motion_zones_resolve_inherited_sensitivity() {
 }
 
 #[test]
-fn motion_gating_off_selects_always_record() {
-    // `false` selects the neutral gate, so recording is unconditional.
+fn no_motion_mode_selects_always_record() {
+    // Without motion mode the neutral gate marks every chunk as motion.
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let selected = select_motion_gate(&cfg, &cpu_capability());
     assert_eq!(selected.gate.name(), "always_record");
@@ -429,6 +551,85 @@ async fn audio_on_with_missing_model_selects_stub() {
     assert_eq!(rig.classifier.classes(), &falcon_vision::AudioClass::ALL);
 }
 
+/// Scores every window as a sure alarm and records each run's batch size.
+struct BatchSpyScorer {
+    framing: falcon_vision::YamnetConfig,
+    batches: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl falcon_vision::BatchAudioScorer for BatchSpyScorer {
+    fn score_batch(
+        &self,
+        windows: &[Vec<f32>],
+    ) -> Result<Vec<falcon_vision::ClassScores>, CvError> {
+        use falcon_vision::AudioClass;
+        self.batches.lock().unwrap().push(windows.len());
+        Ok(windows
+            .iter()
+            .map(|_| {
+                [
+                    (AudioClass::SharpSound, 0.0),
+                    (AudioClass::Alarm, 0.9),
+                    (AudioClass::GlassBreak, 0.0),
+                    (AudioClass::Speech, 0.0),
+                ]
+            })
+            .collect())
+    }
+
+    fn framing(&self) -> &falcon_vision::YamnetConfig {
+        &self.framing
+    }
+
+    fn name(&self) -> &'static str {
+        "batch-spy"
+    }
+}
+
+/// adr/0020: a present model's scorer is wrapped in the cross-camera
+/// batch scheduler, honouring `audio.max_batch` and handing the loader
+/// `audio.confidence_threshold`. A regression back to the unbatched
+/// classifier, or to the default batch size, fails here.
+#[tokio::test]
+async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
+    use std::io::Write as _;
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(b"stand-in model bytes").unwrap();
+    f.flush().unwrap();
+    let audio = falcon_core::AudioConfig {
+        enabled: true,
+        model_path: f.path().to_path_buf(),
+        max_batch: 3,
+        confidence_threshold: 0.5,
+        ..falcon_core::AudioConfig::default()
+    };
+    let batches = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let threshold = Arc::new(std::sync::Mutex::new(None));
+    let classifier = super::wire_models::select_audio_classifier_with(&audio, {
+        let (batches, threshold) = (batches.clone(), threshold.clone());
+        let model_path = audio.model_path.clone();
+        move |handle, framing| {
+            assert_eq!(handle.path, model_path);
+            *threshold.lock().unwrap() = Some(framing.confidence_threshold);
+            Ok(Arc::new(BatchSpyScorer { framing, batches }))
+        }
+    })
+    .await
+    .expect("a present model selects the scorer");
+    assert_eq!(classifier.name(), "batch-spy");
+    assert_eq!(*threshold.lock().unwrap(), Some(0.5));
+
+    // One 4.8 s buffer is nine windows: three runs of three, not one of
+    // nine (the default) and not nine of one (unbatched).
+    let pcm = vec![0.0f32; falcon_vision::ANALYSIS_BUFFER_SAMPLES];
+    let events = classifier
+        .classify(falcon_core::CameraId::new(), &pcm)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 9, "every window's alarm comes back");
+    assert_eq!(*batches.lock().unwrap(), vec![3, 3, 3]);
+}
+
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
 /// model must never silently degrade to the stub.
 #[tokio::test]
@@ -462,10 +663,12 @@ async fn recording_trigger_forces_only_the_target_gate() {
     dir.insert(gated, gate.clone());
     dir.insert(other, other_gate.clone());
 
-    dir.force_open(gated, std::time::Duration::from_secs(30));
+    let armed = jiff::Timestamp::now();
+    dir.force_open(gated, armed, std::time::Duration::from_secs(30));
     // An unregistered camera never panics the trigger path.
     dir.force_open(
         falcon_core::CameraId::new(),
+        armed,
         std::time::Duration::from_secs(30),
     );
 
@@ -475,7 +678,7 @@ async fn recording_trigger_forces_only_the_target_gate() {
         pts: std::time::Duration::ZERO,
         dts: std::time::Duration::ZERO,
         is_keyframe: false,
-        received_at: jiff::Timestamp::now(),
+        received_at: armed,
     };
     assert_eq!(
         gate.decide(&frame).await.unwrap(),
@@ -486,6 +689,99 @@ async fn recording_trigger_forces_only_the_target_gate() {
         other_gate.decide(&frame).await.unwrap(),
         MotionDecision::Skip,
         "a neighbor camera's gate is untouched"
+    );
+}
+
+/// One-second chunks of a lagging recorder: which of the chunks starting
+/// `chunks` seconds after `t0` the recorder marks as motion, when it
+/// decides every 100 ms frame they hold only after `gate`'s windows have
+/// long since elapsed on the wall clock. A chunk is marked when any frame in
+/// it is, as the recorder marks one (adr/0044).
+async fn lagging_chunk_marks(
+    gate: &dyn falcon_media::MotionGate,
+    codec: VideoCodec,
+    t0: jiff::Timestamp,
+    chunks: std::ops::Range<i64>,
+) -> Vec<(i64, bool)> {
+    use falcon_media::{FrameKind, MediaFrame, MotionDecision};
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    let mut marks = Vec::new();
+    for chunk in chunks {
+        let mut marked = false;
+        for tenth in 0..10 {
+            let at = t0
+                + jiff::SignedDuration::from_secs(chunk)
+                + jiff::SignedDuration::from_millis(tenth * 100);
+            let frame = MediaFrame {
+                payload: bytes::Bytes::from_static(b"f"),
+                kind: FrameKind::Video(codec),
+                pts: std::time::Duration::ZERO,
+                dts: std::time::Duration::ZERO,
+                is_keyframe: false,
+                received_at: at,
+            };
+            marked |= gate.decide(&frame).await.unwrap() == MotionDecision::Record;
+        }
+        marks.push((chunk, marked));
+    }
+    marks
+}
+
+/// #110 at the wiring level: an H.265 camera on a CPU host gates on its
+/// device through the composite, and a recorder lagging far past the
+/// cooldown still marks every chunk that arrived during the device's motion
+/// plus its cooldown, and none before or after it.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_marks_every_chunk_of_device_motion_and_cooldown() {
+    let cfg = falcon_core::CameraConfig {
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
+        onvif_events: true,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        motion_cooldown_seconds: 5.0,
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let motion = camera_motion(&cfg, &cpu_capability(), false);
+    let sink = motion.onvif_sink.clone().unwrap();
+    let t0 = jiff::Timestamp::now();
+    sink.feed_restored();
+    sink.motion(true, t0);
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    sink.motion(false, t0 + jiff::SignedDuration::from_secs(3));
+
+    let marks = lagging_chunk_marks(&*motion.selected.gate, VideoCodec::H265, t0, -3..12).await;
+    let expected: Vec<(i64, bool)> = (-3..12).map(|c| (c, (0..8).contains(&c))).collect();
+    assert_eq!(
+        marks, expected,
+        "motion [0s, 3s) plus a 5s cooldown marks exactly chunks 0..8"
+    );
+}
+
+/// The audio trigger's window, through the same directory the analyzer
+/// drives, marks every chunk that arrived inside it for a lagging recorder.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_marks_every_chunk_of_a_sound_triggered_window() {
+    use falcon_vision::RecordingTrigger as _;
+    let cfg = falcon_core::CameraConfig {
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    let dir = MotionGateDirectory::default();
+    dir.insert(cfg.id, selected.luma.clone().unwrap());
+    let t0 = jiff::Timestamp::now();
+    dir.force_open(cfg.id, t0, std::time::Duration::from_secs(5));
+
+    let marks = lagging_chunk_marks(&*selected.gate, VideoCodec::H264, t0, -3..9).await;
+    let expected: Vec<(i64, bool)> = (-3..9).map(|c| (c, (0..5).contains(&c))).collect();
+    assert_eq!(
+        marks, expected,
+        "a 5s window from the sound marks exactly chunks 0..5"
     );
 }
 

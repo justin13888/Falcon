@@ -24,7 +24,7 @@ The tenets, in priority order when they conflict:
 Falcon is one process that does one job: turn cameras into durable,
 queryable, streamable footage and events. Composability happens at the
 *protocol* boundary, not the process boundary: standard protocols out
-(HLS, GraphQL, Prometheus, MQTT), standard protocols in (RTSP, ONVIF,
+(HLS, GraphQL, Prometheus), standard protocols in (RTSP, ONVIF,
 OIDC). Inside the process, each crate does one thing
 ([architecture](architecture.md) crate table) and components communicate
 through events wherever a consumer is optional (architecture D4).
@@ -37,16 +37,10 @@ operating system) already do well.
 Two of those boundaries are worth stating in full, because they are the
 ones most often proposed as features:
 
-- **Notification delivery belongs to the automation layer.** Falcon emits
-  events over MQTT and GraphQL subscriptions; Home Assistant and other
-  automation consumers turn them into email, push, and SMS. Those
-  consumers already own notification preferences, quiet hours, and device
-  registries — the state that makes delivery *useful*. Growing an SMTP
-  client would mean Falcon also owns delivery retries, bounce handling,
-  and per-user notification state, which is a second product wearing the
-  NVR's clothes. The accepted cost is that a deployment without an
-  automation platform gets events and not alerts
-  ([market-analysis](market-analysis.md)).
+- **Notification delivery.** *(Superseded.)* The MQTT / Home Assistant
+  path is removed (adr/0003); Falcon delivers alerts itself over SSE,
+  UnifiedPush and signed webhooks, and still never relays through public
+  push services or email (adr/0004).
 - **Filesystem snapshots and volume backups belong to the operating
   system.** An application that backs itself up is trusting the same
   process, disk, and failure domain it is meant to survive; ZFS/Btrfs
@@ -78,7 +72,7 @@ call site that std can serve.
 > ffmpeg or libde265 — C code, build complexity, and `unsafe` glue,
 > precisely what this tenet's case law refuses.
 > [cv/pipeline](cv/pipeline.md) D7 resolved it by **taking no dependency
-> at all**: HEVC analysis is NVDEC-only, both in-process FFI candidates
+> at all**: there is no HEVC analysis, both in-process FFI candidates
 > are rejected there on their own terms (argued separately from the old
 > ffmpeg-*subprocess* rejections, which they do not disturb), and on a
 > CPU-only deployment an H.265 camera records and streams but is loudly
@@ -129,12 +123,11 @@ and commits. The standing choices:
 | `jiff` for time | `chrono` (open RUSTSEC advisory; deprecated by Kynos and spargen) | [core/ids-and-time](core/ids-and-time.md) D5 |
 | `zeroize`-backed `SecretKey` | `secrecy` | [storage/encryption](storage/encryption.md) D8 |
 | Plain HLS for live latency; LL-HLS planned and tracked, but explicitly not this design generation | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
-| NVDEC-primary decode backend with CPU fallback, for analysis only | CPU-only decode; any encoder | [cv/pipeline](cv/pipeline.md) D6 |
-| HEVC analysis NVDEC-only; no CPU H.265 decode path | ffmpeg FFI, libde265 FFI (each argued in-process, on its own terms) | [cv/pipeline](cv/pipeline.md) D7 |
+| CPU-only OpenH264 decode, for analysis only | hardware decode (adr/0013); any encoder | [cv/pipeline](cv/pipeline.md) D4 |
+| No H.265 analysis decode path | ffmpeg FFI, libde265 FFI (each argued in-process, on its own terms) | [cv/pipeline](cv/pipeline.md) D7 |
 
-**Hardware decode does not reopen the no-transcoding rule.** The decode
-backend abstraction (NVDEC primary, CPU fallback) is a standing tool
-choice, and it decodes keyframes *for analysis* — object detection, face
+**Analysis decode does not reopen the no-transcoding rule.** The decoder
+decodes keyframes *for analysis* — object detection, face
 recognition, and the luma motion gate. No decoded pixel is ever
 re-encoded, and no decoded output reaches storage or a player. The
 recording path remains pure remux ([stream/recording](stream/recording.md)

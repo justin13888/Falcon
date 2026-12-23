@@ -1,0 +1,28 @@
+# Alerting rules for the dev-stack Prometheus (loaded via `rule_files` in
+# deploy/dev/prometheus.yaml; the compose stack mounts this file next to it).
+# The stack runs no Alertmanager, so firing rules surface on the Prometheus
+# /alerts page — the rule below is the worked example the host-setup
+# runbook (docs/operations/host-setup.md) tells operators to copy.
+groups:
+  - name: falcon-storage
+    rules:
+      # Alert *above* the storage.disk_min_free_bytes watermark — readiness
+      # degrading at the watermark is already too late to be a warning, and
+      # below it emergency eviction starts deleting the oldest footage
+      # (docs/stream/retention.md D5). The example config's watermark is
+      # 1 GiB (deploy/falcon.example.toml); this fires at double that, per
+      # storage root. Tune the two thresholds together.
+      - alert: FalconDiskFreeLow
+        # falcon_storage_disk_available_bytes{root} is sampled by the disk
+        # monitor (docs/core/observability.md, falcon-storage/src/disk.rs).
+        expr: falcon_storage_disk_available_bytes < 2147483648
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falcon storage root {{ $labels.root }} is low on free space"
+          description: >-
+            Free space on storage root {{ $labels.root }} has been below
+            2 GiB for 10 minutes. At storage.disk_min_free_bytes readiness
+            degrades to 503 and emergency eviction may begin overriding
+            retention_days. Free space or grow the array before that.

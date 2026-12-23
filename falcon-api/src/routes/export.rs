@@ -1,0 +1,253 @@
+//! Clip export (adr/0042): a camera's footage over a range as one
+//! progressive MP4, inline for up to 10 minutes and through an export job
+//! for up to 6 hours. Both downloads answer `Range` and `If-Range`.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use falcon_core::{
+    CameraId, ClipBody, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportId, ExportJob,
+    INLINE_CLIP_MAX_SPAN, PortError,
+};
+use jiff::{SignedDuration, Timestamp};
+use kynos::http::etag::ETag;
+use kynos::http::media::MediaType;
+use kynos::prelude::*;
+use kynos::response::range::served::{Conditions, Delivery, Served};
+use kynos::response::range::source::ByteSource;
+use uuid::Uuid;
+
+use super::cameras::CameraPath;
+use super::require_camera;
+use crate::auth::{Permission, Principal};
+use crate::context::ApiContext;
+use crate::error::ApiError;
+use crate::security::{Caller, View, principal};
+use crate::types::{CreateExport, Export};
+
+/// `video/mp4`, the one type a clip is sent as.
+#[derive(Debug)]
+pub(crate) struct Mp4;
+
+impl MediaType for Mp4 {
+    const MEDIA_TYPE: &'static str = "video/mp4";
+}
+
+/// What `/exports/{export_id}` captures.
+#[derive(Debug, Schema, PathParams)]
+pub(crate) struct ExportPath {
+    pub export_id: Uuid,
+}
+
+/// The range of an inline clip.
+#[derive(Debug, Schema, QueryParams)]
+pub(crate) struct ClipQuery {
+    /// Start of the range, inclusive.
+    pub from: Timestamp,
+    /// End of the range, exclusive; after `from`, and at most 10 minutes
+    /// on.
+    pub to: Timestamp,
+}
+
+/// A clip as the source a ranged delivery reads.
+struct ClipSource(Arc<dyn ClipBody>);
+
+impl ByteSource for ClipSource {
+    type Error = PortError;
+
+    async fn complete_length(&self) -> Result<u64, PortError> {
+        Ok(self.0.len())
+    }
+
+    async fn read_span(&self, first: u64, last: u64) -> Result<Bytes, PortError> {
+        self.0.read(first, last).await
+    }
+}
+
+/// Refuse an inverted range, or one longer than `max`, naming `longer` as
+/// what to do instead.
+fn check_range(
+    from: Timestamp,
+    to: Timestamp,
+    max: SignedDuration,
+    longer: &str,
+) -> Result<(), ApiError> {
+    if from >= to {
+        return Err(ApiError::BadRequest(
+            "invalid range: from must be before to".into(),
+        ));
+    }
+    if to.duration_since(from) > max {
+        return Err(ApiError::BadRequest(format!(
+            "range exceeds the {} s maximum{longer}",
+            max.as_secs()
+        )));
+    }
+    Ok(())
+}
+
+/// Serve `clip` for the request's conditions, as an attachment.
+async fn deliver(
+    clip: Arc<dyn ClipBody>,
+    conditions: &Conditions,
+) -> Result<Delivery<Mp4>, ApiError> {
+    let etag = ETag::strong(clip.etag());
+    let filename = clip.filename().to_owned();
+    Served::<_, Mp4>::new(ClipSource(clip))
+        .etag(etag)
+        .attachment(filename)
+        .deliver(conditions)
+        .await
+        .map_err(|e| ApiError::internal("clip delivery", &e))
+}
+
+/// Downloads a camera's footage over `[from, to)` as one MP4, cut at the
+/// keyframes either side of the range: up to 10 minutes. Gaps are closed
+/// up. Answers `Range`, so a download resumes; a longer range is an export
+/// job. A repeated range reuses its recent scan; while the server scans as
+/// many clips as it may, a new range answers 503.
+#[kynos::get("/cameras/{camera_id}/clip")]
+pub(crate) async fn camera_clip(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+    Query(query): Query<ClipQuery>,
+    conditions: Conditions,
+) -> Result<Delivery<Mp4>, ApiError> {
+    let camera_id = CameraId::from(path.camera_id);
+    require_camera(&principal(caller.into_inner()), camera_id)?;
+    check_range(
+        query.from,
+        query.to,
+        INLINE_CLIP_MAX_SPAN,
+        &format!("; export a longer range with POST /api/cameras/{camera_id}/exports"),
+    )?;
+    let range = ClipRange {
+        camera_id,
+        from: query.from,
+        to: query.to,
+    };
+    let clip = api.exports.clip(range).await.map_err(export_error)?;
+    deliver(clip, &conditions).await
+}
+
+fn export_error(e: ExportError) -> ApiError {
+    match e {
+        ExportError::NoFootage => ApiError::NotFound("no footage in the range".into()),
+        ExportError::QueueFull => {
+            ApiError::Unavailable("the export queue is full; try again later".into())
+        }
+        ExportError::Busy => {
+            ApiError::Unavailable("too many clips are being prepared; try again later".into())
+        }
+        ExportError::Failed(e) => ApiError::internal("clip export", &e),
+    }
+}
+
+/// The public origin, for download URLs.
+fn origin(api: &ApiContext) -> &str {
+    api.public_origin.as_str().trim_end_matches('/')
+}
+
+/// Queues an export of a camera's footage over `[from, to)`, up to 6
+/// hours. Poll the job until it is ready, then download it. A full queue
+/// answers 503.
+#[kynos::post("/cameras/{camera_id}/exports")]
+pub(crate) async fn create_export(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+    Json(body): Json<CreateExport>,
+) -> Result<Accepted<Json<Export>>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let camera_id = CameraId::from(path.camera_id);
+    require_camera(&caller, camera_id)?;
+    check_range(body.from, body.to, EXPORT_MAX_SPAN, "")?;
+    let range = ClipRange {
+        camera_id,
+        from: body.from,
+        to: body.to,
+    };
+    let job = api
+        .exports
+        .submit(caller.actor(), range)
+        .map_err(export_error)?;
+    Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
+}
+
+/// Whether `caller` may see `job`: its creator or an admin, still granted
+/// its camera.
+fn visible(caller: &Principal, job: &ExportJob) -> bool {
+    (job.owner == caller.actor() || caller.has(Permission::Admin))
+        && caller.cameras.allows(job.range.camera_id)
+}
+
+/// `id`'s job, when `caller` may see it; otherwise a 404.
+fn visible_job(api: &ApiContext, caller: &Principal, id: Uuid) -> Result<ExportJob, ApiError> {
+    api.exports
+        .job(ExportId::from(id))
+        .filter(|job| visible(caller, job))
+        .ok_or_else(|| ApiError::NotFound("export not found".into()))
+}
+
+/// Lists the caller's export jobs, oldest first; an admin sees everyone's.
+/// Finished jobs are listed until they expire.
+#[kynos::get("/exports")]
+pub(crate) async fn list_exports(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+) -> Result<Json<Vec<Export>>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let origin = origin(&api);
+    Ok(Json(
+        api.exports
+            .jobs()
+            .into_iter()
+            .filter(|job| visible(&caller, job))
+            .map(|job| Export::from_job(job, origin))
+            .collect(),
+    ))
+}
+
+/// Reads one export job.
+#[kynos::get("/exports/{export_id}")]
+pub(crate) async fn get_export(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<ExportPath>,
+) -> Result<Json<Export>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let job = visible_job(&api, &caller, path.export_id)?;
+    Ok(Json(Export::from_job(job, origin(&api))))
+}
+
+/// Downloads a ready export job's MP4. Answers `Range`, so a download
+/// resumes; a job not yet ready is a 409.
+#[kynos::get("/exports/{export_id}/download")]
+pub(crate) async fn download_export(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<ExportPath>,
+    conditions: Conditions,
+) -> Result<Delivery<Mp4>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let job = visible_job(&api, &caller, path.export_id)?;
+    let clip = api
+        .exports
+        .download(job.id)
+        .ok_or_else(|| ApiError::Conflict("export is not ready".into()))?;
+    deliver(clip, &conditions).await
+}
+
+/// Deletes an export job, cancelling it if it has not finished.
+#[kynos::delete("/exports/{export_id}")]
+pub(crate) async fn delete_export(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<ExportPath>,
+) -> Result<NoContent, ApiError> {
+    let caller = principal(caller.into_inner());
+    let job = visible_job(&api, &caller, path.export_id)?;
+    api.exports.remove(job.id);
+    Ok(NoContent)
+}

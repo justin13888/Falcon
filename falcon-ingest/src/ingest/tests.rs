@@ -56,6 +56,25 @@ async fn keyframes_at_expected_cadence() {
     assert_eq!(keyframes, 4);
 }
 
+/// Issue #108: PTS is media time, `sequence * interval`, never wall-clock
+/// elapsed, so a loaded host that overshoots the pacing sleep cannot shift
+/// which frames a PTS window selects.
+#[tokio::test]
+async fn synthetic_pts_is_media_time_not_wall_clock() {
+    let interval = Duration::from_millis(1);
+    let ingest = SyntheticCameraIngest::new(CameraId::new())
+        .with_frame_interval(interval)
+        .with_total_frames(20);
+    let (_, mut stream) = ingest.start().await.unwrap();
+    let mut seen = 0u32;
+    while let Some(Ok(f)) = stream.next().await {
+        assert_eq!(f.pts, interval * seen, "frame {seen} pts");
+        assert_eq!(f.dts, f.pts, "frame {seen} dts");
+        seen += 1;
+    }
+    assert_eq!(seen, 20);
+}
+
 // --- Retina ingest helpers ------------------------------------------------
 
 /// Build a NAL header byte for a given NAL unit type (nal_ref_idc = 3).
@@ -78,20 +97,25 @@ fn camera_config(url: &str) -> CameraConfig {
         id: CameraId::new(),
         name: "test".to_string(),
         url: Url::parse(url).expect("valid url"),
+        substream_url: None,
         username: None,
         password_env: None,
+        password: None,
         onvif_url: None,
         onvif_events: false,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         llhls: false,
         part_duration_seconds: 0.5,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 4.0,
-        retention_days: 7,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::default(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
         zones: Vec::new(),
+        masks: Vec::new(),
         detection_enabled: false,
         face_enabled: false,
     }
@@ -228,6 +252,43 @@ fn username_without_password_env_is_ingest_error() {
     let err = build_credentials(Some("admin"), None, |_| Some("x".to_string()))
         .expect_err("username without password_env must error");
     assert!(matches!(err, StreamError::Ingest(_)));
+}
+
+/// A password unsealed from the database (adr/0046) authenticates as is,
+/// with no environment lookup.
+#[test]
+fn an_unsealed_password_authenticates_without_an_env_var() {
+    let mut cfg = camera_config("rtsp://cam/db");
+    cfg.username = Some("admin".into());
+    cfg.password = Some(falcon_core::CameraPassword::new("from-the-db"));
+    let ingest = RetinaCameraIngest::new(CameraId::new(), &cfg);
+    let creds = ingest
+        .resolve_credentials()
+        .expect("ok")
+        .expect("credentials");
+    assert_eq!(creds.username, "admin");
+    assert_eq!(creds.password, "from-the-db");
+}
+
+/// The ingest holds a camera password only as the redacting
+/// `CameraPassword` (adr/0046): formatting it never prints the secret,
+/// whether it was unsealed from the database or typed on `camera doctor`.
+#[test]
+fn debug_of_the_ingest_never_prints_its_password() {
+    let mut cfg = camera_config("rtsp://cam/db");
+    cfg.username = Some("admin".into());
+    cfg.password = Some(falcon_core::CameraPassword::new("sealed-secret"));
+    let unsealed = RetinaCameraIngest::new(CameraId::new(), &cfg);
+    assert!(!format!("{unsealed:?}").contains("sealed-secret"));
+
+    let typed = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/cli"))
+        .with_inline_credentials("admin", "typed-secret");
+    assert!(!format!("{typed:?}").contains("typed-secret"));
+    let creds = typed
+        .resolve_credentials()
+        .expect("ok")
+        .expect("credentials");
+    assert_eq!(creds.password, "typed-secret");
 }
 
 #[test]

@@ -30,7 +30,7 @@ GraphQL surface or the OIDC verification path; encryption weaknesses in
 segment storage or key handling; injection through camera-supplied data
 (RTSP, ONVIF/SOAP responses, media bitstreams), which is attacker-adjacent
 by nature; anything that discloses credentials, tokens, or key material in
-logs, metrics, error responses, or camera-test reports.
+logs, metrics, error responses, or camera doctor reports.
 
 **Out of scope**, because they are deliberate architecture rather than
 defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):
@@ -40,10 +40,11 @@ defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):
   on the bind address is by design.
 - **Falcon is a pure OIDC resource server.** It holds no user database and
   no sessions; account security belongs to your issuer.
-- **The ops bind (`observability.metrics_bind`) is unauthenticated by
-  design** and is scoped by network policy, as is `/metrics` on the main
-  bind.
-- **`GET /version` and `/health/*` are unauthenticated by design.** The
+- **The ops bind (`server.ops_bind`, the only listener serving
+  `/metrics`) is unauthenticated by design** and is scoped by network
+  policy.
+- **`GET /version`, `/livez`, `/readyz` and `/startupz` are
+  unauthenticated by design.** The
   first is an AGPL section 13 obligation; the health probes serve
   orchestrators.
 - **The `dev-noauth` build feature disables authentication**, which is its

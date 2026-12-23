@@ -5,19 +5,18 @@ body:
   - type: markdown
     attributes:
       value: |
-        Two things worth checking first, because they will decide the
-        outcome faster than any discussion here:
+        Two things worth checking first, because they decide the outcome
+        faster than any discussion here:
 
-        - [`docs/feature-inventory.md`](../../blob/master/docs/feature-inventory.md)
-          — it may already exist, or already be designed and unbuilt.
-        - [`docs/philosophy.md`](../../blob/master/docs/philosophy.md) T1 —
-          some things are **pinned non-goals**, not gaps: notification
-          delivery (email/push/SMS), TLS termination, a user database,
-          vendor cloud APIs, firmware management, host-level backup, native
-          mobile/desktop apps, and a second (REST) API. Those are delegated
-          to composable neighbours on purpose, and the reasoning is written
-          down. Arguing against the reasoning is welcome; requesting them
-          as if the boundary were an oversight is not going to work.
+        - [`docs/feature-inventory.md`](https://github.com/justin13888/Falcon/blob/master/falcon-docs/src/content/docs/feature-inventory.md):
+          it may already exist, or already be designed and unbuilt.
+        - The decision records in [`adr/`](https://github.com/justin13888/Falcon/tree/master/adr):
+          some things are decided against on purpose, with the reasoning
+          and the rejected alternatives written down. Arguing against a
+          record is welcome; name it, and say which of its context or
+          consequences no longer hold.
+
+        Support for a specific camera has its own form: **New camera support**.
   - type: textarea
     id: problem
     attributes:
@@ -31,7 +30,7 @@ body:
     id: proposal
     attributes:
       label: What would Falcon do?
-      description: Behaviour, config surface, API shape — as concretely as you can.
+      description: Behaviour, settings, API shape, as concretely as you can.
     validations:
       required: true
   - type: textarea
@@ -39,14 +38,14 @@ body:
     attributes:
       label: What can you do today instead?
       description: >
-        Including with a composable neighbour — Home Assistant, a reverse
-        proxy, your OIDC issuer, the filesystem. If something already
-        covers it, say how well.
+        Including with something next to Falcon: a webhook receiver, a
+        reverse proxy, your OIDC issuer, the filesystem. If something
+        already covers it, say how well.
   - type: textarea
-    id: tenets
+    id: decisions
     attributes:
-      label: How does this sit with the design tenets?
+      label: Which decision records does it touch?
       description: >
-        Optional but persuasive. Does it need a new dependency (T2)? A new
-        config key (T4 — a key exists only where deployments genuinely
-        diverge)? Does it grow an adjacent job (T1)?
+        Optional but persuasive. Does it need a new dependency (adr/0031)?
+        Does it cost CPU on an old host with no GPU (adr/0011, adr/0013)?
+        Does it reverse a record?

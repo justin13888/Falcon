@@ -1,0 +1,11 @@
+Falcon {{ .Chart.AppVersion }} is installed as {{ include "falcon.fullname" . }}: {{ .Values.replicaCount }} replica(s) on {{ if .Values.database.existingSecret }}PostgreSQL{{ else }}SQLite{{ end }}, /app/data on {{ if .Values.persistence.enabled }}a PersistentVolumeClaim (kept on uninstall){{ else }}an emptyDir{{ end }}.
+
+With no account yet, the server logs a one-time setup token at startup:
+
+  kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "falcon.fullname" . }} | grep -i setup
+
+or create the first admin directly:
+
+  kubectl exec -n {{ .Release.Namespace }} -i deploy/{{ include "falcon.fullname" . }} -- falcon admin create USERNAME   # password on stdin
+
+The UI and API are at {{ .Values.publicOrigin }}. The probes and /metrics are on the ops port ({{ .Values.service.opsPort }}), which no Ingress or HTTPRoute routes.

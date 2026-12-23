@@ -1,21 +1,26 @@
-//! HTTP wiring: the GraphQL/HLS/UI router with its middleware, the split
-//! ops listener, and the main listener.
+//! HTTP wiring: the REST API, HLS and UI on one router with its middleware,
+//! the event journal the API's stream replays from, the ops listener with
+//! the probes, and the main listener.
 
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::response::{IntoResponse as _, Response};
 use eyre::Context as _;
 use falcon_api::{
-    ApiState, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe, TokenVerifier, api_router,
-    build_schema, cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
+    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
+    OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, TokenVerifier, cors_layer,
+    ops_router, readiness_probe, require_stream_access, resolve_client_ip, run_journal_writer,
+    track_http_metrics, with_api,
 };
 use falcon_core::{
-    EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
-    spawn_supervised_unit,
+    AlertNotifier, AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
+    MetricsHandle, ServerConfig, spawn_supervised,
 };
 use falcon_db::Repositories;
-use falcon_live::HlsRegistry;
-use falcon_storage::{DiskMonitor, Storage};
+use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
+use falcon_storage::{ChunkStore, CredentialSealer, Storage};
 use falcon_vision::FaceMatcher;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -57,116 +62,226 @@ pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, Wiring
     })
 }
 
-/// What the router is built over; consumed, because the GraphQL context
-/// takes ownership of the repositories and the face matcher.
+/// The credential resolver over the account store (adr/0039): OIDC only
+/// when `auth.issuer` and `auth.audience` are set, local accounts always.
+pub(super) async fn authenticator(
+    auth: &AuthConfig,
+    server: &ServerConfig,
+    repos: Repositories,
+) -> eyre::Result<Authn> {
+    let oidc: Option<Arc<dyn TokenVerifier>> = if auth.enabled && auth.oidc_enabled() {
+        Some(Arc::new(
+            OidcVerifier::from_config(auth)
+                .await
+                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
+        ))
+    } else {
+        None
+    };
+    // The cookie is `Secure` unless the configured origin is plain HTTP, so
+    // a loopback development setup can still sign in.
+    let cookie_secure = server
+        .public_origin
+        .as_ref()
+        .is_none_or(|origin| origin.scheme() == "https");
+    let settings = AuthSettings {
+        enforced: auth.enabled,
+        session_ttl: auth.session_ttl,
+        cookie_secure,
+        login_max_failures: auth.login_max_failures,
+        login_window: auth.login_window,
+    };
+    Ok(Authn::new(repos, settings, oidc))
+}
+
+/// With no account yet, log the one-time setup token once, loudly: it is
+/// the only way to create the first admin besides `falcon admin create`.
+pub(super) async fn announce_setup(authn: &Authn) {
+    match authn.issue_setup_token().await {
+        Ok(Some(token)) => warn!(
+            setup_token = %token,
+            "no account exists: create the first admin with POST /api/setup and this \
+             one-time token, or run `falcon admin create`"
+        ),
+        Ok(None) => {}
+        Err(e) => warn!(error = %e, "could not count accounts; first-run setup is closed"),
+    }
+}
+
+/// Journal every bus event, supervised, and return the feed the event
+/// stream tails (adr/0033). The writer stops when shutdown begins.
+pub(super) fn spawn_event_journal(
+    event_bus: &Arc<dyn EventBus>,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> (JournalFeed, JoinHandle<()>) {
+    let feed = JournalFeed::default();
+    let handle = spawn_supervised("event-journal", shutdown.clone(), {
+        let (bus, journal, feed) = (event_bus.clone(), repos.journal.clone(), feed.clone());
+        let cancel = shutdown.child_token();
+        // Subscribed now, so nothing published before the task first runs
+        // is missed; a restart subscribes afresh.
+        let mut first = Some(bus.subscribe());
+        move || {
+            run_journal_writer(
+                first.take().unwrap_or_else(|| bus.subscribe()),
+                journal.clone(),
+                feed.clone(),
+                cancel.clone(),
+            )
+        }
+    });
+    (feed, handle)
+}
+
+/// The clip exporter, with its job worker supervised (adr/0042). The worker
+/// stops when shutdown begins, abandoning a job in progress.
+pub(super) fn spawn_export_queue(
+    media: &Arc<ChunkStore>,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> (Arc<ExportQueue>, JoinHandle<()>) {
+    let exporter = Exporter::new(
+        media.clone(),
+        repos.segments.clone(),
+        repos.recordings.clone(),
+    );
+    let queue = ExportQueue::new(exporter, QueueLimits::default());
+    let handle = spawn_supervised("export-queue", shutdown.clone(), {
+        let (queue, cancel) = (queue.clone(), shutdown.child_token());
+        move || queue.clone().run(cancel.clone().cancelled_owned())
+    });
+    (queue, handle)
+}
+
+/// What the router is built over: the process's lasting handles and the
+/// generation's models and cameras.
 pub(super) struct RouterParts<'a> {
     pub(super) config: &'a FalconConfig,
-    pub(super) guard: &'a ObservabilityGuard,
+    pub(super) probes: &'a Probes,
     pub(super) repos: Repositories,
     pub(super) storage: &'a Arc<dyn Storage>,
-    pub(super) disk_monitor: Option<Arc<DiskMonitor>>,
-    pub(super) event_bus: &'a Arc<dyn EventBus>,
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
+    pub(super) camera_lifecycle: Arc<dyn CameraLifecycle>,
+    pub(super) settings_lifecycle: Arc<dyn SettingsLifecycle>,
+    pub(super) credentials: CredentialSealer,
+    pub(super) authn: Authn,
+    pub(super) journal_feed: JournalFeed,
+    pub(super) exports: Arc<dyn ClipExporter>,
+    pub(super) alerts: Arc<dyn AlertNotifier>,
+    /// The generation's scope: open event streams end when it does.
+    pub(super) shutdown: &'a GracefulShutdown,
 }
 
-/// Build the main router, returning it with the metrics handle and the
-/// readiness probe the ops listener reuses.
-pub(super) async fn build_router(
-    parts: RouterParts<'_>,
-) -> eyre::Result<(Router, MetricsHandle, ReadinessProbe)> {
+/// This process's camera ownership: until per-camera leases exist
+/// (adr/0007), it owns every camera it runs a chain for, and a camera row
+/// is a camera that needs an owner.
+pub(super) fn camera_ownership(
+    repos: &Repositories,
+    camera_registry: &Arc<CameraRegistry>,
+) -> OwnershipProbe {
+    let cameras = repos.cameras.clone();
+    let registry = camera_registry.clone();
+    Arc::new(move || {
+        let cameras = cameras.clone();
+        let registry = registry.clone();
+        Box::pin(async move {
+            let any_expected = !cameras
+                .list(1, 0)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_empty();
+            Ok(CameraOwnership {
+                owned: registry.running_count().await,
+                any_expected,
+            })
+        })
+    })
+}
+
+/// Build the main router and install the readiness probe both listeners'
+/// `/readyz` answers from.
+pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router> {
     let RouterParts {
         config,
-        guard,
+        probes,
         repos,
         storage,
-        disk_monitor,
-        event_bus,
         hls_registry,
         face_matcher,
         camera_registry,
+        camera_lifecycle,
+        settings_lifecycle,
+        credentials,
+        authn,
+        journal_feed,
+        exports,
+        alerts,
+        shutdown,
     } = parts;
-    // GraphQL + HLS + health + metrics router.
     let public_origin = resolve_public_origin(&config.server)?;
-    // Readiness probe over the live dependency handles (pool via the
-    // repositories, object storage, disk watermark). Built before `repos` is
-    // moved into the GraphQL context ([api/http] readiness Design).
-    let readiness = readiness_probe(repos.clone(), storage.clone(), disk_monitor);
-    let gctx = falcon_api::GraphQLContext {
+    // Readiness over the live dependency handles: the pool via the
+    // repositories, object storage, and camera ownership; never the disk
+    // (adr/0017). Built before `repos` is moved into the API context.
+    probes.set_readiness(readiness_probe(
+        repos.clone(),
+        storage.clone(),
+        camera_ownership(&repos, camera_registry),
+    ));
+    let context = ApiContext {
+        auth: authn.clone(),
         repositories: repos,
-        event_bus: event_bus.clone(),
-        hls_registry: hls_registry.clone(),
         public_origin,
         matcher: face_matcher,
-        // The camera mutations drive the runtime registry after their DB
-        // writes commit ([server/wiring] runtime lifecycle).
-        camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
-            camera_registry.clone(),
-        )),
-        // PTZ over the ONVIF client, endpoint-mapped from
-        // `cameras.*.onvif_url` (api/graphql.md PTZ, stream/onvif.md D7).
-        ptz: Arc::new(crate::ptz::OnvifPtzBackend::from_config(config)),
-        // WS-Discovery behind the admin-gated `discoverCameras` query
-        // (api/graphql.md discovery, stream/onvif.md).
+        // Camera writes reconcile the camera after they commit, settings
+        // writes rebuild the generation (adr/0046).
+        camera_lifecycle,
+        settings_lifecycle,
+        credentials,
+        // WS-Discovery behind the admin-gated `POST /api/discovery`
+        // (stream/onvif.md).
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
-        // The config file's zone lists, snapshotted for the `Camera.zones`
-        // fallback when no `zones_json` override exists (api/graphql.md
-        // zone surface; config is immutable per process, configuration.md
-        // A1).
-        config_zones: Arc::new(
-            config
-                .cameras
-                .values()
-                .map(|c| (c.id, c.zones.clone()))
-                .collect(),
-        ),
+        feed: journal_feed,
+        exports,
+        // Test notifications go through the running engine (adr/0043).
+        alerts,
+        // Ends open event streams when the generation ends, so neither a
+        // settings change nor the listener's graceful drain is held by a
+        // connection that never finishes.
+        shutdown: shutdown.child_token(),
     };
-    let schema = build_schema().data(gctx).finish();
-    let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
-        Arc::new(
-            OidcVerifier::from_config(&config.auth)
-                .await
-                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
-        )
-    } else {
-        Arc::new(NoAuthVerifier)
-    };
-    #[cfg(not(feature = "dev-noauth"))]
-    if !config.auth.enabled {
-        eyre::bail!(
-            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
-             Refusing to start without auth."
-        );
-    }
-    let dev_noauth = !config.auth.enabled;
-    // With a split ops bind (`observability.metrics_bind`), `/metrics` exists
-    // only on the ops listener: the main `ApiState` gets no metrics handle, so
-    // `api_router` never mounts the route ([api/http] route table).
-    let metrics = MetricsHandle::new(guard.metrics_handle());
-    let split_ops = config.observability.metrics_bind.is_some();
-    let api_state = ApiState {
-        schema,
-        verifier,
-        metrics: if split_ops {
-            None
-        } else {
-            Some(metrics.clone())
-        },
-        enable_playground: config.server.enable_playground,
-        dev_noauth,
-        readiness: Some(readiness.clone()),
-    };
+    let service =
+        falcon_api::service(Api::new(context)).map_err(|e| eyre::eyre!("api router: {e}"))?;
+    // The probes answer on the main listener too (the ops UI reads `/readyz`
+    // same-origin), but `/metrics` exists only on the ops listener
+    // (adr/0017), so these routes get no metrics handle.
+    let health = ops_router(OpsState {
+        probes: probes.clone(),
+        metrics: None,
+    });
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
-    let mut router: Router = api_router(api_state).merge(hls_registry.clone().router());
+    // HLS takes the API's credentials and camera grants (adr/0039).
+    let hls = hls_registry
+        .clone()
+        .router()
+        .layer(axum::middleware::from_fn_with_state(
+            authn,
+            require_stream_access,
+        ));
+    let mut router: Router = health.merge(hls);
     // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
     // The auth section feeds the shell's static PKCE configuration and the
     // issuer entries of the UI's Content-Security-Policy ([server/ops-ui]).
     if config.server.enable_ui {
         router = router.merge(crate::ui::ui_router(&config.auth));
     }
+    // The REST API answers every request no route above matched, unknown
+    // paths included (adr/0033).
+    let router = with_api(router, service);
     // Client-IP resolution through the trusted-proxy allowlist
     // (`server.trusted_proxies`, [api/http]): every main-bind request gets a
     // `ClientIp` extension resolved from the connection's peer address and —
@@ -186,72 +301,161 @@ pub(super) async fn build_router(
             resolve_client_ip,
         ))
         .layer(TraceLayer::new_for_http());
-    Ok((router, metrics, readiness))
+    Ok(router)
 }
 
-/// Start the `ops-http` listener when `observability.metrics_bind` splits
-/// `/metrics` and `/health/*` onto their own bind.
+/// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served
+/// nowhere else, and the probes (adr/0017). Started first, before anything
+/// else is wired, so `/startupz` and `/livez` answer through a slow boot.
 pub(super) async fn spawn_ops_listener(
     config: &FalconConfig,
     metrics: MetricsHandle,
-    readiness: ReadinessProbe,
+    probes: Probes,
     shutdown: &GracefulShutdown,
-) -> eyre::Result<Option<JoinHandle<()>>> {
-    // Ops listener: `/metrics` + `/health/*` on their own bind, supervised like
-    // every other long-running task so its death trips process-wide shutdown.
-    Ok(
-        if let Some(ops_bind) = config.observability.metrics_bind.clone() {
-            let ops_router = ops_router(OpsState {
-                metrics: Some(metrics),
-                readiness: Some(readiness),
-            })
-            .layer(TraceLayer::new_for_http());
-            let ops_listener = tokio::net::TcpListener::bind(&ops_bind)
+) -> eyre::Result<JoinHandle<()>> {
+    // Supervised like every other long-running task: if it ends, it binds
+    // the address again and serves on (adr/0054).
+    let ops_bind = &config.server.ops_bind;
+    let ops_router = ops_router(OpsState {
+        probes,
+        metrics: Some(metrics),
+    })
+    .layer(TraceLayer::new_for_http());
+    let ops_listener = tokio::net::TcpListener::bind(ops_bind)
+        .await
+        .with_context(|| format!("bind {ops_bind} (server.ops_bind)"))?;
+    info!(bind = %ops_bind, "starting ops server (/metrics, /livez, /readyz, /startupz)");
+    let ops_shutdown = shutdown.clone();
+    let mut bound = Some(ops_listener);
+    let bind = ops_bind.clone();
+    Ok(spawn_supervised("ops-http", shutdown.clone(), move || {
+        let (listener, bind) = (bound.take(), bind.clone());
+        let (router, drain) = (ops_router.clone(), ops_shutdown.clone());
+        async move {
+            let listener = match listener {
+                Some(listener) => listener,
+                None => tokio::net::TcpListener::bind(&bind).await?,
+            };
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move { drain.wait().await })
                 .await
-                .with_context(|| format!("bind {ops_bind} (observability.metrics_bind)"))?;
-            info!(bind = %ops_bind, "starting ops server (/metrics, /health)");
-            let ops_shutdown = shutdown.clone();
-            Some(spawn_supervised_unit(
-                "ops-http",
-                shutdown.clone(),
-                async move {
-                    if let Err(e) = axum::serve(ops_listener, ops_router)
-                        .with_graceful_shutdown(async move { ops_shutdown.wait().await })
-                        .await
-                    {
-                        warn!(error = %e, "ops server exited with error");
-                    }
-                },
-            ))
-        } else {
-            None
-        },
-    )
+        }
+    }))
 }
 
-/// Serve `router` on `server.bind` until the shutdown root fires.
+/// The main listener's current router (adr/0046). The listener outlives
+/// every runtime generation; while one is replaced the slot is empty and
+/// each request answers 503 with `Retry-After: 1`.
+#[derive(Clone, Default)]
+pub(super) struct RouterSlot(Arc<parking_lot::RwLock<Option<Router>>>);
+
+impl RouterSlot {
+    /// Serve `router` from now on; `None` answers 503.
+    pub(super) fn set(&self, router: Option<Router>) {
+        *self.0.write() = router;
+    }
+
+    /// A router that hands every request to the current one.
+    pub(super) fn router(&self) -> Router {
+        let slot = self.clone();
+        Router::new().fallback(move |request: Request| {
+            let current = slot.0.read().clone();
+            async move {
+                match current {
+                    Some(router) => {
+                        let Ok(response) = tower::ServiceExt::oneshot(router, request).await;
+                        response
+                    }
+                    None => swapping(),
+                }
+            }
+        })
+    }
+}
+
+/// The answer while the runtime is rebuilt on new settings.
+fn swapping() -> Response {
+    (
+        http::StatusCode::SERVICE_UNAVAILABLE,
+        [(http::header::RETRY_AFTER, "1")],
+        "the server is applying new settings; retry shortly",
+    )
+        .into_response()
+}
+
+/// Bind `server.bind` and serve whatever `slot` holds until the shutdown
+/// root fires. Binding happens here, so a taken port fails boot.
 pub(super) async fn serve(
     config: &FalconConfig,
-    router: Router,
+    slot: &RouterSlot,
     shutdown: &GracefulShutdown,
-) -> eyre::Result<()> {
+) -> eyre::Result<JoinHandle<()>> {
     info!(bind = %config.server.bind, "starting axum server");
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
-    // `ConnectInfo<SocketAddr>` feeds the client-IP resolution above; without
-    // it no `ClientIp` extension is inserted and every downstream consumer
+    let router = slot.router();
+    let drain = shutdown.clone();
+    // `ConnectInfo<SocketAddr>` feeds the client-IP resolution; without it
+    // no `ClientIp` extension is inserted and every downstream consumer
     // (auth-failure log, audit entries) omits the field.
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown({
-        let shutdown = shutdown.clone();
+    let mut bound = Some(listener);
+    let bind = config.server.bind.clone();
+    Ok(spawn_supervised("main-http", shutdown.clone(), move || {
+        let (listener, bind) = (bound.take(), bind.clone());
+        let (router, drain) = (router.clone(), drain.clone());
         async move {
-            shutdown.wait().await;
+            let listener = match listener {
+                Some(listener) => listener,
+                None => tokio::net::TcpListener::bind(&bind).await?,
+            };
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move { drain.wait().await })
+            .await
         }
-    })
-    .await?;
-    Ok(())
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod slot_tests {
+    use super::*;
+
+    fn get() -> http::Request<axum::body::Body> {
+        http::Request::builder()
+            .uri("/probe")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// adr/0046: the listener answers 503 with `Retry-After` while the
+    /// slot is empty, and serves whichever router it holds otherwise.
+    #[tokio::test]
+    async fn an_empty_slot_answers_retry_after() {
+        let slot = RouterSlot::default();
+        let router = slot.router();
+        let res = tower::ServiceExt::oneshot(router.clone(), get())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[http::header::RETRY_AFTER], "1");
+
+        slot.set(Some(
+            Router::new().route("/probe", axum::routing::get(|| async { "one" })),
+        ));
+        let res = tower::ServiceExt::oneshot(router.clone(), get())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), http::StatusCode::OK);
+
+        slot.set(Some(
+            Router::new().route("/probe", axum::routing::get(|| async { "two" })),
+        ));
+        let res = tower::ServiceExt::oneshot(router, get()).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        assert_eq!(&body[..], b"two");
+    }
 }

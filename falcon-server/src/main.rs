@@ -2,10 +2,13 @@
 
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
+mod admin;
 mod camera_registry;
 mod cli;
+mod config_import;
 mod discovery_backend;
-mod ptz;
+mod keys;
+mod reconciler;
 mod signal;
 mod ui;
 mod wiring;
@@ -14,9 +17,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use clap::Parser as _;
 use eyre::Result;
+use falcon_cli::CameraCommand;
 use falcon_core::{FalconConfig, init, init_minimal};
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, ConfigCommand};
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -25,12 +29,19 @@ fn main() -> Result<()> {
         Command::Serve => run_serve(args.config),
         Command::Migrate => run_migrate(args.config),
         Command::ConfigValidate => run_config_validate(args.config),
+        Command::Config(ConfigCommand::Import { file }) => {
+            config_import::run(args.config.as_deref(), &file)
+        }
         Command::GenerateKey => run_generate_key(),
+        Command::Keys(command) => keys::run(args.config, command),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
         Command::Discover(discover_args) => falcon_cli::discover::run(discover_args),
-        Command::CameraTest(camera_test_args) => {
-            falcon_cli::camera_test::run(args.config, camera_test_args)
-        }
+        Command::Camera(camera_args) => match camera_args.command {
+            CameraCommand::Doctor(doctor_args) => falcon_cli::doctor::run(doctor_args),
+            CameraCommand::Verify(verify_args) => falcon_cli::doctor::run_verify(verify_args),
+        },
+        Command::Admin(admin_args) => admin::run(args.config, admin_args),
+        Command::Models(models_args) => falcon_cli::models::run(models_args),
     }
 }
 
@@ -67,11 +78,9 @@ fn run_migrate(config_path: Option<std::path::PathBuf>) -> Result<()> {
 
 fn run_config_validate(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    println!(
-        "config OK ({} cameras, bind {})",
-        cfg.cameras.len(),
-        cfg.server.bind
-    );
+    // Cameras and runtime settings live in the database (adr/0046); this
+    // checks the bootstrap file alone.
+    println!("config OK (bind {})", cfg.server.bind);
     Ok(())
 }
 
@@ -87,8 +96,9 @@ fn run_generate_key() -> Result<()> {
 /// (server/runtime.md `healthcheck` exit codes).
 const HEALTHCHECK_PROBE_FAILED: i32 = 2;
 
-/// One HTTP GET against the server's own `/health/live`; the exit status is
-/// the result. Writes nothing to stdout and initializes no logging.
+/// One HTTP GET against the server's own `/livez` on the ops listener; the
+/// exit status is the result. Writes nothing to stdout and initializes no
+/// logging.
 fn run_healthcheck(
     config_path: Option<std::path::PathBuf>,
     url: Option<String>,
@@ -106,10 +116,11 @@ fn run_healthcheck(
             parsed
         }
         // No override: read the same config the running server booted from
-        // and derive the probe target from `server.bind`.
+        // and derive the probe target from `server.ops_bind`, the listener
+        // that is up from the first moment of boot (adr/0017).
         None => {
             let cfg = FalconConfig::load(config_path.as_deref())?;
-            liveness_url_from_bind(&cfg.server.bind)?
+            liveness_url_from_bind(&cfg.server.ops_bind)?
         }
     };
     // Current-thread runtime, following `migrate`'s precedent
@@ -140,17 +151,17 @@ async fn probe_live(url: url::Url, timeout: std::time::Duration) -> Result<(), S
     }
 }
 
-/// Derive `http://{host}:{port}/health/live` from `server.bind`. A wildcard
+/// Derive `http://{host}:{port}/livez` from `server.ops_bind`. A wildcard
 /// bind host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it
 /// is rewritten to the loopback of the same family; the port is used
 /// verbatim (server/runtime.md `healthcheck` URL derivation).
 fn liveness_url_from_bind(bind: &str) -> Result<url::Url> {
     let (raw_host, raw_port) = bind
         .rsplit_once(':')
-        .ok_or_else(|| eyre::eyre!("server.bind {bind:?} has no port"))?;
+        .ok_or_else(|| eyre::eyre!("server.ops_bind {bind:?} has no port"))?;
     let port: u16 = raw_port
         .parse()
-        .map_err(|e| eyre::eyre!("server.bind {bind:?} port: {e}"))?;
+        .map_err(|e| eyre::eyre!("server.ops_bind {bind:?} port: {e}"))?;
     // Accept both `[::]:3000` (bracketed) and `:::3000` (bare) IPv6 forms.
     let host = raw_host
         .strip_prefix('[')
@@ -167,8 +178,8 @@ fn liveness_url_from_bind(bind: &str) -> Result<url::Url> {
         // A hostname bind is connectable as-is.
         Err(_) => host.to_string(),
     };
-    url::Url::parse(&format!("http://{probe_host}:{port}/health/live"))
-        .map_err(|e| eyre::eyre!("derived probe URL from server.bind {bind:?}: {e}"))
+    url::Url::parse(&format!("http://{probe_host}:{port}/livez"))
+        .map_err(|e| eyre::eyre!("derived probe URL from server.ops_bind {bind:?}: {e}"))
 }
 
 #[cfg(test)]
@@ -182,35 +193,31 @@ mod tests {
     #[test]
     fn wildcard_ipv4_host_rewrites_to_loopback() {
         let url = liveness_url_from_bind("0.0.0.0:3000").unwrap();
-        assert_eq!(url.as_str(), "http://127.0.0.1:3000/health/live");
+        assert_eq!(url.as_str(), "http://127.0.0.1:3000/livez");
     }
 
     #[test]
     fn wildcard_ipv6_host_rewrites_to_loopback() {
         for bind in ["[::]:3000", ":::3000"] {
             let url = liveness_url_from_bind(bind).unwrap();
-            assert_eq!(
-                url.as_str(),
-                "http://[::1]:3000/health/live",
-                "bind {bind:?}"
-            );
+            assert_eq!(url.as_str(), "http://[::1]:3000/livez", "bind {bind:?}");
         }
     }
 
     #[test]
     fn empty_host_rewrites_to_loopback() {
         let url = liveness_url_from_bind(":9000").unwrap();
-        assert_eq!(url.as_str(), "http://127.0.0.1:9000/health/live");
+        assert_eq!(url.as_str(), "http://127.0.0.1:9000/livez");
     }
 
     #[test]
     fn concrete_hosts_and_port_pass_verbatim() {
         let url = liveness_url_from_bind("127.0.0.1:8081").unwrap();
-        assert_eq!(url.as_str(), "http://127.0.0.1:8081/health/live");
+        assert_eq!(url.as_str(), "http://127.0.0.1:8081/livez");
         let url = liveness_url_from_bind("[2001:db8::1]:8081").unwrap();
-        assert_eq!(url.as_str(), "http://[2001:db8::1]:8081/health/live");
+        assert_eq!(url.as_str(), "http://[2001:db8::1]:8081/livez");
         let url = liveness_url_from_bind("falcon.internal:3000").unwrap();
-        assert_eq!(url.as_str(), "http://falcon.internal:3000/health/live");
+        assert_eq!(url.as_str(), "http://falcon.internal:3000/livez");
     }
 
     #[test]
@@ -227,7 +234,7 @@ mod tests {
     async fn probe_times_out_against_a_silent_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let url = url::Url::parse(&format!("http://{addr}/health/live")).unwrap();
+        let url = url::Url::parse(&format!("http://{addr}/livez")).unwrap();
         let started = Instant::now();
         let result = probe_live(url, Duration::from_millis(300)).await;
         let elapsed = started.elapsed();
@@ -249,7 +256,7 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap()
         };
-        let url = url::Url::parse(&format!("http://{addr}/health/live")).unwrap();
+        let url = url::Url::parse(&format!("http://{addr}/livez")).unwrap();
         let result = probe_live(url, Duration::from_secs(2)).await;
         assert!(result.is_err(), "closed port must fail the probe");
     }

@@ -3,8 +3,10 @@ title: "Camera compatibility program"
 status: draft
 ---
 
+> `falcon camera-test` and `falcon-camera-report/v1` were replaced by `falcon camera doctor`, `falcon camera verify` and `falcon-camera-report/v2` ([ADR 0048](/developer/decisions/0048-camera-doctor-and-the-camera-report-v2/)). The CLI, report fields, verdict and redaction rules are in [../reference/camera-report-v2.md](../reference/camera-report-v2.md), which wins where this page differs.
+
 **Owns:** operator and community guidance for the tested-camera program (no source files)
-**Related:** [../cameras/tested.md](../cameras/tested.md) (the data table), [../server/runtime.md](../server/runtime.md) (the `falcon camera-test` CLI surface), [../stream/onvif.md](../stream/onvif.md) (the ONVIF client), [../stream/ingest.md](../stream/ingest.md), [../stream/supervision.md](../stream/supervision.md), [../configuration.md](../configuration.md) (`CameraConfig`), [../philosophy.md](../philosophy.md)
+**Related:** [../cameras/tested.md](../cameras/tested.md) (the data table), [../server/runtime.md](../server/runtime.md) (the `falcon camera doctor` CLI surface), [../stream/onvif.md](../stream/onvif.md) (the ONVIF client), [../stream/ingest.md](../stream/ingest.md), [../stream/supervision.md](../stream/supervision.md), [../configuration.md](../configuration.md) (`CameraConfig`), [../philosophy.md](../philosophy.md)
 
 ## Purpose
 
@@ -33,10 +35,9 @@ Falcon can record them at all:
   non-keyframe-aligned segments.
 - **Timestamps.** RTP clock behavior, wraparound handling, and whether
   PTS advances monotonically across a reconnect.
-- **Codec profile.** H.264 High10 in particular decodes on CPU only —
-  no NVDEC generation handles it ([../cv/pipeline.md](../cv/pipeline.md)),
-  so a High10 fleet silently forfeits hardware decode and the camera-count
-  ceiling that depends on it ([host-setup.md](host-setup.md)).
+- **Codec profile.** Analysis decodes 8-bit H.264 on the CPU only, so
+  H.264 High10 and H.265 are recorded but not analysed
+  ([../cv/pipeline.md](../cv/pipeline.md) D7).
 - **ONVIF conformance.** Claimed profile support and actual profile
   support are different quantities.
 
@@ -46,7 +47,7 @@ more than any amount of protocol documentation.
 
 ### The report
 
-`falcon camera-test` probes a camera and emits a single JSON document to
+`falcon camera doctor` probes a camera and emits a single JSON document to
 stdout — CLI surface, flags, and exit codes are owned by
 [../server/runtime.md](../server/runtime.md) and are not duplicated here.
 This page owns the **document format** and the rules for publishing it.
@@ -80,7 +81,6 @@ This page owns the **document format** and the rules for publishing it.
     "reachable": true,
     "device_service": "http://<redacted>/onvif/device_service",
     "profiles": ["S", "T"],
-    "ptz": false,
     "audio": true,
     "audio_codec": "aac"
   },
@@ -108,7 +108,7 @@ Field contract:
 | `stream.parameter_sets` | `in_band` \| `sdp_only` \| `session_start` | yes |
 | `stream.transport` | `tcp` \| `udp` — the transport that actually worked | yes |
 | `onvif.profiles` | ONVIF profile letters the device answered for | yes |
-| `onvif.ptz`, `.audio`, `.audio_codec` | ONVIF capabilities; `audio_codec` `null` when absent | yes |
+| `onvif.audio`, `.audio_codec` | ONVIF capabilities; `audio_codec` `null` when absent | yes |
 | `result.status` | `ok` \| `degraded` \| `failed` | yes |
 | `result.warnings` | machine-generated strings (e.g. `keyframe_interval_exceeds_max_segment_duration`) | yes (may be `[]`) |
 
@@ -201,11 +201,11 @@ Falcon holds, which the submitter also controls, which attests nothing.
 
 ### Submission workflow
 
-1. Run `falcon camera-test` against the camera
+1. Run `falcon camera doctor` against the camera
    ([../server/runtime.md](../server/runtime.md)) and keep the JSON.
 2. Check it for site-identifying data — the redaction is automatic, the
    confirmation is yours.
-3. Verify your own report first — `falcon camera-test --verify
+3. Verify your own report first — `falcon camera verify
    <report.json>` runs the same schema and consistency checks a reviewer
    will.
 4. Open a pull request against [../cameras/tested.md](../cameras/tested.md):
@@ -214,12 +214,15 @@ Falcon holds, which the submitter also controls, which attests nothing.
    (`.github/ISSUE_TEMPLATE/camera_report.yml`) carries the same checklist
    and is the route for a submitter who would rather not open a PR; a
    maintainer adds the row from it.
-5. Note anything the report cannot capture: quirks, firmware versions that
-   broke, PTZ behavior, whether the camera needed a non-default
-   `CameraConfig` setting.
+5. Put anything the report cannot capture — quirks, firmware versions
+   that broke, a non-default `CameraConfig` setting the camera needed —
+   in the camera report issue (or the PR description), not in the table.
+   The table has no notes column: every cell is copied from a report
+   field, and the row's **Codes** cell already names each `warn` and
+   `fail` check.
 
 What a reviewer checks (the first three are automated — run
-`falcon camera-test --verify <report.json>` over the pasted JSON,
+`falcon camera verify <report.json>` over the pasted JSON,
 [../server/runtime.md](../server/runtime.md)):
 
 - `schema` is a recognized version and every required field is present.
@@ -231,7 +234,7 @@ What a reviewer checks (the first three are automated — run
   two.
 - No RTSP URL, IP, hostname, credential, or cleartext serial anywhere in
   the PR.
-- `result.warnings` are reflected in the row's notes rather than dropped —
+- Every `warn` check is in the row's **Codes** cell rather than dropped —
   a camera with a 10 s GOP is *supported* and *awkward*, and the list must
   say so.
 
@@ -245,7 +248,7 @@ now complete: Falcon's ONVIF Profile S client
 ([../stream/onvif.md](../stream/onvif.md)) implements
 `GetDeviceInformation` — the load-bearing element of both the report
 (every `device.*` field) and the anti-fraud story (rule 2) — and
-`falcon camera-test` ([../server/runtime.md](../server/runtime.md))
+`falcon camera doctor` ([../server/runtime.md](../server/runtime.md))
 consumes it through the probe library
 ([../stream/probe.md](../stream/probe.md)). A version of `camera-test`
 that asked the submitter to type in manufacturer and model would have
@@ -259,7 +262,8 @@ from real cameras arrive (V4).
 
 - **D1 — Compatibility evidence is machine-generated, never
   self-reported.** Every field in the report comes from the device or the
-  bitstream; the submitter contributes prose notes only. A list of
+  bitstream; the submitter contributes prose notes only, in the camera
+  report issue or PR, never in the table. A list of
   hand-typed claims has the reliability of a forum thread, which is what
   the ecosystem already has too much of. Rejected: a web form or an issue
   template with free-text fields (cheap to build, worthless to trust).
@@ -303,18 +307,18 @@ from real cameras arrive (V4).
   month), so human review per submission is affordable and no automated
   validation *service* is needed. The mechanical half of the checklist —
   schema exactness, the rule-4 arithmetic, the redaction invariants — is
-  automated as `falcon camera-test --verify`
+  automated as `falcon camera verify`
   ([../server/runtime.md](../server/runtime.md)), which the reviewer runs
   over the pasted JSON; the judgment half (does the row match the JSON,
-  are warnings reflected in the notes) stays human.
+  are warnings reflected in the Codes cell) stays human.
 
 ## Current deviations
 
 - **V4 — The tested-camera table is empty.** No longer a tooling gap: the
-  ONVIF client, `falcon camera-test`, the report schema, and the
+  ONVIF client, `falcon camera doctor`, the report schema, and the
   `--verify` validator all exist (S74/S76) and **submissions are open**.
   What remains missing is the data itself —
-  [../cameras/tested.md](../cameras/tested.md) still contains only its
-  clearly-marked illustrative row, because no report from real hardware
+  [../cameras/tested.md](../cameras/tested.md) still has no rows,
+  because no report from real hardware
   has been submitted yet and rows are never fabricated (D1). Discharged by
   the first merged community submission, not by any code change.

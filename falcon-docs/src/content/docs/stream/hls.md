@@ -453,8 +453,8 @@ fit, so the cap is a defense against a pathological duration config, not a
 pagination surface.
 
 **Retention gaps are gaps, not errors.** A range may legitimately span
-periods with no segments: retention deleted them ([retention.md](retention.md)),
-motion gating skipped them ([recording.md](recording.md)), or the camera
+periods with no segments: retention deleted them, including footage its
+recording mode or schedule discards ([retention.md](retention.md)), or the camera
 was offline. These are indistinguishable from the assembler's side and are
 treated identically — the missing time is simply **absent from the
 playlist**, and the surrounding segments are separated by a
@@ -471,22 +471,47 @@ segment-search GraphQL query ([../api/graphql.md](../api/graphql.md)),
 which owns exposing segment time ranges and gaps to the frontend and is
 **not** this document's business.
 
+### MP4 clip export
+
+A range is also downloadable as one progressive MP4
+(adr/0042-clip-export-as-a-lazily-read-progressive-mp4.pkl), served by the
+REST API rather than these routes:
+
+| Operation | Range | Answers |
+|---|---|---|
+| `GET /api/cameras/{camera_id}/clip?from&to` | ≤ 10 min, scanned inline | `video/mp4` attachment, `Range`/`If-Range`; 503 when 2 scans run |
+| `POST /api/cameras/{camera_id}/exports` | ≤ 6 h, queued | 202 job; 503 when 4 already wait |
+| `GET /api/exports`, `GET /api/exports/{export_id}` | — | the caller's jobs (an admin's: all) |
+| `GET /api/exports/{export_id}/download` | — | as the inline clip; 409 until ready |
+| `DELETE /api/exports/{export_id}` | — | 204, cancelling an unfinished job |
+
+`falcon-live/src/export.rs` scans the fragments overlapping the range once,
+keeping only their sample tables, and lays out `ftyp + moov + mdat`; a
+download re-reads the fragments and copies their samples into place, so no
+clip touches disk. Cuts fall on fragment (keyframe) boundaries and gaps
+are closed up. A ready job is kept in memory for an hour; jobs do not
+survive a restart. The last 4 inline layouts are reused for 10 minutes by
+exact range, so a seeking player's Range requests cost one scan. A job or
+reused layout holds only its sample tables; each download reads through its
+own one-fragment cache, freed when it ends.
+
 ### Segment fetch and the DB fallback
 
 `segment_bytes(recording_id, sequence)` resolves the exact
-`(recording_id, sequence)` pair to a storage key — first from the live
-window, then, on a miss, by a **point read on the pair's unique index**
-(`SegmentRepo::get_by_recording_and_sequence`,
-[../db/repositories.md](../db/repositories.md)). The point read replaced
-the earlier 1024-row window scan when the VOD route landed: it is strictly
-cheaper (one indexed row, not a scan), and it must resolve pairs at any
-depth because VOD playlists reference segments far older than any live
-window (D6). D3's bounded-query property is preserved — the cost is one
-unique-index lookup regardless of retention depth. A pair belonging to a
-**different camera** than the route names is a 404 (the row's `camera_id`
-is checked), so one camera's URL space cannot serve another camera's
-bytes. No match on the pair → 404; there is no bare-sequence resolution
-(D8). `StorageError::NotFound` maps to 404.
+`(recording_id, sequence)` pair by a **point read on the pair's unique
+index** (`SegmentRepo::get_by_recording_and_sequence`,
+[../db/repositories.md](../db/repositories.md)) to its chunk key and byte
+range (adr/0008), then reads that one fragment with
+`ChunkStore::read_fragment`: from the spool while the chunk is open (the
+live edge), with a ranged read once it is sealed. The point read runs for
+every fetch, live window or not, because only the row knows the range. It
+must resolve pairs at any depth because VOD playlists reference segments
+far older than any live window (D6). D3's bounded-query property is
+preserved — the cost is one unique-index lookup regardless of retention
+depth. A pair belonging to a **different camera** than the route names is
+a 404 (the row's `camera_id` is checked), so one camera's URL space cannot
+serve another camera's bytes. No match on the pair → 404; there is no
+bare-sequence resolution (D8). `StorageError::NotFound` maps to 404.
 
 ### Init segment resolution
 
@@ -534,7 +559,7 @@ Catalogued in [../core/observability.md](../core/observability.md).
 
   **Off by default.** Disk is not what justifies the switch — there is no
   disk cost: parts are held in memory and never written to storage, so a
-  camera writes exactly one object per segment either way
+  camera writes exactly one object per chunk either way
   ([../operations/host-setup.md](../operations/host-setup.md) "Write
   budget"). What justifies it is that turning it on changes the *on-disk
   shape* of every segment the camera writes, from one `moof`+`mdat` to a run
@@ -588,7 +613,7 @@ Catalogued in [../core/observability.md](../core/observability.md).
 - **D5 — HTTP-delivered HLS is the only live transport; WebRTC and LL-DASH
   rejected.** Live streaming stays on plain HTTP objects so the reverse
   proxy, TLS, caching, and network-policy story is identical to every other
-  Falcon surface, and every target client (Safari, hls.js, Home Assistant)
+  Falcon surface, and every target client (Safari, hls.js, media players)
   plays it natively. Rejected: WebRTC/WHEP (sub-second latency, but an
   ICE/STUN/DTLS-SRTP stack with per-viewer stateful sessions contradicts
   the single-binary minimal-dependency philosophy and breaks the

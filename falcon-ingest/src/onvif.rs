@@ -5,14 +5,13 @@
 //! Surfaces:
 //! - [`discovery`] — WS-Discovery multicast probe (SOAP-over-UDP).
 //! - [`OnvifClient`] — Device (`GetDeviceInformation`, `GetCapabilities`),
-//!   Media (`GetProfiles`, `GetStreamUri`), PTZ (`ContinuousMove`,
-//!   `Stop`, `AbsoluteMove`, `RelativeMove`, `GotoPreset`, `GetPresets`),
-//!   and Events (`CreatePullPointSubscription`, `PullMessages`, `Renew`,
+//!   Media (`GetProfiles`, `GetStreamUri`), and Events
+//!   (`CreatePullPointSubscription`, `PullMessages`, `Renew`,
 //!   `Unsubscribe`).
 //!
 //! Every surface but Events is a typed library consumed from outside the
-//! recording pipeline: the PTZ mutations (api/graphql.md), `falcon
-//! camera-test` (server/runtime.md), and -- for [`discovery`] -- `falcon
+//! recording pipeline: `falcon camera doctor` (reference/camera-report-v2.md), and -- for
+//! [`discovery`] -- `falcon
 //! discover` and the `discoverCameras` query. Events is the exception and
 //! the newest surface: the pull-point subscription feeds device-side motion
 //! into recording, either as a trigger on the decoding gate or as the gate
@@ -27,7 +26,6 @@ mod device;
 mod error;
 mod events;
 mod media;
-mod ptz;
 mod soap;
 
 pub use client::OnvifClient;
@@ -36,4 +34,3 @@ pub use discovery::DiscoveredDevice;
 pub use error::OnvifError;
 pub use events::{MotionNotification, PullPointSubscription, SubscriptionTerm};
 pub use media::MediaProfile;
-pub use ptz::{PanTilt, PtzPreset, PtzVector};

@@ -1,199 +1,150 @@
-# Local dev / integration-test compose stack:
-#   - falcon: the surveillance server
-#   - proxy: nginx in front of falcon at http://localhost:8080 — the
-#     shipped copy of the canonical reverse-proxy configuration
-#     (./nginx/falcon.conf, docs/operations/reverse-proxy.md): rate
-#     limiting in split API/HLS buckets, health exempt, WebSocket upgrade,
-#     unbuffered live playlists, X-Forwarded-For
-#   - mediamtx: an RTSP server you can point a real camera at (or stream
-#     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
-#     -f rtsp rtsp://localhost:8554/cam`)
-#   - dex: OIDC provider (Falcon only verifies tokens; obtain them from dex
-#     out-of-band via the device flow — see dex.yaml)
-#   - prometheus: scrapes falcon's /metrics
-#   - otel-collector: receives OTLP traces from falcon and forwards them
-#   - mosquitto (profile `mqtt`): broker for manually verifying the MQTT
-#     publisher + Home Assistant discovery (docs/server/mqtt.md); enable
-#     with `docker compose --profile mqtt up` and add an `[mqtt]` section
-#     with broker = "mosquitto:1883" to the config
-#   - falcon-cuda (profile `cuda`): the CUDA image variant with a GPU device
-#     reservation (docs/operations/deployment.md). Behind a profile so the
-#     default `docker compose up` keeps working on GPU-less dev machines —
-#     an unconditional `driver: nvidia` reservation fails to start wherever
-#     the NVIDIA container runtime is absent.
+# Falcon on one host with Docker Compose, the alternative to the Helm chart
+# (adr/0018): Falcon behind Caddy, which terminates TLS with automatic HTTPS
+# (adr/0016). docs/operations/deployment.md "Compose" walks through it.
+#
+#   docker compose -f deploy/compose.yaml up -d
+#
+# runs Falcon on SQLite and the local filesystem. Two optional profiles add
+# the services an operator would otherwise run elsewhere:
+#
+#   --profile postgres   PostgreSQL; set FALCON_DATABASE_URL to use it
+#   --profile s3         an S3-compatible store with a `falcon` bucket;
+#                        switch the config's [storage.primary] to the
+#                        commented s3 block
+#
+# Settings come from the environment or a `.env` file beside this one:
+#
+#   FALCON_MASTER_KEY    required: `docker run --rm IMAGE generate-key`
+#   FALCON_DOMAIN        the site name Caddy serves (default localhost)
+#   FALCON_IMAGE         default ghcr.io/justin13888/falcon:latest
+#   FALCON_CONFIG_FILE   the config to mount (default ./falcon.example.toml)
+#   FALCON_DATABASE_URL  default SQLite on the data volume
+#   POSTGRES_PASSWORD    required by the postgres profile
+#   S3_SECRET_KEY        required by the s3 profile
+#
+# The config is the bootstrap file only. Cameras and the detection, face,
+# audio and ingest settings live in the database (adr/0046): add them
+# through /api/cameras and /api/settings, or import a file shaped like
+# cameras.example.toml into the running service:
+#
+#   docker compose -f deploy/compose.yaml exec -T falcon \
+#     falcon config import /dev/stdin < cameras.toml
+#
+# The development stack (dex, mediamtx, Prometheus, an OTel collector) is
+# deploy/dev/compose.yaml.
+name: falcon
 
 services:
   falcon:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: falcon:dev
-    container_name: falcon
-    ports:
-      # Direct dev bypass — no TLS, no rate limiting. The fronted path is
-      # the proxy at localhost:8080; anything measuring the rate-limit or
-      # client-IP behavior must go through it.
-      - "3000:3000"
+    image: ${FALCON_IMAGE:-ghcr.io/justin13888/falcon:latest}
+    restart: unless-stopped
     environment:
-      # Log verbosity is config, not RUST_LOG (never read): set
-      # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
-      FALCON_CONFIG: "/etc/falcon/config.toml"
-      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
-      # The example config's auth placeholders are overridden to the bundled
-      # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
-      FALCON_AUTH__ISSUER: "http://dex:5556/dex"
-      FALCON_AUTH__AUDIENCE: "falcon-web"
-      # HLS playlists materialize absolute URLs from public_origin, so it
-      # names the proxy's published origin — playback exercises the proxy.
-      FALCON_SERVER__PUBLIC_ORIGIN: "http://localhost:8080"
-      # The compose network's pinned subnet (see `networks:` below), so
-      # X-Forwarded-For from the proxy is honored and client IPs reach the
-      # audit/auth-failure logs (docs/operations/reverse-proxy.md). Figment
-      # parses the bracketed value as a list of CIDR strings.
-      FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'
+      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set FALCON_MASTER_KEY}"
+      # HLS playlists carry absolute URLs built from public_origin, so it is
+      # the origin Caddy serves.
+      FALCON_SERVER__PUBLIC_ORIGIN: "https://${FALCON_DOMAIN:-localhost}"
+      # Caddy connects from this network's pinned subnet (see `networks:`),
+      # so trusting it is what puts client addresses in Falcon's logs.
+      FALCON_SERVER__TRUSTED_PROXIES: '["172.29.0.0/16"]'
+      # Overrides the config file's [database] url, so the password of the
+      # postgres profile stays in .env: set it to
+      # postgres://falcon:PASSWORD@postgres/falcon to use that profile.
+      FALCON_DATABASE__URL: "${FALCON_DATABASE_URL:-sqlite:///app/data/falcon.sqlite?mode=rwc}"
+      # Named by the commented s3 block's `secret_key_env`; empty unless the
+      # s3 profile is in use. Not FALCON_-prefixed: Falcon reads every
+      # FALCON_ variable as a config key and refuses unknown ones.
+      S3_SECRET_KEY: "${S3_SECRET_KEY:-}"
     volumes:
       - falcon-data:/app/data
-      - ./falcon.example.toml:/etc/falcon/config.toml:ro
+      - ${FALCON_CONFIG_FILE:-./falcon.example.toml}:/etc/falcon/config.toml:ro
+    ports:
+      # The ops listener (/metrics and the probes) is unauthenticated, so it
+      # is published on loopback only, for a host-local Prometheus.
+      - "127.0.0.1:9464:9464"
     depends_on:
-      - mediamtx
-      - otel-collector
-      - dex
-    # OIDC discovery runs eagerly at boot; if dex isn't listening yet the
-    # first boot fails and compose retries until it is.
-    restart: unless-stopped
-    # Repeats the image HEALTHCHECK so compose overrides can't drop it.
-    # Probes /health/live, never /health/ready — readiness is an alert
-    # channel, not a kill switch (docs/operations/deployment.md D5).
+      # Waited for only when its profile is enabled.
+      postgres:
+        condition: service_healthy
+        required: false
+      s3:
+        condition: service_started
+        required: false
     healthcheck:
+      # /livez, never /readyz (adr/0017): the image's HEALTHCHECK, repeated
+      # so an override file cannot drop it.
       test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
       interval: 15s
       timeout: 3s
       start_period: 30s
       retries: 3
 
-  proxy:
-    image: nginx:1.27-alpine
-    container_name: falcon-proxy
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      FALCON_DOMAIN: "${FALCON_DOMAIN:-localhost}"
     ports:
-      - "8080:80"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
     volumes:
-      # Mounting the directory over conf.d also drops the image's
-      # default.conf, whose `server_name localhost` vhost would otherwise
-      # shadow ours for localhost requests.
-      - ./nginx:/etc/nginx/conf.d:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and the ACME account; losing them re-issues every
+      # certificate and can run into the issuer's rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
     depends_on:
       - falcon
-    # nginx resolves the upstream `falcon:3000` at startup; if the name is
-    # not resolvable yet it exits and compose retries until it is.
-    restart: unless-stopped
 
-  # CUDA image variant (docs/operations/deployment.md "CUDA image variant"):
-  #   docker compose --profile cuda up falcon-cuda mediamtx dex otel-collector
-  # Host prerequisites: NVIDIA kernel driver + NVIDIA Container Toolkit.
-  # Verify after boot: falcon_cv_decode_backend_active{backend="nvdec"} == 1
-  # (docs/cv/pipeline.md) — under decode.backend = "auto" a silent CPU
-  # fallback is exactly what that metric and the cv:decode health component
-  # exist to catch.
-  falcon-cuda:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: runtime-cuda
-    image: falcon:dev-cuda
-    container_name: falcon-cuda
-    profiles: ["cuda"]
-    ports:
-      - "3001:3000" # host 3001 so the CPU `falcon` service can coexist
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-alpine
+    restart: unless-stopped
     environment:
-      FALCON_CONFIG: "/etc/falcon/config.toml"
-      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
-      FALCON_AUTH__ISSUER: "http://dex:5556/dex"
-      FALCON_AUTH__AUDIENCE: "falcon-web"
+      POSTGRES_USER: falcon
+      POSTGRES_DB: falcon
+      # `:-`, not `:?`: compose interpolates every service, enabled or not.
+      # The image refuses to initialise without a password.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
     volumes:
-      # Its own data volume: the CPU and CUDA services must never share a
-      # SQLite database or segment store if both are up.
-      - falcon-cuda-data:/app/data
-      - ./falcon.example.toml:/etc/falcon/config.toml:ro
-    depends_on:
-      - mediamtx
-      - otel-collector
-      - dex
-    # GPU passthrough (docs/operations/deployment.md): `video` is required in
-    # addition to `gpu` — NVDEC lives behind it, and omitting it yields a
-    # container that can run CUDA inference but cannot open a decode session.
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu, video]
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "falcon", "-d", "falcon"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # An S3-compatible object store: the Versity S3 Gateway serving a
+  # directory, with the `falcon` bucket created at start. MinIO no longer
+  # publishes container images (adr/0041).
+  s3:
+    profiles: [s3]
+    image: versity/versitygw:v1.9.0
     restart: unless-stopped
-
-  mediamtx:
-    image: bluenviron/mediamtx:latest
-    container_name: mediamtx
-    ports:
-      - "8554:8554" # RTSP
-      - "1935:1935" # RTMP
-      - "8888:8888" # HLS
-
-  dex:
-    image: dexidp/dex:v2.40.0
-    container_name: dex
-    command: ["dex", "serve", "/etc/dex/dex.yaml"]
-    ports:
-      - "5556:5556"
-    volumes:
-      - ./dex.yaml:/etc/dex/dex.yaml:ro
-
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
-      # Worked alerting rules (disk free space,
-      # docs/operations/host-setup.md); loaded via rule_files in
-      # prometheus.yaml.
-      - ./prometheus-rules.yaml:/etc/prometheus/falcon-rules.yaml:ro
-
-  mosquitto:
-    image: eclipse-mosquitto:2
-    container_name: mosquitto
-    profiles: ["mqtt"]
-    ports:
-      - "1883:1883"
-    # Dev-only open listener; production brokers are operator-provided
-    # (docs/server/mqtt.md A1).
+    # Refuses an empty secret rather than serving the bucket without one.
     entrypoint:
-      [
-        "sh",
-        "-c",
-        "printf 'listener 1883\\nallow_anonymous true\\n' > /tmp/mosquitto.conf && exec mosquitto -c /tmp/mosquitto.conf",
-      ]
-
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:latest
-    container_name: otel-collector
-    command: ["--config=/etc/otelcol/config.yaml"]
-    ports:
-      - "4317:4317" # OTLP/gRPC
-      - "4318:4318" # OTLP/HTTP
+      - /bin/sh
+      - -c
+      - >-
+        test -n "$$ROOT_SECRET_ACCESS_KEY" || { echo "set S3_SECRET_KEY" >&2; exit 1; };
+        mkdir -p /data/falcon && exec versitygw posix /data
+    environment:
+      ROOT_ACCESS_KEY_ID: falcon
+      ROOT_SECRET_ACCESS_KEY: "${S3_SECRET_KEY:-}"
     volumes:
-      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - s3-data:/data
 
 volumes:
   falcon-data:
-  falcon-cuda-data:
+  caddy-data:
+  caddy-config:
+  postgres-data:
+  s3-data:
 
 networks:
-  # Pinned subnet so `server.trusted_proxies` can name the network the
-  # proxy connects from (docs/operations/reverse-proxy.md: on a container
-  # network, trust that network's subnet). Keep in sync with
-  # FALCON_SERVER__TRUSTED_PROXIES on the falcon service.
+  # Pinned so FALCON_SERVER__TRUSTED_PROXIES can name the network Caddy
+  # connects from; keep the two in sync.
   default:
     ipam:
       config:
-        - subnet: 172.28.0.0/16
+        - subnet: 172.29.0.0/16

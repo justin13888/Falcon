@@ -27,7 +27,7 @@ The broadcast payload (`falcon-stream/src/keyframe.rs:25-36`):
 | `camera_id` | `CameraId` | |
 | `codec` | `VideoCodec` | from the frame's `FrameKind::Video` |
 | `payload` | `Bytes` | the keyframe's Annex-B access unit |
-| `pts` | `Duration` | the keyframe's presentation timestamp (media time), copied from the frame; the motion gate's verdict rendezvous and cooldown key on it ([recording.md](recording.md) `LumaDeltaGate`) |
+| `pts` | `Duration` | the keyframe's presentation timestamp (media time), copied from the frame; the motion gate's late-motion report and cooldown key on it ([recording.md](recording.md) `LumaDeltaGate`) |
 | `received_at` | `Timestamp` | copied from the frame |
 | `params` | `Arc<StreamParameters>` | SPS/PPS the CV decoder needs; cheap to clone (`Bytes` inside are refcounted) |
 
@@ -86,28 +86,23 @@ subtlety that governs the design:
 
 | Consumer | Needs | Why |
 |---|---|---|
-| CV inference (detector, face) | a *sample* of keyframes — `detection.interval`, default **500 ms** per camera | inference is the expensive stage; sampling is what bounds its cost, and a missed keyframe costs at most one detection |
+| Analysis of a camera with no `substream_url` | its keyframes, sampled at `detection.analysis_fps` (default **5**) | the camera's analyzer decodes them with its own persistent decoder and infers only on motion regions ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)); a camera with a substream is analysed on that instead and never reads this ring |
 | `LumaDeltaGate` | **every** keyframe | the gate diffs consecutive decoded keyframes; a skipped keyframe is motion the recorder never sees, and a dropped cut cannot be recovered later |
 
-Both are served correctly by putting the **throttle downstream of the
-decode, not upstream of it**. The CV keyframe path (per-camera forwarders
-into the scheduler, [../server/wiring.md](../server/wiring.md)) consumes
-every notice the subscriptions deliver, and the scheduler decodes each
-one exactly once; the resulting `DynamicImage` is handed to the motion
-gate unconditionally (the `DecodedKeyframeSink` bridge,
-[../cv/pipeline.md](../cv/pipeline.md)), and only then does
-`detection.interval` decide whether that same image is also submitted for
-inference. The sampling throttle therefore gates *inference*, never
-decode and never the gate. One decode per keyframe, two consumers, no
-duplicated work and no skipped motion.
+The two subscribe to the same broadcaster independently. The gate's path
+(per-camera forwarders into the decode pump,
+[../server/wiring.md](../server/wiring.md)) consumes every notice its
+subscription delivers, and the pump decodes each one exactly once and
+hands the `DynamicImage` to the motion gate unconditionally (the
+`DecodedKeyframeSink` bridge, [../cv/pipeline.md](../cv/pipeline.md)). No
+sampling sits on that path, so the gate never misses motion. The analysis
+path samples after its own decode, so sampling bounds inference, never
+the gate.
 
-This ordering is what makes [recording.md](recording.md) D8's "the gate
-never decodes its own keyframes" true without weakening the gate: if the
-throttle sat in front of the decode instead, the gate would inherit CV's
-sampling rate and silently miss motion between samples. At realistic GOPs
-(A2, 0.5–1 Hz keyframes) the 500 ms interval would rarely skip anything —
-which is exactly why the ordering must be pinned rather than left to
-chance, since a short-GOP camera would break it quietly.
+This separation is what keeps [recording.md](recording.md) D8's "the gate
+never decodes its own keyframes" from weakening the gate: if the gate
+shared analysis's sampled frames, it would inherit the analysis rate and
+silently miss motion between samples on a short-GOP camera.
 
 Both consumers remain subject to the loss policy below: keyframes dropped
 by ring overflow are not delivered to *either* consumer, so sustained
@@ -207,5 +202,5 @@ wrap happens inside the supervised run loop on every reconnect. See
 *(None. V3 — motion gate not yet a keyframe consumer — and V4 — sampling
 throttle upstream of the decode — were both discharged by S64:
 `LumaDeltaGate` consumes every delivered keyframe's decode through the
-scheduler's pre-throttle sink, and `detection.interval` now gates
-inference only. Numbers retired, never reused.)*
+decode pump's sink, and analysis samples only after its own decode
+(adr/0011). Numbers retired, never reused.)*

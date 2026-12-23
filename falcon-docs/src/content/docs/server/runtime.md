@@ -30,11 +30,14 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 |---|---|---|---|
 | `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-48`) | **multi-thread** (`main.rs:40-42`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:43-46`) |
 | `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
-| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
+| `config-validate` | load + validate the bootstrap config, print `config OK (bind {bind})` | none | none |
+| `config import <file>` | read a [`ConfigImport`](../configuration.md#runtime-settings-and-cameras) file (cameras and runtime settings, or an old single-file config), check all of it, then write it into the database (migrating first when `auto_migrate`), sealing each camera password; prints `imported {n} new and {m} updated cameras[ and the settings (revision {r})]`. A running server applies it within 10 s (adr/0046) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` |
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
-| `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML with `--toml` (below) | **multi-thread** | none |
+| `keys rotate --old-key-file PATH \| --old-key-env VAR` | re-wrap every data key from the old master key to the one `storage.encryption.key_vault` names (migrating first when `auto_migrate`), rewriting no footage; run with the server stopped; prints `re-wrapped {n} data key(s) from master key {old id} to {new id}; {m} already under {new id}` and fails when data keys under a third key remain (adr/0051) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` |
+| `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML for `config import` with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
-| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
+| `admin create <username>` | create a local account (admin by default) directly in the database after migrating; password from `--password-env VAR` or the first stdin line ([api/auth](../api/auth.md)) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
+| `healthcheck` | HTTP GET the server's own `/livez` on the ops listener; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
 (`main.rs:21`). Exit status is nonzero on any `eyre::Result` error.
@@ -89,6 +92,8 @@ scrollback and, under `--toml`, in a config file.
 
 ### `camera-test`
 
+> Replaced by `falcon camera doctor` and `falcon camera verify` ([../reference/camera-report-v2.md](../reference/camera-report-v2.md), ADR 0048): a multi-thread runtime, no configuration file read, and a v2 report. This section describes the removed command.
+
 The community compatibility database is only as good as the reports feeding
 it, and an operator should not have to hand-transcribe codec parameters out
 of `ffprobe` output. `camera-test` probes a single camera and emits a
@@ -103,10 +108,13 @@ falcon camera-test --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
 falcon camera-test --verify report.json
 ```
 
+The flags of its replacement differ; they are listed in
+[camera report v2](../reference/camera-report-v2.md#running-it).
+
 | Argument / flag | Default | Meaning |
 |---|---|---|
 | `--url <rtsp url>` | — | the stream to probe. Inline `user:pass@` credentials are honored and stripped before the report is assembled (retina refuses userinfo URLs, and nothing site-identifying may reach the report). Mutually exclusive with `--camera`. A `synthetic://` URL selects the synthetic ingest ([server/wiring](wiring.md) matrix) — a hardware-free way to exercise the full report pipeline |
-| `--camera <label>` | — | probe a camera already declared in the config file (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
+| `--camera <label>` | — | probe a camera declared in the `config import` file `--config` names (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
 | `--transport <tcp\|udp>` | `tcp` | RTSP lower transport for `--url` probes, matching `cameras.*.transport` ([configuration](../configuration.md)) |
 | `--timeout <seconds>` | `15` | overall deadline for the whole probe |
 | `--onvif <device service url>` | derived from the RTSP host (`http://{host}/onvif/device_service`) | ONVIF endpoint for `GetDeviceInformation` |
@@ -116,12 +124,11 @@ falcon camera-test --verify report.json
 | `--output <path>` | stdout | write the report to a file instead |
 | `--verify <path>` | — | validate an existing report instead of probing: schema exactness (unknown or missing fields are rejected — anti-fraud rule 1), the cross-field consistency rules (rule 4), and the redaction/privacy invariants. Exit `0` when clean, `1` with the violations on stderr. This is the automated half of the reviewer checklist ([camera compatibility](../operations/camera-compatibility.md)) |
 
-`--config` is only *required* for `--camera`: a `--url` probe builds no
-server stack, so when no config file is named and the defaults + `FALCON_*`
-overlay do not validate as a full server config, the probe proceeds on
-built-in `[ingest]` defaults (with a stderr notice) rather than demanding
-`auth`/storage settings it will never use. An explicitly passed `--config`
-must always load and validate.
+`--config` is only *required* for `--camera`, and there it names an
+import file, not the bootstrap config: a `--camera` probe takes the file's
+`[ingest]` (or the defaults). A `--url` probe builds no server stack and
+runs on the built-in `[ingest]` defaults; its log filter comes from the
+bootstrap defaults + `FALCON_*` overlay when they validate.
 
 What it probes:
 
@@ -177,7 +184,7 @@ database, and starts no server: the probe is entirely outbound.
 
 The runtime image is distroless — no shell, no curl
 ([operations/deployment](../operations/deployment.md)) — so a container
-`HEALTHCHECK` cannot be a shell probe against `/health/live`. The binary
+`HEALTHCHECK` cannot be a shell probe against `/livez`. The binary
 probes itself instead: `healthcheck` issues one HTTP GET, prints nothing
 on success, and exits `0` if the response status is `200`, nonzero
 otherwise. It is written for exec-form invocation
@@ -185,19 +192,20 @@ otherwise. It is written for exec-form invocation
 interpreter in the path.
 
 ```
-falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:3000/health/live]
+falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:9464/livez]
 ```
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
-| `--url <url>` | derived from `server.bind` (below) | absolute URL to probe; overrides derivation for split binds, reverse-proxied setups, or diagnostics |
+| `--url <url>` | derived from `server.ops_bind` (below) | absolute URL to probe; overrides derivation for remapped ports, reverse-proxied setups, or diagnostics |
 | `--timeout <seconds>` | `2` | combined connect + read deadline; exceeding it is a failure |
 
 **URL derivation.** With no arguments the subcommand loads config through
 the same global `--config` path and `FALCON_*` overlay the running process
-used, takes `server.bind` ([configuration](../configuration.md)), and
-probes `http://{host}:{port}/health/live` — no new config key, and no
-argument the operator must keep in sync with the bind. A wildcard bind
+used, takes `server.ops_bind` ([configuration](../configuration.md)), and
+probes `http://{host}:{port}/livez` — no argument the operator must keep
+in sync with the bind. The ops listener binds before anything else is
+wired, so the probe answers through a slow boot. A wildcard bind
 host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it is
 rewritten to loopback (`127.0.0.1`, `::1`); the port is used verbatim.
 This is what makes the probe work inside the container with zero extra
@@ -211,17 +219,15 @@ to catch. Two seconds bounds connect and read together; a liveness
 handler that cannot answer a static `200` inside that window is not live
 in any operationally useful sense.
 
-**It probes liveness, not readiness — deliberately.** `/health/ready`
-performs real dependency checks and degrades to 503 when the disk
-watermark trips, but readiness is an alert channel and explicitly **not**
-a kill switch ([api/http](../api/http.md) D5): recording continues
-best-effort while a monitor raises the condition. Wiring a container
-healthcheck to readiness would convert that warning into a restart loop
-exactly when the operator needs the process up to triage a full disk — the
-server would be killed, restarted, fail readiness again, and be killed
-again, while still holding the recordings the operator is trying to prune.
-`/health/live` answers process liveness only, which is the restart signal.
-Do not "fix" this by pointing the probe at `/health/ready`.
+**It probes liveness, not readiness — deliberately.** `/readyz` performs
+real dependency checks and degrades to 503 when the database or storage is
+unreachable, but readiness takes a replica out of rotation and is
+explicitly **not** a kill switch ([api/http](../api/http.md) D5,
+adr/0017): recording continues best-effort. Wiring a container healthcheck
+to readiness would turn an unreachable bucket into a restart loop exactly
+when the operator needs the process up to triage it. `/livez` answers
+process liveness only, which is the restart signal. Do not "fix" this by
+pointing the probe at `/readyz`.
 
 Like `migrate`, `healthcheck` runs on the **current-thread** runtime (D2):
 one short outbound HTTP request has no concurrency to exploit, and
@@ -234,7 +240,7 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | `200` from `/health/live` — the process is live |
+| `0` | `200` from `/livez` — the process is live |
 | `1` | usage or configuration error (unreadable config, malformed `--url`) |
 | `2` | probe failed: connection refused, timeout, or a non-`200` status |
 
@@ -260,7 +266,6 @@ specially — the orchestrator's kill timeout is the backstop.
 | Feature | Forwards to | Effect |
 |---|---|---|
 | `dev-noauth` | `falcon-api/dev-noauth` | permits starting with `auth.enabled = false` ([api/auth](../api/auth.md)); without it wiring refuses (`falcon-server/src/wiring.rs:245-251`) |
-| `cuda` | `falcon-cv/cuda` | enables `ort/cuda` GPU execution ([cv/detection](../cv/detection.md)) and, via falcon-cv's internal `nvdec` feature, the NVDEC decode probe/backend ([cv/pipeline](../cv/pipeline.md) D8). Runtime-dlopen only — building with it needs no CUDA SDK; the CUDA image variant turns it on ([operations/deployment](../operations/deployment.md)) |
 
 Default features: none.
 

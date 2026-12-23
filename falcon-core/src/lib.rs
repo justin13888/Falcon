@@ -8,26 +8,36 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod alerts;
 mod build_info;
 mod clock;
 mod config;
 mod error;
 mod event_bus;
+mod export;
 mod ids;
 mod observability;
 mod ports;
+mod recording;
 mod recording_cursor;
 mod records;
 mod shutdown;
+mod supervise;
 mod zones;
 
+pub use alerts::{
+    AlertAudience, AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertNotifier,
+    AlertOutbox, AlertRule, AlertStore, ArmingMode, ArmingState, ArmingTransition, DeliveryState,
+    DueDelivery, MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY, QuietHours, Weekday,
+};
 pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
-    AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig,
-    DetectionConfig, EncryptionConfig, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig,
-    MqttConfig, ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig,
-    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_zones,
+    AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,
+    ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig, ExecutionProvider, FaceConfig,
+    FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE, MaskConfig, MotionSource,
+    ObservabilityConfig, RtspTransport, RuntimeSettings, ServerConfig, StorageBackendConfig,
+    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
@@ -35,17 +45,33 @@ pub use event_bus::{
     DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthRegistry,
     HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
+pub use export::{
+    ClipBody, ClipExporter, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportJob, ExportState,
+    INLINE_CLIP_MAX_SPAN,
+};
 pub use ids::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,
-    UserId,
+    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
+    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
+    ReviewItemId, SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, PortError};
+pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
+pub use recording::{
+    ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
+    validate_recording_settings,
+};
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
-pub use records::{AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow};
-pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
+pub use records::{
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
+    ReviewSeverity,
+};
+pub use shutdown::{GracefulShutdown, await_with_timeout};
+pub use supervise::{
+    Backoff, RESTART_INITIAL, RESTART_MAX, TaskExit, jittered, panic_message, spawn_supervised,
+    supervise,
+};
 pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 
 #[cfg(any(test, feature = "mocks"))]
@@ -53,4 +79,4 @@ pub use clock::MockClock;
 #[cfg(any(test, feature = "mocks"))]
 pub use event_bus::MockEventBus;
 #[cfg(any(test, feature = "mocks"))]
-pub use ports::{MockDetectionSink, MockFaceGallery};
+pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink};

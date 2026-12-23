@@ -1,5 +1,7 @@
-//! Drift guards: the shipped example AND a fully-live fixture must always
-//! pass `falcon config-validate`.
+//! Drift guards: the shipped bootstrap example AND a fully-live fixture
+//! must always pass `falcon config-validate`, and the shipped camera import
+//! example AND a fully-live import fixture must always parse as a
+//! `falcon config import` file (adr/0046).
 //!
 //! The example is the config the compose stack mounts verbatim, so a key that
 //! drifts from `FalconConfig` (or a cross-field combination the validator
@@ -7,11 +9,11 @@
 //! stray key fail here rather than in an operator's boot log.
 //!
 //! The example alone is NOT enough as a drift guard, though: it ships with
-//! `[mqtt]`, the whole camera block, `onvif_url`, and the zones commented out
-//! for operator ergonomics, so parsing it proves nothing about
-//! `CameraConfig`, `ZoneConfig`, or `MqttConfig` drift. The second test
-//! parses an embedded fixture with **every section live** — a camera with
-//! zones, credentials, and `onvif_url`, the `[mqtt]` section, `[ingest]`,
+//! the whole camera block, `onvif_url`, and the zones commented out for
+//! operator ergonomics, so parsing it proves nothing about `CameraConfig`
+//! or `ZoneConfig` drift. The second test parses an embedded fixture with
+//! **every section live** — a camera with zones, credentials, and
+//! `onvif_url`, `[ingest]`,
 //! storage fallbacks/replicas, and every documented optional key — so a
 //! renamed or removed field in any of those structs fails here.
 
@@ -55,9 +57,9 @@ fn example_config_passes_config_validate() {
 const LIVE_FIXTURE: &str = r#"
 [server]
 bind = "0.0.0.0:3000"
+ops_bind = "0.0.0.0:9464"
 public_origin = "http://localhost:3000"
 cors_allow_origins = ["http://localhost:5173"]
-enable_playground = true
 enable_ui = true
 trusted_proxies = ["10.0.0.0/8", "192.0.2.1"]
 
@@ -67,7 +69,6 @@ log_json = true
 otlp_endpoint = "http://otel-collector:4317"
 service_name = "falcon"
 trace_sample_ratio = 0.5
-metrics_bind = "127.0.0.1:9464"
 
 [database]
 url = "sqlite://data/falcon.sqlite?mode=rwc"
@@ -111,18 +112,37 @@ enabled = true
 source = "env"
 var = "FALCON_MASTER_KEY"
 
+[auth]
+enabled = true
+session_ttl = "720h"
+login_max_failures = 5
+login_window = "15m"
+issuer = "https://auth.example.com/realms/falcon"
+audience = "falcon"
+roles_claim = "roles"
+jwks_cache_ttl = "10m"
+clock_skew = "30s"
+browser_client_id = "falcon-web"
+"#;
+
+/// Every section `falcon config import` reads, live at once: the runtime
+/// settings and a camera with zones, credentials and `onvif_url`.
+const IMPORT_FIXTURE: &str = r#"
 [ingest]
 connect_timeout = "10s"
 read_timeout = "30s"
 max_consecutive_invalid_frames = 30
 
-[decode]
-backend = "cpu"
-
 [detection]
 enabled = true
-interval = "500ms"
-model_path = "models/yolov8n.onnx"
+analysis_fps = 5.0
+model_path = "models/yolo11n-320-int8.onnx"
+input_size = 320
+execution_provider = "auto"
+openvino_device = "AUTO"
+inference_threads = 0
+max_batch = 4
+max_regions_per_frame = 3
 model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 confidence_threshold = 0.45
 event_debounce = "10s"
@@ -144,47 +164,50 @@ enabled = true
 model_path = "models/yamnet.onnx"
 model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 confidence_threshold = 0.6
+max_batch = 9
 event_debounce = "30s"
 trigger_recording = true
 trigger_classes = ["sharp_sound", "alarm", "glass_break"]
 trigger_cooldown = "30s"
 
-[auth]
-enabled = true
-issuer = "https://auth.example.com/realms/falcon"
-audience = "falcon"
-jwks_cache_ttl = "10m"
-clock_skew = "30s"
-browser_client_id = "falcon-web"
-
-[mqtt]
-broker = "mosquitto:1883"
-client_id = "falcon"
-topic_prefix = "falcon"
-username = "falcon"
-password_env = "FALCON_MQTT_PASSWORD"
-ha_discovery = true
-ha_discovery_prefix = "homeassistant"
-
 [cameras.front_door]
 id = "0192f7b8-7c80-7000-8000-000000000001"
 name = "Front door"
 url = "rtsp://cam.lan:8554/stream"
+substream_url = "rtsp://cam.lan:8554/substream"
 username = "viewer"
 password_env = "FALCON_CAM_FRONT_PASSWORD"
 onvif_url = "http://cam.lan/onvif/device_service"
 onvif_events = true
+motion_source = "both"
+onvif_motion_hold_seconds = 5.0
+onvif_max_alarm_seconds = 300.0
 transport = "udp"
 segment_duration_seconds = 2.0
 llhls = true
 part_duration_seconds = 0.5
-retention_days = 30
-motion_gating = true
 motion_sensitivity = 0.02
 motion_luma_threshold = 12
 motion_cooldown_seconds = 10.0
 detection_enabled = true
 face_enabled = true
+
+[cameras.front_door.recording]
+mode = "motion"
+continuous_days = 14
+event_days = 60
+quota_bytes = 536870912000
+pre_roll_seconds = 10
+post_roll_seconds = 10
+
+[cameras.front_door.recording.schedule]
+utc_offset = "-05:00"
+
+[[cameras.front_door.recording.schedule.windows]]
+days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+start = "08:00"
+end = "18:00"
+mode = "continuous"
 
 [[cameras.front_door.zones]]
 name = "porch"
@@ -204,24 +227,67 @@ fn fully_live_fixture_passes_config_validate() {
     assert_config_validates(&path);
 }
 
-/// Negative control: the guard only means something if a stray key in a
-/// deep section actually fails validation — a typoed camera key must be
-/// refused by `deny_unknown_fields`, not silently ignored.
+/// The live fixture with an S3 `[storage.primary]` (issue #101): HA
+/// deployments need it, and a tagged-enum backend from the file must replace
+/// the default filesystem primary wholesale rather than inherit its `root`.
 #[test]
-fn unknown_camera_key_fails_config_validate() {
+fn s3_primary_fixture_passes_config_validate() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("falcon-bad.toml");
-    let bad = LIVE_FIXTURE.replace("motion_gating = true", "motion_gaating = true");
-    assert_ne!(bad, LIVE_FIXTURE, "the fixture must contain the key");
-    std::fs::write(&path, bad).unwrap();
+    let path = dir.path().join("falcon-s3-primary.toml");
+    let s3 = LIVE_FIXTURE.replace(
+        "[storage.primary]\nkind = \"filesystem\"\nroot = \"data/segments\"\n",
+        "[storage.primary]\nkind = \"s3\"\nbucket = \"falcon\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://minio:9000\"\naccess_key_id = \"falcon\"\n\
+         secret_key_env = \"FALCON_S3_SECRET\"\n",
+    );
+    assert_ne!(s3, LIVE_FIXTURE, "the fixture must contain the primary");
+    std::fs::write(&path, s3).unwrap();
+    assert_config_validates(&path);
+}
 
+/// The shipped import example parses and passes every camera rule.
+#[test]
+fn example_import_parses() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("deploy/cameras.example.toml");
+    falcon_core::ConfigImport::load(&example)
+        .unwrap_or_else(|e| panic!("{}: {e}", example.display()));
+}
+
+#[test]
+fn fully_live_import_fixture_parses() {
+    let import = falcon_core::ConfigImport::from_toml_str(IMPORT_FIXTURE).unwrap();
+    assert!(import.has_settings());
+    assert_eq!(import.cameras["front_door"].zones.len(), 2);
+}
+
+/// Negative control: the guard only means something if a stray key in a
+/// deep section actually fails: a typoed camera key must be refused by
+/// `deny_unknown_fields`, not silently ignored.
+#[test]
+fn unknown_camera_key_fails_the_import() {
+    let bad = IMPORT_FIXTURE.replace("motion_cooldown_seconds", "motion_cooldwn_seconds");
+    assert_ne!(bad, IMPORT_FIXTURE, "the fixture must contain the key");
+    assert!(falcon_core::ConfigImport::from_toml_str(&bad).is_err());
+}
+
+/// An old single-file configuration fails `config-validate` naming the
+/// import, and imports as it is.
+#[test]
+fn a_legacy_single_file_points_at_the_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("falcon-legacy.toml");
+    let legacy = format!("{LIVE_FIXTURE}\n{IMPORT_FIXTURE}");
+    std::fs::write(&path, &legacy).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_falcon"))
         .args(["--config", path.to_str().unwrap(), "config-validate"])
         .env("FALCON_MASTER_KEY", "drift-guard-placeholder")
         .output()
         .expect("run falcon config-validate");
-    assert!(
-        !output.status.success(),
-        "an unknown camera key must fail validation"
-    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("falcon config import"), "{stderr}");
+    falcon_core::ConfigImport::from_toml_str(&legacy).unwrap();
 }

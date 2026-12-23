@@ -56,6 +56,8 @@ it), so its serde form is contract: internally tagged with `type`,
 | `segment_written` | `SegmentWritten(SegmentWrittenEvent)` | `camera_id: CameraId`, `recording_id: RecordingId`, `segment_id: SegmentId`, `sequence: u64`, `duration_seconds: f64`, `size_bytes: u64`, `storage_key: String` (`falcon-core/src/event_bus.rs:90-99`) |
 | `camera_state_changed` | `CameraStateChanged(CameraStateChangedEvent)` | `camera_id: CameraId`, `state: CameraState`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:101-106`) |
 | `system_health` | `SystemHealth(SystemHealthEvent)` | `component: String`, `status: HealthStatus`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:118-123`) |
+| `review_item` | `ReviewItem(ReviewItemRow)` | the whole review item as written ([adr/0038](https://github.com/justin13888/Falcon/blob/master/adr/0038-review-items-zone-object-filters-and-analysis.pkl)); published by `PublishingReviewSink` **after** each upsert commits, for the alert engine and the event stream |
+| `alert_notification` | `AlertNotification` | a notification for one user, recorded with its outbox deliveries before it is published ([server/alerts](../server/alerts.md)); the event stream sends it only to that user |
 | `lagged` | `Lagged { lost: u64 }` | synthetic, emitted by the bus itself: `lost` = events dropped for *that subscriber* (`falcon-core/src/event_bus.rs:41-45`) |
 
 ### `CameraState` — the one canonical enum
@@ -151,7 +153,7 @@ that construction point: `component(name)` returns the one shared
 owner recovered its causes (camera removal). The server wiring builds one
 registry for the CV components and hands it to both the
 `DetectionScheduler` and the `AudioAnalyzer`; components with a single
-writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`, `cv:decode`)
+writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`)
 may construct their `HealthSignal` directly — the instance is the
 construction point.
 
@@ -160,10 +162,9 @@ listed where multiple writers overlap):
 
 | Component | Emitted by | Degrades when |
 |---|---|---|
-| `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
+| `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures, recovering on reconnect; cause `write-queue`: the write queue is dropping frames behind a stalled recorder, recovering when a keyframe finds room or the session ends (#31) |
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
-| `cv:camera:{id}` | `DetectionScheduler` + `AudioAnalyzer`, one shared signal via the wiring's `HealthRegistry` ([cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)) | cause `video-decode`: `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success); cause `codec`: the camera's codec is unsupported by the active decode backend (H.265 on the CPU backend, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec — the backend never changes in-process); cause `audio-decode`: the same threshold of consecutive audio access-unit decode failures ([cv/audio](../cv/audio.md) "Health"). The component publishes `Up` only when the last cause clears |
-| `cv:decode` | decode backend selection ([cv/pipeline](../cv/pipeline.md)) | the backend probe falls back from NVDEC to CPU. **Never recovers in-process**: the selection is made once at startup, so the degrade is a standing statement of reduced decode capacity, not a transient episode |
+| `cv:camera:{id}` | `DetectionScheduler` + `AudioAnalyzer`, one shared signal via the wiring's `HealthRegistry` ([cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)) | cause `video-decode`: `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success); cause `codec`: the camera's codec is unsupported by the active decode backend (H.265, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec); cause `audio-decode`: the same threshold of consecutive audio access-unit decode failures ([cv/audio](../cv/audio.md) "Health"); cause `analyzer-restart`: the camera's analyzer ended unexpectedly and was made again, recovering once the new one has run 60 s ([server/wiring](../server/wiring.md), adr/0054). The component publishes `Up` only when the last cause clears |
 | `cv:persistence` | both `DeferredWriteQueue`s, one shared signal (causes `detection-writes` / `audio-writes`; [cv/pipeline](../cv/pipeline.md)) | deferred detection/face/audio rows dropped (overflow/expiry); each queue recovers its cause when it drains to empty — `Up` publishes once both have |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
@@ -177,7 +178,7 @@ Every `SystemHealth` event is triply visible: the emitting site records a
 the server's `health-recorder` task ([server/wiring](../server/wiring.md))
 persists the event as a `system_events` row (severity mapping `Up`→`Info`,
 `Degraded`→`Warn`, `Down`→`Error`), which the GraphQL `systemHealth`
-query/subscription and the MQTT `health/{component}` topic surface.
+query/subscription surfaces.
 
 ## Decisions
 
@@ -220,7 +221,5 @@ query/subscription and the MQTT `health/{component}` topic surface.
   classification subsystem ([cv/audio](../cv/audio.md)). The addition was
   additive to the serde contract (a new `type` tag), so D4 did not make it
   breaking. Number retired, never reused.)*
-- *(V4 was discharged by S62: decode-backend selection emits `cv:decode` —
-  degraded on an `auto` fallback with the probe reason, `Up` with the
-  selected backend otherwise (`falcon-server/src/wiring.rs`
-  `publish_decode_backend_health`). Number retired, never reused.)*
+- *(V4 was discharged by S62; the component it added was later removed
+  with NVDEC (adr/0013). Number retired, never reused.)*

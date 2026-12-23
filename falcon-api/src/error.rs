@@ -1,161 +1,118 @@
-//! Error types for `falcon-api`.
+//! The API's failures, as RFC 9457 problems.
+//!
+//! Every handler returns `Result<_, ApiError>`, so every operation declares
+//! these statuses in the OpenAPI document and answers them as
+//! `application/problem+json`. A client branches on the `type` URI; the
+//! `detail` is prose that may be reworded.
 
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use falcon_db::DbError;
+use kynos::prelude::*;
 
-#[derive(Debug, thiserror::Error)]
+/// Prefix of every problem `type` this API publishes.
+pub const PROBLEM_BASE: &str = "https://falcon.justinchung.net/problems/";
+
+/// What an API operation can fail with.
+///
+/// Internal-class failures are opaque on the wire: their `detail` is always
+/// `internal error`, and the cause is logged server-side where it was
+/// caught. Raw database or storage text (SQL fragments, file paths) never
+/// reaches a client.
+#[derive(Debug, thiserror::Error, ApiError)]
+#[problem(base = "https://falcon.justinchung.net/problems/")]
 pub enum ApiError {
-    #[error("unauthorized: {0}")]
-    Unauthorized(String),
-
-    #[error("forbidden: {0}")]
-    Forbidden(String),
-
-    #[error("not found: {0}")]
-    NotFound(String),
-
-    #[error("bad request: {0}")]
+    /// The request is well formed but asks for something invalid: a bad
+    /// zone polygon, an inverted time window, an unsupported camera URL.
+    #[error("{0}")]
+    #[problem(status = 400, title = "Invalid request")]
     BadRequest(String),
 
-    #[error("conflict: {0}")]
+    /// The caller is authenticated and holds the permission, but not for
+    /// this request: an identity's matches across cameras it is not
+    /// granted, or a credential that cannot do this (an API token minting
+    /// tokens).
+    #[error("{0}")]
+    #[problem(status = 403, title = "Forbidden")]
+    Forbidden(String),
+
+    /// The named resource does not exist.
+    #[error("{0}")]
+    #[problem(status = 404, title = "Not found")]
+    NotFound(String),
+
+    /// The write collides with an existing resource, such as a camera name
+    /// already in use.
+    #[error("{0}")]
+    #[problem(status = 409, title = "Conflict")]
     Conflict(String),
 
-    #[error("internal: {0}")]
-    Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The request is valid, but the server could not run what it asks
+    /// for, such as settings naming a model that does not load. Nothing it
+    /// asked for stays in effect.
+    #[error("{0}")]
+    #[problem(status = 422, title = "Unprocessable")]
+    Unprocessable(String),
 
-    #[error("database: {0}")]
-    Database(#[from] DbError),
+    /// Something failed that the caller cannot act on. Opaque by design.
+    #[error("internal error")]
+    #[problem(status = 500, title = "Internal error")]
+    Internal,
 
-    #[error("storage: {0}")]
-    Storage(#[from] falcon_storage::StorageError),
-
-    #[error("cv: {0}")]
-    Cv(#[from] falcon_vision::CvError),
-
-    #[error("stream: {0}")]
-    Stream(#[from] falcon_media::StreamError),
+    /// A capability this deployment does not offer, or a dependency that is
+    /// down, such as network discovery on a server that cannot probe.
+    #[error("{0}")]
+    #[problem(status = 503, title = "Unavailable")]
+    Unavailable(String),
 }
 
 impl ApiError {
-    #[must_use]
-    pub fn status(&self) -> StatusCode {
-        match self {
-            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
-            Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Conflict(_) => StatusCode::CONFLICT,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        }
+    /// An internal failure whose cause is logged here and withheld from the
+    /// client.
+    pub(crate) fn internal(context: &str, cause: &dyn std::fmt::Display) -> Self {
+        tracing::error!(error = %cause, context, "internal error serving an API request");
+        Self::Internal
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let status = self.status();
-        let body = serde_json::json!({
-            "error": self.to_string(),
-            "code": status.as_u16(),
-        });
-        (status, axum::Json(body)).into_response()
-    }
-}
-
-// `async_graphql::Error` has a blanket `From<E: std::error::Error>` impl that
-// already covers `ApiError`, so we don't add our own. Resolvers avoid that
-// path for the machine-classifiable outcomes below: the blanket conversion
-// carries no `extensions.code` and prefixes the Display text (`bad request:
-// …`), while the GraphQL error contract (api/graphql.md) pins coded errors
-// with exact messages.
-
-use async_graphql::ErrorExtensions as _;
-
-/// `BAD_REQUEST`-coded GraphQL field error carrying the pinned message
-/// verbatim (api/graphql.md error contract) — no Display prefix; clients
-/// classify on `extensions.code`, not on message shapes.
-pub(crate) fn bad_request(msg: impl Into<String>) -> async_graphql::Error {
-    async_graphql::Error::new(msg.into()).extend_with(|_, e| e.set("code", "BAD_REQUEST"))
-}
-
-/// `NOT_FOUND`-coded field error, the shape every missing-entity path uses.
-pub(crate) fn not_found(msg: impl Into<String>) -> async_graphql::Error {
-    async_graphql::Error::new(msg.into()).extend_with(|_, e| e.set("code", "NOT_FOUND"))
-}
-
-/// GraphQL-facing conversion for repository errors (api/graphql.md error
-/// contract). `NotFound` and `Conflict` describe the caller's entity and
-/// stay specific, with their codes; every internal-class variant (`Sqlx`,
-/// `Connect`, …) surfaces as an opaque `"internal error"` — raw sqlx text
-/// (SQL fragments, file paths) must never reach an authenticated client.
-/// The detail is logged server-side instead.
-pub(crate) fn graphql_db_error(e: DbError) -> async_graphql::Error {
-    match &e {
-        DbError::NotFound { .. } => not_found(e.to_string()),
-        DbError::Conflict { .. } => async_graphql::Error::new(e.to_string())
-            .extend_with(|_, ext| ext.set("code", "CONFLICT")),
-        _ => {
-            tracing::error!(error = %e, "database error during GraphQL execution");
-            async_graphql::Error::new("internal error")
+/// `NotFound` and `Conflict` describe the caller's own entity and keep their
+/// messages; every other repository failure is internal and opaque.
+impl From<DbError> for ApiError {
+    fn from(e: DbError) -> Self {
+        match &e {
+            DbError::NotFound { .. } => Self::NotFound(e.to_string()),
+            DbError::Conflict { .. } => Self::Conflict(e.to_string()),
+            _ => Self::internal("database", &e),
         }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    fn code(err: &async_graphql::Error) -> Option<String> {
-        err.extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code"))
-            .map(|v| format!("{v}").trim_matches('"').to_string())
-    }
-
-    /// The opacity rule (api/graphql.md error contract): internal-class DB
-    /// errors reach GraphQL clients as an opaque `internal error` — never
-    /// the raw detail text (SQL fragments, file paths).
+    /// Raw database detail (paths, SQL) must never reach a client.
     #[test]
-    fn internal_db_errors_are_opaque_over_graphql() {
+    fn internal_db_errors_are_opaque() {
         let detail = "/var/lib/falcon/falcon.sqlite page 7 corrupt";
-        let err = graphql_db_error(DbError::IntegrityCheck {
+        let err = ApiError::from(DbError::IntegrityCheck {
             detail: detail.into(),
         });
-        assert_eq!(err.message, "internal error");
-        assert!(!err.message.contains(detail));
-        assert!(err.extensions.is_none());
+        assert!(matches!(err, ApiError::Internal));
+        assert_eq!(err.to_string(), "internal error");
     }
 
-    /// `NotFound`/`Conflict` describe the caller's entity: they keep their
-    /// specific messages and carry their codes.
+    /// `NotFound` and `Conflict` keep their specific messages.
     #[test]
-    fn not_found_and_conflict_stay_specific_and_coded() {
-        let err = graphql_db_error(DbError::NotFound {
+    fn not_found_and_conflict_stay_specific() {
+        let err = ApiError::from(DbError::NotFound {
             entity: "camera",
             id: "abc".into(),
         });
-        assert_eq!(err.message, "not found: camera abc");
-        assert_eq!(code(&err).as_deref(), Some("NOT_FOUND"));
+        assert!(matches!(&err, ApiError::NotFound(m) if m == "not found: camera abc"));
 
-        let err = graphql_db_error(DbError::Conflict {
+        let err = ApiError::from(DbError::Conflict {
             entity: "camera",
             key: "front".into(),
         });
-        assert!(err.message.contains("already exists"), "{}", err.message);
-        assert_eq!(code(&err).as_deref(), Some("CONFLICT"));
-    }
-
-    /// The coded-error helpers carry the message verbatim — no Display
-    /// prefix — plus their pinned `extensions.code`.
-    #[test]
-    fn coded_helpers_pin_code_and_verbatim_message() {
-        let err = bad_request("ptz: pan out of range");
-        assert_eq!(err.message, "ptz: pan out of range");
-        assert_eq!(code(&err).as_deref(), Some("BAD_REQUEST"));
-
-        let err = not_found("camera not found");
-        assert_eq!(err.message, "camera not found");
-        assert_eq!(code(&err).as_deref(), Some("NOT_FOUND"));
+        assert!(matches!(&err, ApiError::Conflict(m) if m.contains("already exists")));
     }
 }

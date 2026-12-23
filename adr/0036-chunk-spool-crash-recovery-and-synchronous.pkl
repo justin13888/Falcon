@@ -1,0 +1,48 @@
+amends "Adr.pkl"
+
+id = 36
+title = "Chunk spool, crash recovery and synchronous=NORMAL"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "Record 8 chose minute-long chunks of 2 s fMP4 fragments with a byte-range index; building it settled how a chunk is written, survives a crash, is served and is deleted."
+  "Eight cameras wrote 4 objects a second, each a file fsync, a directory fsync and a synchronous=FULL commit: about 30 durable writes per camera per minute."
+  "Per-fragment encryption makes stored offsets differ from plaintext offsets, so a client cannot range-read a sealed chunk itself."
+}
+decision {
+  "A segment is one fragment appended to its camera's open chunk in a local spool (`storage.spool_dir`); the spool is never fsynced. A chunk is uploaded whole when it holds `storage.chunk_duration` (60 s) of media, and marked sealed."
+  "A chunk never spans recordings: a parameter rollover and the end of a recording seal it. Order per fragment: spool bytes, index row, event; the chunk row is written before its spool entry."
+  "A segments row is a fragment: its chunk key, `byte_offset` and stored `size_bytes`. A chunks row is open or sealed. Deleting a chunk row deletes its fragments."
+  "With encryption on, each fragment is sealed alone with `{key}#{offset}` as associated data; init segments are sealed whole."
+  "HLS keeps one URI per segment. The server reads the fragment's row, then its bytes: from the spool while the chunk is open, by a ranged read once sealed. `EXT-X-BYTERANGE` is not used."
+  "At boot, before any camera starts, every open chunk is reconciled: the fragments wholly inside the surviving bytes (and, encrypted, that open) are kept, rows past them deleted, the rest sealed. Spool entries no open row names are dropped."
+  "Retention and disk-pressure eviction delete whole sealed chunks, oldest end first, never an open one; eviction no longer waits for a recording to end."
+  "SQLite runs WAL with synchronous=NORMAL."
+}
+consequences {
+  "Measured by the recorder's write-counting test: one backend write per chunk plus one per recording's init, so 1 fsync per minute of footage per camera at the defaults where it was 30, and about 4 commits a second with no fsync for eight cameras."
+  "A power loss loses at most the open chunk's spool tail and the commits since the last checkpoint; recovery turns either into a shorter sealed chunk, never a row naming missing bytes."
+  "Every segment fetch costs one unique-index read, live edge included."
+  "Footage reaches the backend up to a chunk late; until then it exists only in the spool, on the recorder's host."
+  "Legacy one-object segments migrate to one-fragment chunks; legacy encrypted segments no longer open, accepted with no deployments and #29 replacing the scheme."
+}
+alternatives {
+  new {
+    option = "Address fragments with EXT-X-BYTERANGE into a chunk URI, as record 8 said"
+    rejectedBecause =
+      "Encrypted fragments' stored ranges are not plaintext ranges, open chunks live in the spool, and LL-HLS parts already name per-segment URIs."
+  }
+  new {
+    option = "Fsync the spool on every append"
+    rejectedBecause =
+      "It restores the per-segment fsync this layout exists to remove; recovery already bounds what an unsynced spool can lose."
+  }
+  new {
+    option = "Keep synchronous=FULL"
+    rejectedBecause =
+      "A commit-time fsync protected rows naming already-durable bytes; fragment rows now name unsynced spool bytes that recovery reconciles anyway."
+  }
+}
+supersedes = 8
+issues { 28 }
+tags { "storage"; "database" }

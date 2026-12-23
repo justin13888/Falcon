@@ -3,12 +3,13 @@ title: "Database schema"
 status: draft
 ---
 
-**Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
+**Owns:** `falcon-db/migrations/sqlite/*.sql`, `falcon-db/migrations/postgres/*.sql`, `falcon-db/src/types.rs`
 **Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum), [../cv/audio.md](../cv/audio.md) (writer of `audio_events`).
 
 ## Purpose
 
-SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
+The database (SQLite on a single node, PostgreSQL for HA; adr/0006) is
+Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
 identities, and the audit trail. This document pins the schema — six
 migrations, all shipped (0005 audio events landed after 0006 camera zones;
@@ -27,6 +28,28 @@ the numbers stay in pinned order) — and the Rust row types and codecs in
 | Bounding boxes | Four `REAL` columns `bbox_xmin/ymin/xmax/ymax`, surfaced in Rust as `bbox: [f32; 4]` (`types.rs:115`, `types.rs:146`). |
 | Enum columns | Plain `TEXT`; legal values are enforced by the Rust `parse` functions, not `CHECK` constraints (`types.rs:44-53`, `types.rs:82-89`, `types.rs:177-184`). |
 | JSON payloads | `details_json TEXT`, serialized/deserialized as `serde_json::Value` by the repositories. |
+
+### PostgreSQL
+
+`falcon-db/migrations/postgres/` holds one twin per SQLite migration, with
+the same number and the same resulting tables, columns and indexes
+(adr/0037). Every value keeps its SQLite storage form so one repository
+implementation serves both:
+
+| SQLite | PostgreSQL |
+|---|---|
+| `TEXT` id | `TEXT` |
+| `TEXT` timestamp | `TEXT COLLATE "C"`, byte order as in SQLite whatever the database collation |
+| `TEXT` name a list sorts by (`cameras.name`, `face_identities.name`) | `TEXT COLLATE "C"` |
+| `INTEGER` | `BIGINT` |
+| `INTEGER` 0/1 boolean | `BOOLEAN` |
+| `REAL` holding an `f64` (`duration_seconds`) | `DOUBLE PRECISION` |
+| `REAL` holding an `f32` (confidence, bbox, similarity) | `REAL` |
+| `BLOB` | `BYTEA` |
+| `INTEGER PRIMARY KEY AUTOINCREMENT` (`event_journal.seq`) | `BIGINT GENERATED ALWAYS AS IDENTITY`; may skip values, never repeats |
+| `sqlite_sequence` row for `event_journal` | `event_journal_high_water.pruned_seq` |
+
+A new migration adds both files under the same number.
 
 ### Migration 0001 — cameras, recordings, segments, events
 
@@ -330,20 +353,145 @@ dangle instead of taking the match with it. SQLite cannot drop a foreign key
 in place, so the table is rebuilt and its three indexes recreated; nothing
 references `face_matches`, so the drop and rename touch nothing else.
 
+### Migration 0010 — chunks and the fragment byte-range index
+
+`0010_chunked_storage.sql` (adr/0008, adr/0036) adds `chunks` (primary key
+`storage_key`; `recording_id` → `recordings` cascade; `camera_id`,
+`started_at`, `ended_at`, `size_bytes`, `state` ∈ {`open`, `sealed`}) with
+partial indexes for retention (sealed, by camera and `ended_at`), eviction
+(sealed, by `ended_at`) and boot recovery (open). `segments` is rebuilt: a
+row is one fragment, `storage_key` is its chunk's key (FK → `chunks`,
+`ON DELETE CASCADE`) and no longer unique, and the new `byte_offset` plus
+`size_bytes` locate its bytes; `UNIQUE (storage_key, byte_offset)`. Every
+legacy segment becomes a sealed one-fragment chunk at offset 0 (its
+`ended_at` approximated by its start). Retention deletes `chunks` rows; the
+fragments follow. The PostgreSQL twin alters `segments` in place rather
+than rebuilding it, to the same constraints; `byte_offset` is its last
+column there, which no query depends on.
+
+### Migrations 0011–0012 — masks and review items
+
+`0011_camera_masks.sql` adds `cameras.masks_json`, the analysis-mask
+override with the same precedence as `zones_json` (0006).
+`0012_review_items.sql` (adr/0038) adds `review_items`: analysis upserts
+`severity`, `ended_at` (`NULL` while open), `labels_json` and `zones_json`
+(sorted string arrays); `acknowledged_at`, `bookmarked_at` and
+`false_positive_at` are the reviewer's and no upsert touches them. Indexed
+by `started_at` and `(camera_id, started_at)`. `detection_events` gains an
+indexed `review_item_id`, `NULL` for detections no item grouped.
+
+### Migration 0013 — identity
+
+`0013_identity.sql` (adr/0005, adr/0039) adds accounts and what hangs off
+them. `users`: `username` lowercased and `UNIQUE` (so uniqueness is
+case-insensitive), `password_hash` (argon2id PHC string, `NULL` for an
+OIDC-only account), `role` ∈ {`viewer`, `operator`, `admin`},
+`all_cameras`, `disabled`, and an optional (`oidc_issuer`, `oidc_subject`)
+link, `UNIQUE` as a pair. `camera_grants` (`user_id`, `camera_id`) is the
+per-camera grant set. `sessions` (`transport` ∈ {`cookie`, `bearer`},
+`expires_at`) and `api_tokens` (`name`, space-separated `scopes`, optional
+`expires_at`) store only the hex SHA-256 of their secret (`token_hash`,
+`UNIQUE`): the secret is 256 random bits, so a fast hash is enough and a
+leaked table holds nothing a client can present.
+
+### Migration 0014 — alerts
+
+`0014_alerts.sql` (adr/0004, adr/0043, [server/alerts](../server/alerts.md))
+adds alerting. `alert_rules`: a user's filters as JSON arrays
+(`cameras_json`, `labels_json`, `zones_json`, `severities_json`,
+`arming_modes_json`; empty matches everything), `cooldown_seconds`, and
+quiet hours as three nullable integers set together. `alert_channels`:
+`kind` ∈ {`webhook`, `unified_push`}, `url`, and a webhook's HMAC `secret`
+stored as written, because signing needs the key. `alert_arming` is one
+row (`CHECK (id = 1)`), absent until first set, which reads as away with
+no schedule. `alert_notifications`: `UNIQUE (user_id, review_item_id)` is
+the dedup (a test's `NULL` item never collides); `rule_id`, `camera_id`
+and `review_item_id` carry no FK. Indexed by `(rule_id, camera_id,
+created_at)` for cooldown. `alert_deliveries` is the outbox, one row per
+notification and channel: `state` ∈ {`pending`, `delivered`, `failed`},
+`attempts`, `next_attempt_at` (also the claim lease), `last_error`;
+indexed by `(state, next_attempt_at)`.
+
+### Migration 0015 — recording tiers
+
+`0015_recording_tiers.sql` (adr/0044, [stream/retention](../stream/retention.md))
+adds `chunks.motion` (the motion gate saw motion in the chunk) and
+`chunks.tier` ∈ {`pending`, `continuous`, `event`, `discard`}, default
+`pending`; existing chunks become `continuous` with motion. Indexed by
+`(camera_id, tier, ended_at)` over sealed chunks. `cameras.recording_json`
+is the API's recording-settings override, `NULL` for the config file's.
+### Migration 0016 — runtime configuration
+
+`0016_runtime_config.sql` (adr/0046) makes a camera its row. `cameras`
+gains `settings_json` (`falcon_core::CameraSettings` as JSON; `NULL`
+reads as the defaults), `credentials_sealed` (`BLOB`/`BYTEA`: username and
+password sealed by falcon-storage's `CredentialSealer`; `NULL` is
+anonymous) and `config_revision` (`NOT NULL DEFAULT 1`), which every
+configuration write bumps — `update`, `update_record`, `set_zones`,
+`set_masks`, `set_recording` — and `set_state` never does, so the server's reconciler
+rebuilds exactly the chains whose configuration changed. With no config
+file beneath them (adr/0047), `NULL` `zones_json`/`masks_json` now mean
+none, and `update_record` writes an empty list as `NULL`.
+`CameraRepo::get_record`/`create_record`/`update_record` read and write
+all of it in one statement; `update_record` writes only while the stored
+`config_revision` is still the record's, and a stale one is a `Conflict`
+that writes nothing. `config_revisions` is the reconciler's poll.
+
+`runtime_settings` is one row (`CHECK (id = 1)`), absent until first
+saved, which reads as the defaults at revision 0: `document`
+(`falcon_core::RuntimeSettings` as JSON), `revision`, `updated_at`.
+`SettingsRepo::put` replaces it only while the stored revision is the one
+the writer read (`UPDATE … WHERE revision = $expected`, or an `INSERT`
+for revision 0); anything else is `DbError::Conflict`.
+
+### Migration 0017 — camera groups
+
+`0017_camera_groups.sql` (adr/0049) adds `camera_groups` (`name`
+`UNIQUE`, `position` ordering the groups, ties by name),
+`camera_group_members` (`group_id`, `camera_id`, `position` ordering the
+members; a camera may sit in several groups; indexed by `camera_id`) and
+`camera_group_grants` (`user_id`, `group_id`; indexed by `group_id`). A
+group grant is never expanded into `camera_grants`: an account's cameras
+are the union of its camera grants and its granted groups' current
+members, read at each check. `alert_rules` gains `camera_groups_json`
+(`NOT NULL DEFAULT '[]'`), the groups a rule is scoped to beside
+`cameras_json`.
+
+### Migration 0018 — data keys
+
+`0018_data_keys.sql` (adr/0051, [storage/encryption](../storage/encryption.md))
+adds `data_keys`: `id` (32 hex characters, named in every sealed
+payload), `scope` (a camera id or `system`), `day` (UTC `YYYY-MM-DD`),
+`kek_id` (the wrapping master key's fingerprint), `wrapped`
+(`BLOB`/`BYTEA`), `created_at`; `UNIQUE (scope, day)`, indexed by
+`kek_id`. No FK: a removed camera's footage still needs its keys.
+`DataKeyRepo::insert_or_get` is `ON CONFLICT (scope, day) DO NOTHING`
+then a read, so racing writers share one key; `rewrap` updates only while
+`kek_id` is still the old key's.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
 |---|---|---|
 | `recordings.camera_id` → `cameras` | `ON DELETE CASCADE` | recordings rows go |
-| `segments.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their segment rows go (transitively) |
+| `chunks.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their chunk rows go (transitively) |
+| `segments.recording_id` → `recordings`, `segments.storage_key` → `chunks` | `ON DELETE CASCADE` | …and their segment (fragment) rows go (transitively) |
 | `segments.camera_id` | **no FK** (denormalized query column) | — |
 | `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
+| `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
+| `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
+| `camera_group_members.camera_id` → `cameras`, `.group_id` → `camera_groups` | `ON DELETE CASCADE` | the membership goes with either; the group stays |
+| `camera_group_grants.group_id` → `camera_groups`, `.user_id` → `users` | `ON DELETE CASCADE` | the group grant goes with either |
+| `sessions.user_id`, `api_tokens.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its sessions and tokens go |
+| `alert_rules`, `alert_channels`, `alert_notifications` `.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its rules, channels and notifications go |
+| `alert_notifications.rule_id`, `.camera_id`, `.review_item_id` | **no FK** | notifications survive their rule, camera and review item |
+| `alert_deliveries.notification_id` → `alert_notifications`, `.channel_id` → `alert_channels` | `ON DELETE CASCADE` | deliveries go with their notification or channel |
 | `system_events`, `audit_log` | none | survive everything |
 
 Consequences, deliberate (D6): deleting a camera erases its recording and
@@ -385,8 +533,9 @@ pipeline), not by the column or the codec (D7).
   without conversion.
 - **D3 — Bbox as four REAL columns.** Filterable/indexable without JSON
   functions; the shape is fixed forever at 4 floats.
-- **D4 — Dual uniqueness on `segments`.** `storage_key` UNIQUE makes the
-  object-plane join injective; `(recording_id, sequence)` UNIQUE makes
+- **D4 — Dual uniqueness on `segments`.** `(storage_key, byte_offset)`
+  UNIQUE (since 0010; `storage_key` alone before) makes the object-plane
+  join injective; `(recording_id, sequence)` UNIQUE makes
   recorder crash-replays of the same sequence a detectable conflict rather
   than a silent duplicate.
 - **D5 — Enum validity lives in Rust, not `CHECK`.** One source of truth

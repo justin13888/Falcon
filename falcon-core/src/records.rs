@@ -7,11 +7,16 @@
 //! `falcon-db` persists them (adr/0029-crate-topology.pkl). Each mirrors one
 //! table row in shape and uses the typed IDs so a caller cannot, e.g., pass a
 //! `RecordingId` where a `SegmentId` is expected.
+//!
+//! Review items (adr/0038) cross the same boundary through
+//! [`crate::ReviewSink`].
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use crate::{
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DetectionEventRow {
@@ -24,6 +29,66 @@ pub struct DetectionEventRow {
     pub confidence: f32,
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
+    /// The review item this detection was reported under (adr/0038), or
+    /// `None` for detections from a pipeline that groups none.
+    pub review_item_id: Option<ReviewItemId>,
+}
+
+/// How much attention a review item asks for (adr/0038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSeverity {
+    /// At least one of its objects counted in a zone, or the camera has no
+    /// zones.
+    Alert,
+    /// Objects were tracked, but none counted in a zone.
+    Detection,
+}
+
+impl ReviewSeverity {
+    /// The stored and wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::Detection => "detection",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "alert" => Some(Self::Alert),
+            "detection" => Some(Self::Detection),
+            _ => None,
+        }
+    }
+}
+
+/// One review item: the tracked objects of one camera grouped into one
+/// event (adr/0038). Analysis writes everything up to `zones`; the three
+/// marks are a reviewer's, written only through the API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewItemRow {
+    pub id: ReviewItemId,
+    pub camera_id: CameraId,
+    pub severity: ReviewSeverity,
+    /// When its first object was confirmed.
+    pub started_at: Timestamp,
+    /// When its last object was last seen; `None` while it is open.
+    pub ended_at: Option<Timestamp>,
+    /// Every label tracked in it, sorted and unique.
+    pub labels: Vec<String>,
+    /// Every zone an object of it counted in, sorted and unique.
+    pub zones: Vec<String>,
+    /// The footage being recorded when it opened, as a hint like a
+    /// detection's.
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    pub acknowledged_at: Option<Timestamp>,
+    pub bookmarked_at: Option<Timestamp>,
+    pub false_positive_at: Option<Timestamp>,
 }
 
 /// One classified sound event (db/schema.md migration 0005). Mirrors the

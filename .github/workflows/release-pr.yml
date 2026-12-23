@@ -104,13 +104,35 @@ jobs:
         name: Install toolchain
         run: rustup toolchain install
       - if: steps.slot.outputs.active == 'true'
-        name: Install nasm (openh264 source build)
-        run: sudo apt-get update && sudo apt-get install -y nasm
+        name: Install nasm (openh264 source build) and ffmpeg (stream fixtures)
+        run: sudo apt-get update && sudo apt-get install -y nasm ffmpeg
       - if: steps.slot.outputs.active == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.slot.outputs.active == 'true'
         name: Install the task's tools
         run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      # The detector dlopens ONNX Runtime (ort is load-dynamic): the same
+      # NuGet build, version and checksum the image ships, read from
+      # deploy/Dockerfile so the two never drift. The model the gate also
+      # needs is the pinned detector, which the task installs with the
+      # built binary's `falcon models fetch` (adr/0055).
+      - if: steps.slot.outputs.active == 'true' && matrix.task == 'bench:cpu-budget'
+        name: Install ONNX Runtime
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^ARG ONNXRUNTIME_VERSION=//p' deploy/Dockerfile)"
+          sha256="$(sed -n 's/^ARG ONNXRUNTIME_NUPKG_SHA256=//p' deploy/Dockerfile)"
+          test -n "$version" && test -n "$sha256"
+          pkg="$RUNNER_TEMP/ort.nupkg"
+          lib="$RUNNER_TEMP/onnxruntime"
+          curl -fsSL --retry 3 -o "$pkg" \
+            "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${version}/microsoft.ml.onnxruntime.${version}.nupkg"
+          echo "${sha256}  ${pkg}" | sha256sum -c -
+          mkdir -p "$lib"
+          unzip -j "$pkg" "runtimes/linux-x64/native/*" -d "$lib"
+          test -s "$lib/libonnxruntime.so"
+          echo "ORT_DYLIB_PATH=$lib/libonnxruntime.so" >>"$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$lib" >>"$GITHUB_ENV"
       - if: steps.slot.outputs.active == 'true'
         name: ${{ matrix.task }}
         run: mise run "$TASK"

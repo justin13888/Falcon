@@ -112,11 +112,7 @@ jobs:
       # correctness lints still fail the build on real bugs.
       - name: clippy
         run: cargo clippy --workspace --all-targets
-      # The `cuda`/`nvdec` features must stay compilable on a CUDA-less
-      # machine: NVDEC/CUDA integration is runtime-dlopen only (cudarc
-      # dynamic-loading, ort load-dynamic), never link-time
-      # (docs/cv/pipeline.md D8). This runner has no CUDA SDK, which is
-      # exactly the point.
+      # The feature union (`dev-noauth`, `mocks`) must compile together.
       - name: check all features
         run: cargo check --workspace --all-features
       # nextest, not `cargo test`: the workspace's testing contract is
@@ -207,10 +203,14 @@ jobs:
         run: mise run commits:test
 
   # CI itself (`mise run ci:test`, part of `mise run check`): actionlint
-  # over every workflow, shellcheck over the CI scripts, and the path-filter
-  # and slot cases. Unfiltered: it is seconds long, and a filter that
-  # wrongly skips this job would hide its own defect. Only actionlint and
-  # shellcheck are installed; jq and git are preinstalled on the runner.
+  # over every workflow, shellcheck over the CI scripts and the nextest
+  # setup script, the path-filter and slot cases, the setup script against a
+  # stub container CLI (.config/nextest/postgres-server_test.sh), and the
+  # issue forms against GitHub's form schema
+  # (`mise run templates:check`, also part of `mise run check`). Unfiltered:
+  # it is seconds long, and a filter that wrongly skips this job would hide
+  # its own defect. Only actionlint, shellcheck and pkl are installed; jq
+  # and git are preinstalled on the runner.
   ci:
     runs-on: ubuntu-latest
     env:
@@ -219,9 +219,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
         with:
-          install_args: actionlint aqua:koalaman/shellcheck
+          install_args: actionlint aqua:koalaman/shellcheck pkl
       - name: ci:test
         run: mise run ci:test
+      - name: templates:check
+        run: mise run templates:check
 
   # Docs site (falcon-docs/, adr/0028): `mise run site:test` and `mise run
   # site:build`, both part of `mise run check`. The build is what Cloudflare
@@ -276,6 +278,10 @@ jobs:
         # --intent-to-add makes files the rebuild *added* visible to diff,
         # not just modified/deleted ones.
         run: git add -N dist && git diff --exit-code -- dist
+      # `mise run ui:gen-api:check`: the committed API types must be what
+      # openapi-typescript generates from falcon-api/openapi.json (adr/0002).
+      - name: API types drift guard
+        run: npm run gen:api && git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts
 
   # The tier's one required check: passes when every gate passed or was
   # skipped by a path filter, fails when any gate failed or was cancelled.

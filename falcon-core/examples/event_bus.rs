@@ -5,7 +5,7 @@
 //! ```
 //!
 //! The bus is the spine of Falcon's decoupling ([core/event-bus.md]): the
-//! recorder, supervisor and CV scheduler publish; HLS, MQTT and GraphQL
+//! recorder, supervisor and CV scheduler publish; HLS and GraphQL
 //! subscriptions consume. Two properties surprise people, and both are
 //! deliberate, so this example demonstrates them rather than describing
 //! them:

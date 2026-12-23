@@ -1,15 +1,11 @@
 <script lang="ts">
   // One camera's operator page: the live player with the motion-zone editor
-  // drawn over it (ops-ui.md "Motion zone editing", S77 UI) and — only when
-  // the camera reports `ptzSupported` and the user is an admin — the PTZ
-  // control cluster (ops-ui.md "PTZ controls", S75 UI). Both zone mutations
-  // and PTZ are admin-gated server-side; the UI hides what would be refused.
+  // drawn over it (ops-ui.md "Motion zone editing", S77 UI). Zone mutations
+  // are admin-gated server-side; the UI hides what would be refused.
   import { onMount } from "svelte";
 
-  import PtzControls from "../components/PtzControls.svelte";
   import ZoneEditor from "../components/ZoneEditor.svelte";
   import { describeError, gql } from "../lib/graphql";
-  import { isAdmin } from "../lib/me";
   import { link } from "../lib/router";
   import type { EditableZone } from "../lib/zones";
 
@@ -22,7 +18,6 @@
     transport: string;
     state: string;
     stateDetail: string | null;
-    ptzSupported: boolean;
     zones: { name: string; polygon: number[][]; sensitivity: number | null }[];
     zonesSource: "CONFIG" | "MUTATION";
   }
@@ -38,7 +33,7 @@
       const data = await gql<{ camera: CameraDetail | null }>(
         `query ($id: ID!) {
           camera(id: $id) {
-            id name url transport state stateDetail ptzSupported zonesSource
+            id name url transport state stateDetail zonesSource
             zones { name polygon sensitivity }
           }
         }`,
@@ -97,7 +92,7 @@
       </span>
       <a class="dim playback-link" href={`/ui/playback/${camera.id}`} onclick={link}>playback →</a>
     </h2>
-    <p class="dim meta">{camera.url} · {camera.transport}{camera.ptzSupported ? " · PTZ" : ""}</p>
+    <p class="dim meta">{camera.url} · {camera.transport}</p>
 
     <ZoneEditor
       cameraId={camera.id}
@@ -108,12 +103,6 @@
       <!-- svelte-ignore a11y_media_has_caption -- live surveillance streams carry no captions -->
       <video bind:this={video} muted autoplay playsinline controls></video>
     </ZoneEditor>
-
-    {#if camera.ptzSupported && $isAdmin}
-      <div class="ptz-wrap">
-        <PtzControls cameraId={camera.id} />
-      </div>
-    {/if}
   {/if}
 </section>
 
@@ -152,8 +141,5 @@
   }
   .playback-link:hover {
     color: var(--accent);
-  }
-  .ptz-wrap {
-    margin-top: 1rem;
   }
 </style>

@@ -36,6 +36,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "falcon-vision",
         &["falcon-core", "falcon-ingest", "falcon-media"],
     ),
+    // The alert-rule engine reads rules and the outbox through core ports
+    // (adr/0043); its MQTT publisher went with adr/0003.
     ("falcon-alerts", &["falcon-core"]),
     (
         "falcon-live",
@@ -43,25 +45,34 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     (
         "falcon-api",
-        // Three edges beyond the issue's list (adr/0029), each carried over
-        // from the moved code rather than added: falcon-ingest for the PTZ
-        // types the GraphQL schema exposes (gone with PTZ, #27),
-        // falcon-media for `StreamError` in `ApiError`, and falcon-storage
-        // for the segment routes' `Storage`/`StorageKey` and the
-        // `DiskMonitor` health report.
+        // falcon-storage is carried over from the moved code (adr/0029): the
+        // readiness probe's `Storage` and `DiskMonitor`. The REST port
+        // (adr/0033) dropped the falcon-live and falcon-media edges: HLS is
+        // mounted by the server, and no API error wraps a `StreamError`.
+        &[
+            "falcon-core",
+            "falcon-db",
+            "falcon-storage",
+            "falcon-vision",
+        ],
+    ),
+    // Generated from falcon-api/openapi.json alone (adr/0002): it speaks
+    // the API's wire format and shares no Rust type with the server.
+    ("falcon-client", &[]),
+    // The camera doctor runs the server's own record and analysis path,
+    // and reads fragments back with the exporter's parser (adr/0048).
+    (
+        "falcon-cli",
         &[
             "falcon-core",
             "falcon-db",
             "falcon-ingest",
             "falcon-live",
             "falcon-media",
+            "falcon-record",
             "falcon-storage",
             "falcon-vision",
         ],
-    ),
-    (
-        "falcon-cli",
-        &["falcon-core", "falcon-ingest", "falcon-media"],
     ),
     (
         "falcon-server",

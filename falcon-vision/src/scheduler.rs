@@ -100,7 +100,7 @@ pub struct SchedulerKeyframe {
     pub codec: KeyframeCodec,
     pub payload: bytes::Bytes,
     /// The keyframe's presentation timestamp (media time). Forwarded to the
-    /// motion-gate sink, whose verdict rendezvous and cooldown run on PTS
+    /// motion-gate sink, whose late-motion report and cooldown run on PTS
     /// ([stream/recording] `LumaDeltaGate`). Not consulted by inference.
     pub pts: Duration,
 }
@@ -323,18 +323,16 @@ impl DetectionScheduler {
             backend,
             "camera excluded from CV analysis: the active decode backend cannot decode this \
              codec. The camera still records and streams (passthrough is codec-agnostic), but \
-             it will produce no detections or face matches; a motion-gated camera's gate, \
-             starved of analysis, fails open and records continuously rather than never \
-             (stream/recording.md D11 fail-open latch). Remedy: an NVDEC-capable GPU — run \
-             the CUDA image and set `decode.backend` (cv/pipeline.md D7); a backend change \
-             requires a restart"
+             it will produce no detections or face matches; a motion-mode camera's gate, \
+             starved of analysis, fails open and marks every chunk as motion rather than none \
+             (stream/recording.md D11 fail-open latch). Remedy: configure the camera's stream \
+             as H.264, the only codec analysis decodes (adr/0013)"
         );
         self.camera_health(camera_id).degrade_cause(
             CAUSE_CODEC,
             format!(
                 "keyframe codec {codec} is unsupported by decode backend `{backend}`; camera \
-                 excluded from CV analysis — an NVDEC-capable GPU is required for {codec} \
-                 (decode.backend, cv/pipeline.md D7)"
+                 excluded from CV analysis — analysis needs an H.264 stream (adr/0013)"
             ),
         );
     }
@@ -568,6 +566,8 @@ impl DetectionScheduler {
                 confidence: det.confidence,
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
+                // The keyframe pipeline groups no review items (adr/0038).
+                review_item_id: None,
             };
             if let Err(e) = self.sink.insert_detection(&row).await {
                 match &self.deferred {
@@ -602,6 +602,7 @@ impl DetectionScheduler {
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
+                    review_item_id: None,
                 }),
             ));
             counter!("falcon_cv_detection_events_total",

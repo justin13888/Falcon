@@ -1,6 +1,7 @@
 //! Ingest selection: which [`CameraIngest`] a camera's configuration
 //! builds ([server/wiring](../../docs/server/wiring.md) selection matrix).
-//! Shared by the server's camera chains and the camera-test CLI.
+//! Used by the server's camera chains; the camera doctor builds its RTSP
+//! ingest directly, since it takes only `rtsp://` URLs.
 
 use std::sync::Arc;
 
@@ -114,6 +115,24 @@ pub fn build_camera_ingest(
     )
 }
 
+/// The ingest for a camera's analysis substream, or `None` when it has no
+/// `substream_url` (adr/0011). Same credentials and transport as the main
+/// stream; audio is never set up on it.
+pub fn build_substream_ingest(
+    cam_cfg: &CameraConfig,
+    ingest_cfg: &falcon_core::IngestConfig,
+) -> Result<Option<Arc<dyn CameraIngest>>, UnsupportedCameraScheme> {
+    let Some(url) = &cam_cfg.substream_url else {
+        return Ok(None);
+    };
+    let sub = CameraConfig {
+        url: url.clone(),
+        substream_url: None,
+        ..cam_cfg.clone()
+    };
+    build_camera_ingest(&sub, ingest_cfg, false).map(Some)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -128,23 +147,38 @@ mod tests {
             id,
             name: format!("synthetic-{id}"),
             url: Url::parse("synthetic://test-pattern/stream").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
+            password: None,
             onvif_url: None,
             onvif_events: false,
+            motion_source: falcon_core::MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 7,
-            motion_gating: false,
+            recording: falcon_core::RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,
             zones: Vec::new(),
+            masks: Vec::new(),
             detection_enabled: true,
             face_enabled: true,
         }
+    }
+
+    #[test]
+    fn substream_ingest_exists_only_with_a_substream_url() {
+        let ingest_cfg = falcon_core::IngestConfig::default();
+        let mut cam = camera();
+        assert!(build_substream_ingest(&cam, &ingest_cfg).unwrap().is_none());
+        cam.substream_url = Some(Url::parse("synthetic://test-pattern/sub").unwrap());
+        let sub = build_substream_ingest(&cam, &ingest_cfg).unwrap().unwrap();
+        assert_eq!(sub.camera_id(), cam.id);
     }
 
     /// [stream/ingest] "Audio demux": `audio.enabled` reaches

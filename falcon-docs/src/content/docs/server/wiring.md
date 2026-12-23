@@ -3,7 +3,7 @@ title: "Server wiring"
 status: draft
 ---
 
-**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/ptz.rs`
+**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/wiring/generation.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/reconciler.rs`, `falcon-server/src/config_import.rs`
 **Related:** [server/runtime](runtime.md), [configuration](../configuration.md), [architecture](../architecture.md), [core/shutdown](../core/shutdown.md), [core/event-bus](../core/event-bus.md), [stream/hls](../stream/hls.md), [stream/supervision](../stream/supervision.md), [stream/retention](../stream/retention.md), [cv/pipeline](../cv/pipeline.md), [cv/models](../cv/models.md), [api/http](../api/http.md), [api/auth](../api/auth.md), [storage/redundancy](../storage/redundancy.md), [storage/encryption](../storage/encryption.md)
 
 ## Purpose
@@ -22,9 +22,20 @@ heart of it — the implementation-selection matrix.
 1. `GracefulShutdown` root token (`wiring.rs:39`).
 2. Signal handler task wired to it (`wiring.rs:41-44`,
    [server/runtime](runtime.md)).
+   Then the probes (adr/0017): the supervised `heartbeat` task `/livez`
+   reads, and the ops listener on `server.ops_bind`, serving
+   `ops_router(OpsState { probes, metrics })` from a supervised task. The
+   metrics handle goes **only** to the ops router, so `/metrics` is absent
+   (404) from the main bind ([api/http](../api/http.md) route table). From
+   here `/startupz` reports each step below as it completes.
 3. SQLite pool; migrations when `database.auto_migrate` (`wiring.rs:46-49`).
+   `/startupz` step `migrations` done.
 4. `Repositories::from_pool` (`wiring.rs:50`).
-5. Storage stack (`build_storage`, below) (`wiring.rs:53`).
+5. Storage stack (`build_storage`, below) (`wiring.rs:53`). With
+   encryption on, the master key is read and decoded once here, and every
+   stored data key must be wrapped under it (adr/0051), so a bad or
+   unrotated key fails boot; `/startupz` step `keys` done. After the model
+   selection in step 8, step `models` is done.
 6. Event bus: `BroadcastEventBus::new(2_048)`; then the supervised
    `health-recorder` task (`record_health_events`), which persists every
    `SystemHealth` bus event as a `system_events` row (severity `Up`→`Info`,
@@ -34,18 +45,10 @@ heart of it — the implementation-selection matrix.
    ([core/event-bus](../core/event-bus.md) degradation-signaling
    convention).
 7. HLS registry (`wiring.rs:59`).
-7a. **Decode backend probe and selection.** Before any CV or motion-gate
-   construction, resolve `decode.backend` (default `auto`): `nvdec`
-   attempts an NVDEC probe (open a decoder session against the driver and
-   decode a synthetic keyframe) and **aborts startup** on failure; `auto`
-   runs the same probe and falls back to `OpenH264Decoder` on failure with
-   a loud `WARN` naming the probe error and the throughput consequence;
-   `cpu` skips the probe. Either outcome publishes a `cv:decode`
-   `SystemHealth` component ([cv/pipeline](../cv/pipeline.md)) so the
-   selected backend is visible in `/health/ready` and the GraphQL
-   `systemHealth` query, not just in a boot log line an operator scrolled
-   past. The probe runs on `spawn_blocking` — driver initialization can
-   stall.
+7a. **Keyframe decoder.** Before any CV or motion-gate construction, build
+   the one shared `OpenH264Decoder`, wrapped in `TimedDecoder`
+   (`wire_vision::keyframe_decoder`). There is no backend to select
+   (adr/0013).
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
    shared `WallClock` (`wiring.rs:85`). This includes the
    `AudioClassifier`, selected **only when `audio.enabled = true`**
@@ -57,14 +60,11 @@ heart of it — the implementation-selection matrix.
    subscription, no `audio_events` writes.
 9. The **runtime camera registry** (`CameraRegistry`,
    `falcon-server/src/camera_registry.rs` — the runtime lifecycle below) is
-   constructed, then populated. Per configured camera: **database
-   reconciliation first** — the camera's row is created (state
-   `connecting`) or, if present, its name/url/transport refreshed from
-   config, *before* anything else runs, because `recordings`/`segments`
-   rows FK-reference `cameras` and the supervisor's `set_state` must have
-   a row to hit (config is the identity source of truth; runtime state
-   columns are untouched on update). Then `CameraRegistry::start` builds
-   the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
+   constructed, then populated by the **reconciler**
+   (`falcon-server/src/reconciler.rs`, adr/0046): every `cameras` row is
+   turned into a `CameraConfig` — its stored settings, zones and masks,
+   its credentials opened with the master key — and
+   `CameraRegistry::start` builds the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
    bus-listener task feeding it, ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
    spawned on a child token. A teed camera gets **its own**
@@ -72,37 +72,39 @@ heart of it — the implementation-selection matrix.
    carrying a `cv:keyframes:{id}` `HealthSignal`, handed to the supervisor
    via `with_keyframe_broadcaster` — which installs `tee_keyframes` inside
    the supervised chain ([stream/keyframes](../stream/keyframes.md)) —
-   plus a forwarder task pumping its subscription into the scheduler's
-   keyframe channel, **when `(detection.enabled &&
-   cameras.*.detection_enabled) ||
-   (face.enabled && cameras.*.face_enabled) ||
-   cameras.*.motion_gating`** — motion gating is a decoded-keyframe
-   consumer ([stream/keyframes](../stream/keyframes.md) "Two consumers"),
-   so a gated camera is always teed; its `LumaDeltaGate` is registered in
-   the `MotionGateDirectory` on start and removed on stop. A camera opted
-   out of all three records normally but is never teed to the CV
-   pipeline.
-9a. **Runtime-camera resurrection.** Every `cameras` row absent from the
-   config map — created through `addCamera` in an earlier run — gets a
-   chain too, built from the row with the pinned runtime defaults (D6), so
-   a camera added through the admin surface keeps recording across
-   restarts. Any start failure aborts boot (D3).
-10. Retention sweeper, hourly interval (`wiring.rs`). Its camera set is the
-    **config-declared** cameras; runtime-added cameras carry
-    `retention_days = 0` (D6), which the sweeper would skip anyway.
-11. `DetectionScheduler` consuming the registry's keyframe channel (a
-    bounded mpsc, `CV_KEYFRAME_QUEUE_CAPACITY = 16`, fed by the per-camera
-    forwarder tasks), kept alive by a chained `pending()`
-    stream so the supervised task never exits early when no camera is teed
-    (`max_faces_per_frame: 8`) — spawned **when `detection.enabled ||
-    face.enabled || any camera has motion_gating = true`**; only with all
-    three off is the channel never created and no camera teed. When
-    detection is off, the scheduler's object detector is an inert
-    `StubObjectDetector` so the same scheduler still drives the face stack
-    and/or acts as the motion-gate decode pump: it decodes every delivered
-    keyframe once, feeds the `MotionGateDirectory` sink before its sampling
-    throttle, and only then samples for inference (decode-then-throttle,
-    [stream/keyframes](../stream/keyframes.md)). The
+   **when the camera gates on motion, or is analysed with no
+   `substream_url`** (`chain_analysis`, adr/0011). A motion-gated camera
+   also gets a forwarder task pumping its subscription into the motion
+   gates' decode pump — motion gating is a decoded-keyframe consumer
+   ([stream/keyframes](../stream/keyframes.md) "Two consumers") — and its
+   `LumaDeltaGate` is registered in the `MotionGateDirectory` on start and
+   removed on stop. A camera is **analysed** when object detection runs
+   (`detection.enabled` and its model loaded) and
+   `cameras.*.detection_enabled`: its chain adds a `camera-analyzer` task
+   fed by an `analysis-substream` task reading `substream_url`, or, with
+   no substream, by an `analysis-keyframes` task reading the broadcaster.
+   A camera neither gated nor analysed records normally and is never
+   teed.
+9a. **A camera that cannot start does not stop the server.** Its row is
+   marked `unhealthy` with the reason, and the reconciler leaves it until
+   its revision changes.
+10. Retention sweeper, every 5 minutes (`wire_record.rs`, adr/0044). Each
+    sweep reads every camera row and its stored recording settings
+    (`recording_json`), or keep-forever for a camera with none (D6).
+11. The analysis rig (adr/0011), **when object detection runs**: one
+    `InferenceScheduler` pool over the detector, shared by every camera's
+    analyzer, and the supervised `analysis-deferred-writes` task retrying
+    the detection and face rows the analyzers deferred during a database
+    outage every 5 s (cause `analysis-writes` on `cv:persistence`). With
+    detection off or its model missing there is no rig and no camera is
+    analysed. Separately, the `detection-scheduler` task is the **motion
+    gates' decode pump**, spawned only when some camera has a `motion`
+    recording mode: it consumes the registry's keyframe channel (a
+    bounded mpsc, `CV_KEYFRAME_QUEUE_CAPACITY = 16`, fed by the gated
+    cameras' forwarder tasks, kept alive by a chained `pending()` stream),
+    decodes each keyframe once and feeds the `MotionGateDirectory`. Its
+    detector is inert and it runs no face stack: detection and faces run
+    in the analyzers. The
     supervised face-matcher refresh task on a 60s interval
     (`FACE_MATCHER_REFRESH_INTERVAL`, the safety net for out-of-band enrollment
     DB edits) is always started.
@@ -111,40 +113,46 @@ heart of it — the implementation-selection matrix.
     ([storage/interface](../storage/interface.md)), sampled at construction
     and then every 60 s (`DISK_SAMPLE_INTERVAL`) by a supervised
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
-    `statvfs` may stall). Its handle feeds the readiness `disk` check.
+    `statvfs` may stall). It feeds the disk gauges and the sweeper's
+    eviction, never `/readyz` (adr/0017).
+    With encryption on, the supervised `key-provisioner` task stores
+    the data keys of today, tomorrow and the day after for every camera
+    and `system` at once and then hourly (`PROVISION_INTERVAL`), so a
+    database backup taken at any time, even before its day's first pass,
+    holds the keys of the next day's footage (adr/0052,
+    [operations/backup-restore](../operations/backup-restore.md)); a
+    failed pass is logged and retried.
 13. GraphQL context/schema, token verifier, release-safety guard,
     `ApiState`, router = API merged with the HLS router, plus the ops-UI
     router when `server.enable_ui`
     ([server/ops-ui](ops-ui.md); `wiring.rs`).
-14. Ops listener, only when `observability.metrics_bind` is set: bind it,
-    serve `ops_router(OpsState { metrics, readiness })` from a supervised
-    task with the same graceful-shutdown token. The metrics handle then goes
-    **only** to the ops router — `ApiState.metrics = None`, so `/metrics`
-    is absent (404) from the main bind
-    ([api/http](../api/http.md) route table).
+14. Install the readiness probe (database, storage, camera ownership over
+    the camera registry; never disk) into the shared `Probes`, so both
+    listeners' `/readyz` answer from it.
 15. Bind `server.bind` and serve with graceful shutdown on the root token.
 16. Drain: join supervised tasks with a bounded timeout
     (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
     drop the observability guard (`wiring.rs`).
 
-Long-running tasks are started with `spawn_supervised` /
-`spawn_supervised_unit` (the signal handler, the retention sweeper, the CV
-scheduler, the
-face-matcher refresh task, the `db-pool-metrics` sampler, the
-`health-recorder`, and — when
+Long-running tasks are started with `spawn_supervised` (the signal
+handler, the retention sweeper, the CV scheduler, the face-matcher refresh
+task, the `db-pool-metrics` sampler, the `health-recorder`, and — when
 configured — the ops listener, the disk monitor, the `orphan-sweeper`
 ([stream/retention](../stream/retention.md)), the audio classification
-consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`), and the
-MQTT publisher ([server/mqtt](mqtt.md))) so any task exit trips
-process-wide shutdown
-([architecture](../architecture.md) D5,
-[core/shutdown](../core/shutdown.md)). **Camera-chain tasks** (each camera
-supervisor, HLS bus-listener, and CV keyframe forwarder) use the
-registry's `spawn_chain` variant with one deliberate deviation from that
-contract: an `Ok` exit after the chain's *own* token was cancelled is a
-deliberate removal or rebuild and trips nothing; every other exit —
-an error, or an `Ok` with the chain token intact — still trips
-process-wide shutdown (D5).
+consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`)), from a
+factory, so any exit before shutdown restarts the task after a jittered
+backoff and never stops the process (adr/0054,
+[core/shutdown](../core/shutdown.md)). **Camera-chain tasks** use the
+registry's `spawn_chain`, which runs `supervise` under the chain's *own*
+token, so removing or rebuilding a camera ends them. The camera
+supervisor, the HLS bus listener, the CV keyframe forwarder, and the
+camera's analyzer and its feed are all made again on restart. The
+analysis channel exists once per chain, so its sender and receiver sit
+behind locks and a new feed or analyzer carries on where the dead one
+stopped (`AnalysisRig::camera_tasks`). A restarted analyzer degrades
+`cv:camera:{id}` under the cause `analyzer-restart` until it has run
+60 s without ending, and first closes the review items the dead one
+left open.
 
 ### Runtime camera lifecycle
 
@@ -160,62 +168,70 @@ The composition root therefore keeps a **`CameraRegistry`**
 from `camera_id` to that camera's chain handle (its child
 `CancellationToken`, the join handles of its `CameraSupervisor`,
 bus-listener, and — when teed — CV-forwarder tasks, its HLS assembler
-registration, and its `KeyframeBroadcaster` when
-teed). Boot populates it by running the per-camera step (step 9)
-for every configured camera and step 9a for every runtime-created DB row;
-afterwards it is the single mutation point.
-It reaches the GraphQL layer as the **`CameraLifecycle`** trait handle in
-`GraphQLContext` (`falcon-api/src/context.rs`; the server-side impl is
-`RegistryCameraLifecycle`), so the camera
-mutations act on it after their DB write commits
-([api/graphql](../api/graphql.md)). The CV side is dynamic by
-construction: the scheduler consumes one bounded mpsc channel owned by the
-registry, and each teed camera runs a forwarder task pumping its own
-broadcaster subscription into it — adding or removing a camera adds or
-removes a sender, never touches the scheduler. A full channel
-backpressures the forwarder so the loss lands on that camera's broadcast
-ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
+registration, its `KeyframeBroadcaster` when teed, and the
+`config_revision` it was built from).
 
-| Mutation | Effect after the DB write commits |
+The database is the source of truth; the **`Reconciler`** makes the
+registry match it (adr/0046). `reconcile(id)` compares the row's
+`config_revision` with the running chain's: absent row ⇒ stop the chain;
+no chain ⇒ start; older revision ⇒ rebuild; equal ⇒ nothing. It runs in
+two ways:
+
+- **After an API write**, through the **`CameraLifecycle`** trait handle in
+  `ApiContext` (`falcon-api/src/context.rs`; the server-side impl is
+  `ReconcilerLifecycle`): `camera_changed(id)` / `camera_removed(id)`.
+- **On a 10 s poll** (`RECONCILE_INTERVAL`), which picks up a write made
+  elsewhere — `falcon config import`, another replica, a direct edit.
+
+The CV side is dynamic by construction: the scheduler consumes one bounded
+mpsc channel owned by the registry, and each teed camera runs a forwarder
+task pumping its own broadcaster subscription into it — adding or removing
+a camera adds or removes a sender, never touches the scheduler. A full
+channel backpressures the forwarder so the loss lands on that camera's
+broadcast ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
+
+| Change | Effect |
 |---|---|
-| `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled) \|\| motion_gating` — runtime cameras carry `motion_gating = false` per D6), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
-| `updateCamera` | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the updated row. A URL, transport, segment-duration, or CV-opt-in change touches every stage of the chain; rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
-| `removeCamera` | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted by the mutation; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
-| `setCameraZones` / `clearCameraZones` | **Rebuild from the stored base config** (`CameraRegistry::rebuild_current` via `camera_zones_changed`): every chain stores the base `CameraConfig` it was requested with, and `start` resolves the effective zones through the one merge point (`config_with_zone_override`) — the committed `zones_json` override when set, the base zones otherwise ([stream/recording](../stream/recording.md) precedence rule). Rebuilding from the *base* (not the previously merged config) is what makes clearing work: a deleted override falls back to config zones, never to a stale copy. Same recording boundary as `updateCamera`; a camera with no running chain is a no-op and the persisted zones apply at its next start. An override that fails zone validation (out-of-band edit) refuses the chain build loudly. |
+| camera added | Build the chain exactly as step 9 does on a **new child token** of the generation, and insert the handle. |
+| camera edited (any field, zones, masks, credentials) | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the row. Rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
+| camera removed | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
 
 Pinned properties:
 
 - **The chain is cancelled, never detached.** Every rebuild and removal
   goes through the child token and awaits the join, so a camera can never
   have two concurrent chains writing segments under the same `camera_id`.
-- **Failure to start is a mutation error, not a process failure.** A
-  camera whose ingest cannot be constructed (unsupported scheme) returns a
-  GraphQL error and leaves the registry
-  untouched — construction is fallible *before* anything registers or
-  spawns, and `addCamera` additionally compensates by deleting the
-  just-created row so no poison row survives for the next boot. The
-  mutations also refuse an unparsable or non-`rtsp`/`synthetic` URL up
-  front ([api/graphql](../api/graphql.md)), so the chain-start failure
-  path is defensive, not routine. The D3 fail-fast-at-boot rule governs
-  *boot*, and one bad
-  admin form submission must not take down a recording server. A camera
-  that starts and *then* fails (unresolvable host, dead camera) is
-  ordinary supervision
-  ([stream/supervision](../stream/supervision.md)) — it flaps and retries
-  like any other.
-- **Config is still the boot source of truth** — for identity. The
-  reconciliation in step 9 continues to refresh config-declared cameras'
-  name/url/transport on startup. A camera created at runtime and absent
-  from the config file survives restarts because it is a `cameras` row —
-  step 9a rebuilds its chain from the row with the pinned runtime defaults
-  (D6); a camera whose config entry and DB row disagree resolves to config
-  at boot, unchanged. The one pinned exception is **zones**: reconciliation
-  never touches `cameras.zones_json`, and a non-NULL override beats the
-  config file's zones at every chain build
-  ([stream/recording](../stream/recording.md) precedence rule).
-- **MQTT discovery follows.** A camera added or removed at runtime
-  re-emits (or clears) its Home Assistant discovery entries rather than
-  waiting for a restart ([server/mqtt](mqtt.md) A3).
+- **Failure to start is a camera state, not a request or process
+  failure.** The API write has already committed; a chain that cannot be
+  built marks the camera `unhealthy` with the reason, and the reconciler
+  remembers the failed revision so the poll does not retry it every 10 s.
+  The next edit retries. A camera that starts and *then* fails
+  (unresolvable host, dead camera) is ordinary supervision
+  ([stream/supervision](../stream/supervision.md)).
+
+### Runtime generations (`wiring/generation.rs`)
+
+The settings document (`[ingest]`, `[detection]`, `[face]`, `[audio]`)
+feeds the models, the analysis rig, the audio rig, the scheduler and every
+chain, so a settings change rebuilds them all as one **generation**: a
+child shutdown scope holding the registry, the reconciler and its poll,
+the analysis and audio tasks, and the API router. What does not depend on
+settings — the pool, storage, the event bus, the HLS registry, auth, the
+alerts dispatcher, the listeners — lasts across generations (`Lasting`).
+
+`PUT /api/settings` saves the document, then asks the serve loop to
+rebuild (`ReloadLifecycle`) and waits for the answer. The loop stops the
+running generation, drains it (30 s), and starts the next. Between the two
+the main listener answers `503` with `Retry-After: 1` (`RouterSlot`). A
+generation that cannot start is rolled back: the previous settings start
+again and the loop stores them again over the failed document unless a
+newer one was saved meanwhile (`reload::SettingsRuntime`), whether or not
+the writer still waits; the API answers 422. The loop
+also polls the stored revision every 10 s, so an import or another
+replica's write applies too; a document equal to the running one is not
+rebuilt. Stored settings that cannot start at boot fall back to the
+defaults with the `settings` health component degraded, rather than
+refusing to start.
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
 
@@ -227,7 +243,9 @@ bare primary is used directly; otherwise everything is wrapped in
 `RedundantStorage::new(primary, fallbacks, replicas,
 storage.fallback_budget)`. Finally, iff `storage.encryption.enabled`, the
 whole stack is wrapped in
-`EncryptedStorage::new(base, ChaCha20Encryption::new(build_key_vault(…)))`
+`EncryptedStorage::new(base, envelope)`, the chunk store seals through the
+same `Envelope` (over the master key and the `data_keys` repository), and
+the credential sealer shares it whether or not footage is encrypted
 (`wiring.rs:325-331`) — encryption sits **outside** redundancy (D2).
 
 ### Release-safety guard
@@ -251,17 +269,16 @@ deviation):
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
-| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a per-camera forwarder task feeds the CV scheduler's bounded channel, so teed cameras join and leave at runtime |
-| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decode backend's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the backend cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
-| Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | as designed: `select_decode_backend` (falcon-cv `decoder/backend.rs`) resolved once in step 7a, WARN + `cv:decode` degrade on fallback, abort on explicit-`nvdec` failure — with the caveat that the probe's session stage cannot yet succeed pending the nvcuvid engine ([cv/pipeline](../cv/pipeline.md) V4/D8), so NVDEC is not selectable on any host today |
-| Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | as designed: `build_audio_rig` returns `None` with audio off (no classifier, no frame channel, no ingest audio, no tee, no task); enabled, `select_audio_classifier` runs `ModelStore::ensure` — present ⇒ `OrtYamnetClassifier` (threshold from `audio.confidence_threshold`), `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts. The rig's channel feeds one supervised `audio-analyzer` task fed by every chain's `tee_audio`; `audio.trigger_recording` wires the analyzer's `RecordingTrigger` to the `MotionGateDirectory`'s `force_open` ([stream/recording](../stream/recording.md) "Audio-triggered force-open") |
-| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a selection's decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
-| Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
-| Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
+| Keyframe tee | a motion-gated camera, or an analysed one with no `substream_url` (`chain_analysis`) | `tee_keyframes` wrapping the camera's frame stream, feeding its `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a gated camera's forwarder task feeds the decode pump's bounded channel and a keyframe-analysed camera's `analysis-keyframes` task feeds its analyzer, so teed cameras join and leave at runtime |
+| Motion gate | the camera's stored recording settings | `LumaDeltaGate` when some mode is `motion` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` otherwise | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decoder's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the decoder cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
+| Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model ([cv/audio](../cv/audio.md#stubaudioclassifier)); **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | as designed: `build_audio_rig` returns `None` with audio off (no classifier, no frame channel, no ingest audio, no tee, no task); enabled, `select_audio_classifier` runs `ModelStore::ensure` — present ⇒ `OrtYamnetClassifier` (threshold from `audio.confidence_threshold`), `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts. The rig's channel feeds one supervised `audio-analyzer` task fed by every chain's `tee_audio`; `audio.trigger_recording` wires the analyzer's `RecordingTrigger` to the `MotionGateDirectory`'s `force_open` ([stream/recording](../stream/recording.md) "Audio-triggered force-open") |
+| Keyframe decoder | always | `OpenH264Decoder` (CPU, H.264 only) — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
+| Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` (batched, on the configured execution provider) | none: no analysis rig, so no camera is analysed, with a startup `WARN` naming the missing model ([cv/detection](../cv/detection.md#missing-model-disables-analysis)) | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ `None` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection; faces run only on tracked people, so `face.enabled` without a detector produces nothing (startup `WARN`); a camera is analysed when the rig exists and `cameras.*.detection_enabled` |
+| Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtScrfdDetector` or `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `load_face_detector` picks SCRFD or RetinaFace by output count (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
-| Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
-| Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
+| Retention | per camera | one supervised sweeper tiering, expiring and quota-trimming each camera's chunks by its effective recording settings (adr/0044) | — | as designed (`wire_record.rs`; [stream/retention](../stream/retention.md)) |
+| Authentication | `auth.enabled`; OIDC when `auth.issuer` and `auth.audience` are set | `Authn` over the account store, with `OidcVerifier` when OIDC is configured; HLS behind `require_stream_access`; the one-time setup token logged while no account exists | every credential is the development admin (`dev-noauth` builds only) | as designed (`wire_api.rs`, [api/auth](../api/auth.md)) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
 
@@ -275,7 +292,8 @@ deviation):
 | Audio frame channel capacity | 256 | `AUDIO_FRAME_QUEUE_CAPACITY`, `wiring.rs` — the tees' shared hand-off to the `audio-analyzer`; `try_send`, drops shed analysis copies only ([cv/audio](../cv/audio.md) D3) |
 | HLS window size | 12 segments | `HLS_WINDOW_SEGMENTS`, `camera_registry.rs` ([stream/hls](../stream/hls.md)) |
 | HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `camera_registry.rs` |
-| Runtime-camera defaults | segment 2 s, retention 0, gating off, CV opted in | `camera_config_from_row`, `camera_registry.rs` (D6) |
+| Camera defaults | segment 2 s, retention 0, gating off, CV opted in | `CameraSettings::default`, `falcon-core/src/config/settings.rs` (D6) |
+| Reconcile and settings poll | 10 s | `RECONCILE_INTERVAL`, `reconciler.rs`; `wiring.rs` |
 | Chain drain timeout (remove/rebuild) | 30 s | `CHAIN_DRAIN_TIMEOUT`, `camera_registry.rs` |
 | Synthetic ingest cadence | default: keyframe every 30 frames, frame interval `segment_duration/30` (one keyframe per segment); overridden by `synthetic://…?fps=` (frame interval `1/fps`) and `?keyframe_every=` (`synthetic_cadence`) | `wiring.rs` |
 | Retention sweep interval | 3 600 s | `wiring.rs` |
@@ -304,40 +322,26 @@ The recorder's `target_segment_duration` comes from
   there is no degraded partial boot. Corollary of
   [architecture](../architecture.md) D5: the orchestrator restarts a
   clean failure faster than an operator debugs a half-alive process. The
-  matrix's stub fallbacks (detector/face) are the deliberate exceptions:
-  a missing *model file* degrades to a stub with a WARN because video
-  recording must not be hostage to CV assets.
+  matrix's missing-model fallbacks (no detector, stub face and audio
+  models) are the deliberate exceptions: a missing *model file* degrades
+  with a WARN because video recording must not be hostage to CV assets.
 - **D4 — Config-driven selection, not cargo features.** The matrix keys
   off runtime config (URL scheme, `enabled` flags, model presence), so
-  one binary serves dev, test, and prod. The only cargo features are
-  `dev-noauth` (safety gate) and `cuda` (GPU-support necessity — it
-  carries the ort CUDA EP and forwards to falcon-cv's internal `nvdec`
-  feature for the NVDEC probe/backend; both are runtime-dlopen, never
-  link-time, [cv/pipeline](../cv/pipeline.md) D8)
-  ([server/runtime](runtime.md)). Even under `cuda`, *which* backend runs
-  is still the `decode.backend` config key: the feature only makes NVDEC
-  available to probe.
-- **D5 — Camera mutations reach the registry through a trait handle, not a
-  command channel.** `GraphQLContext` carries `Arc<dyn CameraLifecycle>`
-  (`falcon-api`), implemented by the server's `RegistryCameraLifecycle`
-  over the `CameraRegistry`. A trait call gives the mutation a synchronous
-  `Result` — "camera chain failed to start" surfaces as the mutation's own
-  field error — which a fire-and-forget command channel cannot without
-  reinventing request/response on top. Rejected: an mpsc command channel
-  (loses the error path), and putting the registry type itself in the
-  context (would drag `falcon-server` internals into `falcon-api`).
-- **D6 — Runtime cameras run on pinned defaults.** `addCamera` carries
-  only name/url/transport, so a DB-only camera runs with
-  `camera_config_from_row`'s pinned values: segment duration 2 s,
-  `retention_days = 0` (keep forever — an admin-created camera is never
-  silently deleted), motion gating off (always record), detection and face
-  opted in (still gated on the global `detection.enabled` /
-  `face.enabled`). Declaring the camera in the config file overrides all
-  of this at the next boot (config resolves conflicts, pinned above).
-  Rejected: widening `AddCameraInput` to the full config shape now — the
-  admin UI that would exercise it ships later
-  (`SLICES.md` S73), and a guessed input shape would freeze into a public
-  contract.
+  one binary serves dev, test, and prod. The only server cargo feature is
+  `dev-noauth` (safety gate, [server/runtime](runtime.md)).
+- **D5 — Camera writes reach the registry through a trait handle and a
+  poll.** `ApiContext` carries `Arc<dyn CameraLifecycle>` (`falcon-api`),
+  implemented by the server's `ReconcilerLifecycle`, so a write applies at
+  once; the reconciler's poll covers every other writer. Both converge on
+  one comparison of revisions, so applying twice is a no-op. Rejected:
+  database notifications (`LISTEN`/`NOTIFY` exists on PostgreSQL only).
+- **D6 — Every camera runs its stored settings.** A camera's whole
+  configuration is one `CameraSettings` document on its row (adr/0046);
+  an API-added camera without settings gets `CameraSettings::default()`:
+  segment 2 s, detection and face opted in (still gated on the global
+  switches). Its recording settings sit apart in `recording_json`
+  (adr/0044); with none it records continuously and keeps footage
+  forever. An import writes them for every camera it carries.
 - **D7 — The CV scheduler consumes one registry-owned channel, not a
   rebuilt merge.** Rebuilding the scheduler's `select_all` merge on every
   camera change would mean restarting the scheduler (dropping its
@@ -351,13 +355,12 @@ The recorder's `target_segment_duration` comes from
 
 - **A1** — `FalconConfig` was loaded and validated before `run_server` is
   called ([server/runtime](runtime.md)); wiring re-validates nothing.
-- **A2** — The scale target is **~50 cameras per node with NVDEC hardware
-  decode, and low tens on CPU-only decode**. One supervisor chain, one HLS
-  assembler, and one bus-listener task per camera remains acceptable at
-  that count — the per-camera task overhead is negligible next to decode
-  cost, which is what actually sets the ceiling and why the two figures
-  differ by the decode backend (matrix row *Decode backend*,
-  [cv/pipeline](../cv/pipeline.md)). CPU, RAM, GPU, disk-throughput, and
+- **A2** — The scale target is **8 cameras with analysis on a 4-core CPU
+  and no GPU** (adr/0011). One supervisor chain, one HLS assembler, and
+  one bus-listener task per camera remains acceptable at that count — the
+  per-camera task overhead is negligible next to decode cost, which is
+  what actually sets the ceiling ([cv/pipeline](../cv/pipeline.md)). CPU,
+  RAM, disk-throughput, and
   network sizing for a given camera count is
   [host setup](../operations/host-setup.md).
 - **A3** — The process environment supplies secrets (S3 keys, master key)
@@ -369,9 +372,8 @@ None.
 
 - *(V14 was discharged by S70: camera CRUD mutations act live through the
   `CameraRegistry` — `addCamera` starts the supervised chain, `updateCamera`
-  rebuilds it, `removeCamera` tears it down and clears its retained MQTT
-  discovery — and runtime-created cameras are restored from their DB rows
-  at boot ([server/mqtt](mqtt.md), [api/graphql](../api/graphql.md)).
+  rebuilds it, `removeCamera` tears it down — and runtime-created cameras are restored
+  from their DB rows at boot ([api/graphql](../api/graphql.md)).
   Number retired, never reused.)*
 - *(V15 was discharged by S64: `select_motion_gate` selects `LumaDeltaGate`
   from the camera's `motion_*` thresholds, registers it in the
@@ -380,12 +382,8 @@ None.
   ([stream/recording](../stream/recording.md)). Zone configuration landed
   with S65 ([stream/recording](../stream/recording.md) "Per-camera polygon
   zones"). Number retired, never reused.)*
-- *(V16 was discharged by S62: step 7a resolves `decode.backend` through
-  `select_decode_backend` with the staged NVDEC probe on `spawn_blocking`,
-  the `auto` fallback WARNs and degrades `cv:decode`, and explicit `nvdec`
-  aborts startup on a failed probe. The remaining nvcuvid-session gap is
-  registered at [cv/pipeline](../cv/pipeline.md) V4, not here. Number
-  retired, never reused.)*
+- *(V16 was discharged by S62, and its backend selection was later
+  withdrawn with NVDEC (adr/0013). Number retired, never reused.)*
 - *(V17 was discharged by S68: `build_audio_rig` gates the whole subsystem
   on `audio.enabled` — off means no classifier, no channel, no ingest
   audio, no tee, and no task at all; on, `select_audio_classifier` runs the

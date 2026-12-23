@@ -2,9 +2,13 @@
 //!
 //! [`run_server`] fixes the order subsystems start and drain in; each
 //! subsystem's construction lives in its own `wire_*` module
-//! (adr/0029-crate-topology.pkl).
+//! (adr/0029-crate-topology.pkl), and what the runtime settings shape is
+//! one [`generation`] (adr/0046).
 
+mod generation;
+mod reload;
 mod wire_alerts;
+mod wire_analysis;
 mod wire_api;
 mod wire_db;
 mod wire_models;
@@ -14,23 +18,26 @@ mod wire_storage;
 mod wire_vision;
 
 #[cfg(test)]
+mod gating_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
+use falcon_api::{Probes, StartupStep};
 use falcon_core::{
-    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, ObservabilityGuard, WallClock,
-    await_with_timeout, spawn_supervised_unit,
+    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
+    RuntimeSettings, WallClock, await_with_timeout, spawn_supervised,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
 use falcon_storage::StorageError;
-use falcon_vision::SchedulerKeyframe;
 use tracing::{instrument, warn};
 
-pub(crate) use wire_motion::{
-    CameraCleanupHooks, MotionGateDirectory, build_onvif_motion_source, select_motion_gate,
-};
+#[cfg(test)]
+pub(crate) use wire_analysis::test_rig;
+pub(crate) use wire_analysis::{AnalysisRig, AnalysisSource, chain_analysis};
+pub(crate) use wire_motion::{CameraCleanupHooks, MotionGateDirectory, camera_motion};
 
 use crate::signal;
 
@@ -49,22 +56,28 @@ pub(crate) enum WiringError {
     UnsupportedCameraScheme(#[from] falcon_ingest::UnsupportedCameraScheme),
     #[error("camera {0} already has a running chain")]
     CameraAlreadyRunning(falcon_core::CameraId),
-    #[error("camera row carries an unparsable URL `{url}`: {reason}")]
-    InvalidCameraUrl { url: String, reason: String },
-    #[error(
-        "camera {camera} carries an invalid zones_json override: {reason}. The zone mutations \
-         validate before writing (api/graphql.md), so this row was edited out of band; clear \
-         cameras.zones_json or fix it"
-    )]
-    InvalidCameraZones {
-        camera: falcon_core::CameraId,
-        reason: String,
+}
+
+/// What the serve loop does next.
+enum Next {
+    Stop,
+    Reload {
+        settings: Box<RuntimeSettings>,
+        /// The API writer waiting for the outcome; `None` for a change the
+        /// poll found (an import, another replica).
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     },
 }
 
-/// Run the `serve` command end-to-end against `config`. Returns when the
-/// graceful shutdown root fires. Each subsystem's construction lives in
-/// its `wire_*` module; this function fixes the order they run in.
+/// Run the `serve` command end-to-end against the bootstrap `config`.
+/// Returns when the graceful shutdown root fires.
+///
+/// The process's lasting handles are built once: the probes and ops
+/// listener, the database, storage and keys, the event bus, journal, alert
+/// engine and sweepers, the credential resolver, and the main listener.
+/// Everything the runtime settings shape is built per generation
+/// ([`generation::Generation`]): a settings change rebuilds it in-process
+/// while the listener answers 503 (adr/0046).
 #[instrument(skip_all)]
 pub(crate) async fn run_server(
     config: FalconConfig,
@@ -72,130 +85,75 @@ pub(crate) async fn run_server(
 ) -> eyre::Result<()> {
     let shutdown = GracefulShutdown::new();
     // Signal handler stops the server on Ctrl-C / SIGTERM. Supervised so that
-    // an unexpected early exit (before it trips shutdown itself) still brings
-    // the process down rather than leaving it deaf to signals.
-    let _signal_handle = spawn_supervised_unit(
-        "signal-handler",
-        shutdown.clone(),
-        signal::install(shutdown.clone()),
-    );
+    // an unexpected early exit (before it trips shutdown itself) reinstalls
+    // it rather than leaving the process deaf to signals.
+    let _signal_handle = spawn_supervised("signal-handler", shutdown.clone(), {
+        let shutdown = shutdown.clone();
+        move || signal::install(shutdown.clone())
+    });
+
+    // The probes come first (adr/0017): the heartbeat `/livez` reads, and
+    // the ops listener, so `/startupz` reports each step below as it lands
+    // and `/readyz` answers 503 until the readiness probe is installed.
+    let probes = Probes::new();
+    let heartbeat_handle = spawn_supervised("heartbeat", shutdown.clone(), {
+        let (heartbeat, cancel) = (probes.heartbeat().clone(), shutdown.child_token());
+        move || heartbeat.clone().run(cancel.clone())
+    });
+    let ops_handle = wire_api::spawn_ops_listener(
+        &config,
+        MetricsHandle::new(guard.metrics_handle()),
+        probes.clone(),
+        &shutdown,
+    )
+    .await?;
 
     let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
+    // With `database.auto_migrate = false` the operator migrates out of band
+    // (`falcon migrate`); a connected pool is then as far as boot can tell.
+    probes.startup().complete(StartupStep::Migrations);
 
-    // Storage backends.
-    let storage = wire_storage::build_storage(&config).await?;
+    // Storage backends. With encryption on, this reads the master key and
+    // checks it wraps every stored data key (adr/0051).
+    let wire_storage::StorageStack {
+        storage,
+        media,
+        sealer,
+        envelope,
+    } = wire_storage::build_storage(&config, &repos).await?;
+    probes.startup().complete(StartupStep::Keys);
+    // Chunks a crash left open are reconciled before any recorder starts
+    // appending (adr/0036). A failure here is logged, not fatal: recording
+    // new footage outranks tidying old, and the next boot retries.
+    if let Err(e) =
+        falcon_record::recover_open_chunks(&media, repos.chunks.as_ref(), repos.segments.as_ref())
+            .await
+    {
+        tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
+    }
+    // Review items a crash or a lost write left open, of every camera,
+    // including ones since removed, are closed before analysis starts
+    // (adr/0038). Each analyzer also sweeps its own camera as it starts.
+    match repos.reviews.close_open(None, None).await {
+        Ok(0) => {}
+        Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),
+        Err(e) => tracing::error!(error = %e, "review item recovery failed; retrying at next boot"),
+    }
 
-    // Event bus.
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
-
     let health_handle = wire_db::spawn_health_recorder(&event_bus, &repos, &shutdown);
-
-    // HLS registry and per-camera assemblers (bootstrapped from DB).
-    let hls_registry = HlsRegistry::new();
-
-    let decode_selection = wire_vision::select_decode(&config, &event_bus).await?;
-    let wire_models::Models {
-        object_detector,
-        face_detector,
-        face_embedder,
-        face_matcher,
-        scheduler_face_matcher,
-    } = wire_models::select(&config, &repos).await?;
+    // Journaled from the bus's first event, before any camera starts, so the
+    // event stream can replay everything this process published.
+    let (journal_feed, journal_handle) =
+        wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
     let clock = WallClock::shared();
-
-    // Audio classifier + frame channel ([server/wiring] step 8, matrix row
-    // "Audio classifier"): selected ONLY when `audio.enabled = true`. With
-    // the default `false`, `build_audio_rig` returns `None` and nothing
-    // audio-shaped exists anywhere — no classifier, no channel, no tee on
-    // any camera (ingest audio stays off too), and no analyzer task below.
-    let audio_rig = wire_models::build_audio_rig(&config.audio).await?;
-
-    // CV keyframe feed: one bounded channel from the per-camera forwarders
-    // into the scheduler, created up front so cameras added at runtime can
-    // join it ([server/wiring] runtime lifecycle). `None` when nothing
-    // consumes decoded keyframes — no scheduler ever runs. Motion gating is
-    // a consumer ([stream/keyframes] "Two consumers"): a `motion_gating =
-    // true` camera needs its keyframes decoded even with detection and face
-    // recognition both off, so the scheduler still runs (with the inert stub
-    // detector) as the decode pump feeding the gates.
-    let detection_active = object_detector.is_some();
-    let motion_gating_active = config.cameras.values().any(|c| c.motion_gating);
-    let cv_active = detection_active || config.face.enabled || motion_gating_active;
-    let (cv_tx, cv_rx) = if cv_active {
-        let (tx, rx) = tokio::sync::mpsc::channel::<SchedulerKeyframe>(
-            wire_vision::CV_KEYFRAME_QUEUE_CAPACITY,
-        );
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-
-    // Live camera set for MQTT HA discovery ([server/mqtt] A3): the registry
-    // publishes every runtime change; only created when `[mqtt]` is present.
-    let (camera_set_tx, camera_set_rx) = if config.mqtt.is_some() {
-        let (tx, rx) = tokio::sync::watch::channel(Vec::new());
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-
-    // Per-camera motion gates, bridged to the CV scheduler's decoded-keyframe
-    // feed ([stream/recording] D8): the registry populates it per
-    // `motion_gating = true` chain, the scheduler feeds it via
-    // `with_motion_sink` below.
-    let motion_gates = Arc::new(wire_motion::MotionGateDirectory::default());
-
-    // ONE `HealthSignal` construction point for the CV components
-    // (core/event-bus.md `HealthSignal`): the detection scheduler and the
-    // audio analyzer share this registry, so overlapping writers of a
-    // `cv:camera:{id}` component degrade the same instance under distinct
-    // causes, and the `cv:persistence` component is one shared signal
-    // across both deferred-write queues.
-    let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
-    // One recording-cursor map for the process: recorders publish their
-    // position into it (via the camera registry), the CV scheduler and audio
-    // analyzer read from it to stamp events with the footage they came from
-    // ([core/recording-cursor], [cv/pipeline] "Event linkage").
-    let recording_cursors = falcon_core::RecordingCursors::new();
-    let cv_persistence_health = cv_health.component("cv:persistence");
-
-    // Per-camera CV cleanup hooks: the camera registry invokes these on
-    // every chain stop/rebuild so the scheduler and analyzer drop their
-    // per-camera state ([cv/pipeline] camera removal). Hooks are registered
-    // below, after the scheduler / analyzer exist.
-    let cv_cleanup = Arc::new(wire_motion::CameraCleanupHooks::default());
-
-    // The runtime camera registry ([server/wiring] runtime lifecycle): boot
-    // populates it below; afterwards it is the single mutation point, driven
-    // by the GraphQL camera mutations through `RegistryCameraLifecycle`.
-    let camera_registry =
-        crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
-            repos: repos.clone(),
-            storage: storage.clone(),
-            event_bus: event_bus.clone(),
-            hls_registry: hls_registry.clone(),
-            clock: clock.clone(),
-            ingest: config.ingest.clone(),
-            shutdown: shutdown.clone(),
-            cv_keyframes: cv_tx,
-            detection_active,
-            face_active: config.face.enabled,
-            motion_gates: motion_gates.clone(),
-            // The step-7a backend's codec capability, so every gate can fail
-            // open on an un-analyzable stream codec ([stream/recording] D11).
-            analysis_capability: wire_motion::analysis_capability_from_decoder(
-                &decode_selection.decoder,
-            ),
-            // Audio tee sender for every camera chain — present iff
-            // `audio.enabled`; its presence also switches ingest audio on
-            // ([stream/ingest] "Audio demux").
-            audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
-            camera_set: camera_set_tx,
-            cv_cleanup: cv_cleanup.clone(),
-            recording_cursors: recording_cursors.clone(),
-        });
-
-    wire_record::start_cameras(&config, &repos, &camera_registry, &clock).await?;
+    // The alert engine subscribes before any camera starts, so it sees
+    // every review item analysis publishes (adr/0043).
+    let wire_alerts::Alerts {
+        engine: alert_engine,
+        handles: alert_handles,
+    } = wire_alerts::spawn_alerts(&event_bus, &repos, &clock, &shutdown)?;
+    let hls_registry = HlsRegistry::new();
 
     let disk_monitor = wire_storage::disk_monitor(&config);
     let sweep_handle = wire_record::spawn_retention_sweeper(
@@ -207,83 +165,150 @@ pub(crate) async fn run_server(
         &shutdown,
     );
     let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
+    let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
+    let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
+    // Today's, tomorrow's and the next day's data keys, made ahead so a
+    // database backup taken at any time of a day holds the keys of the
+    // day after it (adr/0052). Only with encryption on.
+    let key_handle =
+        crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), clock.clone(), &shutdown);
+    let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
+    let exports: Arc<dyn falcon_core::ClipExporter> = exports;
+    let alert_engine: Arc<dyn falcon_core::AlertNotifier> = alert_engine;
 
-    let cv_shared = wire_vision::CvShared {
+    #[cfg(not(feature = "dev-noauth"))]
+    if !config.auth.enabled {
+        eyre::bail!(
+            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
+             Refusing to start without auth."
+        );
+    }
+    let authn = wire_api::authenticator(&config.auth, &config.server, repos.clone()).await?;
+    wire_api::announce_setup(&authn).await;
+
+    let (reloads, mut reload_rx) = tokio::sync::mpsc::channel::<generation::Reload>(1);
+    let lasting = generation::Lasting {
         config: &config,
+        probes: &probes,
         repos: &repos,
+        storage: &storage,
+        media: &media,
+        sealer: &sealer,
         event_bus: &event_bus,
         clock: &clock,
-        shutdown: &shutdown,
-        cv_health: &cv_health,
-        cv_persistence_health: &cv_persistence_health,
-        motion_gates: &motion_gates,
-        recording_cursors: &recording_cursors,
-        cv_cleanup: &cv_cleanup,
-    };
-    let cv_handle = wire_vision::spawn_detection_scheduler(
-        wire_vision::SchedulerParts {
-            cv_rx,
-            object_detector,
-            face_detector,
-            face_embedder,
-            scheduler_face_matcher,
-            decode_selection,
-        },
-        &cv_shared,
-    );
-    let audio_handle = wire_vision::spawn_audio_analyzer(audio_rig, &cv_shared);
-    wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
-    let refresh_handle = wire_vision::spawn_face_refresh(&face_matcher, &shutdown);
-    let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
-
-    let (router, metrics, readiness) = wire_api::build_router(wire_api::RouterParts {
-        config: &config,
-        guard: &guard,
-        repos,
-        storage: &storage,
-        disk_monitor,
-        event_bus: &event_bus,
         hls_registry: &hls_registry,
-        face_matcher,
-        camera_registry: &camera_registry,
-    })
-    .await?;
+        authn: &authn,
+        journal_feed: &journal_feed,
+        exports: &exports,
+        alerts: &alert_engine,
+        reloads: &reloads,
+        shutdown: &shutdown,
+    };
 
-    let mqtt_handle = wire_alerts::spawn_mqtt(&config, camera_set_rx, &event_bus, &shutdown);
-    let ops_handle = wire_api::spawn_ops_listener(&config, metrics, readiness, &shutdown).await?;
-    wire_api::serve(&config, router, &shutdown).await?;
+    // The first generation runs the stored settings, or the defaults when
+    // they no longer start ([`reload::SettingsRuntime::boot`]).
+    let settings_health = falcon_core::HealthSignal::new("settings", event_bus.clone());
+    let mut runtime =
+        reload::SettingsRuntime::boot(lasting, repos.settings.clone(), settings_health).await?;
+    probes.startup().complete(StartupStep::Models);
+
+    let slot = wire_api::RouterSlot::default();
+    slot.set(
+        runtime
+            .running()
+            .map(|generation| generation.router.clone()),
+    );
+    let main_handle = wire_api::serve(&config, &slot, &shutdown).await?;
+
+    let mut poll = tokio::time::interval(crate::reconciler::RECONCILE_INTERVAL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll.tick().await;
+    while let Some(running) = runtime.running() {
+        let scope = running.scope.clone();
+        let next = tokio::select! {
+            () = shutdown.wait() => Next::Stop,
+            () = scope.wait() => {
+                // Supervised tasks restart rather than fire their scope
+                // (adr/0054), so nothing but a reload, handled below, fires a
+                // running generation's scope; one that fires anyway leaves no
+                // generation to serve from, and the process goes down.
+                tracing::error!("the runtime generation stopped on its own; shutting down");
+                shutdown.trigger();
+                Next::Stop
+            }
+            Some(generation::Reload { settings, reply }) = reload_rx.recv() => {
+                Next::Reload { settings: Box::new(settings), reply: Some(reply) }
+            }
+            _ = poll.tick() => match runtime.poll().await {
+                Some(settings) => Next::Reload { settings: Box::new(settings), reply: None },
+                None => continue,
+            },
+        };
+        match next {
+            Next::Stop => break,
+            // A write the poll already applied, or one that changes nothing.
+            Next::Reload {
+                settings: next,
+                reply,
+            } if *next == *runtime.settings() => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            Next::Reload {
+                settings: next,
+                reply,
+            } => {
+                slot.set(None);
+                let outcome = match runtime.reload(*next).await {
+                    Ok(outcome) => outcome,
+                    Err(e) => {
+                        if let Some(reply) = reply {
+                            let _ = reply.send(Err(e.to_string()));
+                        }
+                        shutdown.trigger();
+                        break;
+                    }
+                };
+                slot.set(
+                    runtime
+                        .running()
+                        .map(|generation| generation.router.clone()),
+                );
+                // The writer may have given up waiting; the outcome stands.
+                if let Some(reply) = reply {
+                    let _ = reply.send(outcome);
+                }
+            }
+        }
+    }
+    // A request that arrives while the root drains gets the 503 too.
+    slot.set(None);
+    drop(reload_rx);
 
     // Drain the supervised long-running tasks with a bounded deadline
-    // ([core/shutdown] `await_with_timeout`): after the root token has fired,
-    // wait up to 30s for the camera chains (drained out of the runtime
-    // registry — their child tokens are already cancelled), retention
-    // sweeper, CV scheduler, and face-matcher refresh to unwind. Stragglers are
-    // reported, not
-    // aborted — the container runtime's SIGKILL is the hard deadline.
-    let mut handles = camera_registry.drain_handles().await;
+    // ([core/shutdown] `await_with_timeout`): wait up to 30s for the
+    // generation's cameras and analysis, the sweepers and the listeners to
+    // unwind. Stragglers are reported, not aborted — the container
+    // runtime's SIGKILL is the hard deadline.
+    let mut handles = match runtime.into_running() {
+        Some(generation) => generation.stop().await,
+        None => Vec::new(),
+    };
+    handles.push(main_handle);
     handles.push(sweep_handle);
-    if let Some(orphan_handle) = orphan_handle {
-        handles.push(orphan_handle);
-    }
-    if let Some(cv_handle) = cv_handle {
-        handles.push(cv_handle);
-    }
-    if let Some(audio_handle) = audio_handle {
-        handles.push(audio_handle);
-    }
-    handles.push(refresh_handle);
-    if let Some(ops_handle) = ops_handle {
-        handles.push(ops_handle);
-    }
-    if let Some(disk_handle) = disk_handle {
-        handles.push(disk_handle);
-    }
-    if let Some(mqtt_handle) = mqtt_handle {
-        handles.push(mqtt_handle);
-    }
+    handles.push(chunk_sweep_handle);
+    handles.extend(orphan_handle);
+    handles.push(ops_handle);
+    handles.push(heartbeat_handle);
+    handles.extend(disk_handle);
+    handles.extend(key_handle);
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
-    let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
+    handles.push(journal_handle);
+    handles.push(export_handle);
+    handles.extend(alert_handles);
+    let pending = await_with_timeout(handles, DRAIN_TIMEOUT).await;
     if pending > 0 {
         warn!(
             pending,
@@ -296,10 +321,23 @@ pub(crate) async fn run_server(
     // `TRUNCATE` checkpoint takes the writer lock uncontended and the next
     // boot's `quick_check` reads the main database file alone. Best-effort —
     // `Pool::shutdown` logs and counts a failure rather than propagating it,
-    // because every committed transaction is already durable in the WAL
-    // (`synchronous=FULL`, D1) and a shutdown must not fail on tidying.
+    // because every committed transaction is already in the WAL, which a
+    // clean exit keeps under `synchronous=NORMAL` (adr/0036), and a
+    // shutdown must not fail on tidying.
     pool.shutdown(config.database.checkpoint_on_shutdown).await;
 
     drop(guard);
     Ok(())
+}
+
+/// How long a drain waits for tasks to finish.
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait a bounded time for a stopped generation's tasks. One that does
+/// not finish is reported and left running out its cancellation.
+async fn drain(handles: Vec<tokio::task::JoinHandle<()>>) {
+    let left = await_with_timeout(handles, DRAIN_TIMEOUT).await;
+    if left > 0 {
+        warn!(left, "some tasks of the previous generation did not drain");
+    }
 }

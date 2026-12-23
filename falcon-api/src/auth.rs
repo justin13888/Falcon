@@ -1,492 +1,522 @@
-//! OIDC authentication: JWT validation against a cached JWKS document.
+//! Identity (adr/0005, adr/0039): local accounts with argon2id passwords,
+//! server-side sessions, scoped API tokens, optional OIDC, and the
+//! viewer/operator/admin roles with per-camera grants.
 //!
-//! At startup the server reads the `iss` from config and resolves the
-//! `/.well-known/openid-configuration` URL, which yields the `jwks_uri`.
-//! Tokens are validated with `jsonwebtoken`; the JWKS document is cached
-//! for `AuthConfig.jwks_cache_ttl` and refreshed on miss.
-//!
-//! Authentication has two layers. The compile-time `dev-noauth` feature
-//! makes [`NoAuthVerifier`] available (injecting a synthetic "dev" user with
-//! the `admin` role for every request); the runtime switch is
-//! `auth.enabled = false`, which selects that verifier. This is intended
-//! only for local development and end-to-end tests: a featureless build (one
-//! compiled without `dev-noauth`) refuses to start whenever auth is
-//! disabled, regardless of `--debug`/`--release` profile
-//! (`falcon-server/src/wiring.rs`).
+//! [`Authn`] turns a presented credential into a [`Principal`]. The schemes
+//! that carry credentials live in [`crate::security`]; the operations that
+//! issue and revoke them in `routes::auth` and `routes::users`.
 
-use std::net::IpAddr;
+mod failure;
+mod limiter;
+mod oidc;
+mod password;
+mod principal;
+mod secret;
+
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use arc_swap::ArcSwap;
-use async_trait::async_trait;
-use falcon_core::AuthConfig;
-use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
-use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use tracing::{debug, instrument, warn};
+use falcon_core::UserId;
+use falcon_db::{
+    DbError, OidcLink, Repositories, Role, Session, SessionTransport, User, UserChanges,
+};
+use jiff::{SignedDuration, Timestamp};
+use tracing::warn;
 
-use crate::error::ApiError;
+pub use failure::{AuthFailureReason, AuthRejection, AuthTransport, record_auth_failure};
+pub use limiter::{Attempt, LimitKey, LoginLimiter};
+pub use oidc::{OidcClaims, OidcInitError, OidcVerifier, TokenVerifier};
+pub(crate) use password::verify_password;
+pub use password::{
+    MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, PasswordError, hash_password, hash_password_blocking,
+    validate_password,
+};
+pub use principal::{CameraAccess, CredentialKind, Permission, Principal};
+pub use secret::{SecretKind, digest as secret_digest, generate as generate_secret};
 
-/// Authenticated principal.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct User {
-    pub sub: String,
-    pub email: Option<String>,
-    pub name: Option<String>,
-    pub roles: Vec<String>,
-}
+/// The longest username, in bytes.
+pub(crate) const MAX_USERNAME_LEN: usize = 64;
 
-impl User {
-    pub fn dev_admin() -> Self {
-        Self {
-            sub: "dev".into(),
-            email: Some("dev@falcon.local".into()),
-            name: Some("Dev User".into()),
-            roles: vec!["admin".into()],
-        }
-    }
-
-    pub fn has_role(&self, role: &str) -> bool {
-        self.roles.iter().any(|r| r == role)
-    }
-}
-
-/// Why a bearer token was rejected — the pinned `reason` taxonomy of
-/// docs/api/auth.md, shared by the auth-failure WARN log and the
-/// `falcon_auth_failures_total{reason}` label. Internal telemetry only: the
-/// client always receives the same opaque `Unauthorized`, because a
-/// discriminating error message is a probing oracle (api/auth.md D7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthFailureReason {
-    /// `decode_header` failed, or the header lacked the `Bearer ` prefix.
-    Malformed,
-    /// No `kid` in the token header.
-    MissingKid,
-    /// `kid` not in the cached JWKS.
-    UnknownKid,
-    /// The JWK could not become a decoding key (`kty` neither RSA nor EC).
-    UnsupportedKey,
-    /// Signature verification failed — also the fallback for any
-    /// verification error without a more specific mapping.
-    BadSignature,
-    /// `exp` in the past beyond `auth.clock_skew`.
-    Expired,
-    /// `aud` ≠ `auth.audience`.
-    BadAudience,
-    /// `iss` ≠ the configured issuer.
-    BadIssuer,
-    /// Decode succeeded but a required claim (`sub`) is absent.
-    MissingClaim,
-    /// The JWKS could not be fetched or refreshed — an availability failure,
-    /// not an attack.
-    JwksUnavailable,
-}
-
-impl AuthFailureReason {
-    /// The pinned label value (docs/api/auth.md, docs/core/observability.md).
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Malformed => "malformed",
-            Self::MissingKid => "missing_kid",
-            Self::UnknownKid => "unknown_kid",
-            Self::UnsupportedKey => "unsupported_key",
-            Self::BadSignature => "bad_signature",
-            Self::Expired => "expired",
-            Self::BadAudience => "bad_audience",
-            Self::BadIssuer => "bad_issuer",
-            Self::MissingClaim => "missing_claim",
-            Self::JwksUnavailable => "jwks_unavailable",
-        }
-    }
-}
-
-/// Transport a rejected credential arrived over — the pinned `transport`
-/// label of `falcon_auth_failures_total`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthTransport {
-    Http,
-    Websocket,
-}
-
-impl AuthTransport {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Http => "http",
-            Self::Websocket => "websocket",
-        }
-    }
-}
-
-/// A classified token rejection. Deliberately carries **no token material**
-/// (api/auth.md D7): no raw token, no prefix, no signature, no claim values.
-/// `kid` is the one header field exempted — a public key name whose presence
-/// makes a key-rotation incident diagnosable.
+/// Why a credential did not authenticate.
 #[derive(Debug)]
-pub struct AuthRejection {
-    pub reason: AuthFailureReason,
-    /// The token header's `kid`, when one was present.
-    pub kid: Option<String>,
+pub enum AuthnError {
+    /// The credential is wrong; the reason feeds telemetry only.
+    Rejected(AuthRejection),
+    /// The account store could not be read.
+    Unavailable,
 }
 
-impl AuthRejection {
-    #[must_use]
-    pub fn new(reason: AuthFailureReason, kid: Option<String>) -> Self {
-        Self { reason, kid }
-    }
-
-    /// Map a `jsonwebtoken` decode error onto the pinned taxonomy. Anything
-    /// unmapped falls back to `bad_signature` rather than inventing a reason.
-    fn from_jwt_error(err: &jsonwebtoken::errors::Error, kid: String) -> Self {
-        use jsonwebtoken::errors::ErrorKind;
-        let reason = match err.kind() {
-            ErrorKind::ExpiredSignature => AuthFailureReason::Expired,
-            ErrorKind::InvalidAudience => AuthFailureReason::BadAudience,
-            ErrorKind::InvalidIssuer => AuthFailureReason::BadIssuer,
-            // A body that decoded but failed claim deserialization: the only
-            // required claim is `sub` (JwtClaims), so this is `missing_claim`.
-            ErrorKind::Json(_) => AuthFailureReason::MissingClaim,
-            _ => AuthFailureReason::BadSignature,
-        };
-        Self::new(reason, Some(kid))
+impl From<AuthRejection> for AuthnError {
+    fn from(r: AuthRejection) -> Self {
+        Self::Rejected(r)
     }
 }
 
-/// The client-facing conversion is opaque by design: every rejection becomes
-/// the same `Unauthorized`, because telling an attacker *which* check failed
-/// is free reconnaissance (api/auth.md D7). The classification lives in the
-/// WARN log and the counter, never in the response.
-impl From<AuthRejection> for ApiError {
-    fn from(_: AuthRejection) -> Self {
-        ApiError::Unauthorized("invalid bearer token".into())
+impl From<DbError> for AuthnError {
+    fn from(e: DbError) -> Self {
+        warn!(error = %e, "account store unavailable while authenticating");
+        Self::Unavailable
     }
 }
 
-/// Emit the telemetry for one rejected token (docs/api/auth.md): exactly one
-/// structured WARN — `client_ip`, `reason`, `kid`, `transport`, `route`, and
-/// no token material — and one increment of
-/// `falcon_auth_failures_total{reason, transport}`. `client_ip` is a log
-/// field only, never a metric label (unbounded cardinality,
-/// core/observability.md A3).
-pub fn record_auth_failure(
-    rejection: &AuthRejection,
-    client_ip: Option<IpAddr>,
-    transport: AuthTransport,
-    route: &str,
-) {
-    let client_ip = client_ip.map(|ip| ip.to_string());
-    warn!(
-        client_ip = client_ip.as_deref(),
-        reason = rejection.reason.as_str(),
-        kid = rejection.kid.as_deref(),
-        transport = transport.as_str(),
-        route,
-        "rejected bearer token"
-    );
-    metrics::counter!(
-        "falcon_auth_failures_total",
-        "reason" => rejection.reason.as_str(),
-        "transport" => transport.as_str()
-    )
-    .increment(1);
+fn rejected(reason: AuthFailureReason) -> AuthnError {
+    AuthnError::Rejected(AuthRejection::because(reason))
 }
 
-#[async_trait]
-pub trait TokenVerifier: Send + Sync + 'static {
-    /// Validate a bearer token and return the authenticated user.
-    async fn verify(&self, token: &str) -> Result<User, ApiError>;
-
-    /// Like [`verify`](Self::verify), but a rejection carries the pinned
-    /// [`AuthFailureReason`] so callers can feed [`record_auth_failure`].
-    /// The default delegates to `verify` and classifies any rejection as
-    /// `bad_signature` (the taxonomy's unmapped fallback); [`OidcVerifier`]
-    /// overrides it with the real per-check classification.
-    async fn verify_classified(&self, token: &str) -> Result<User, AuthRejection> {
-        self.verify(token)
-            .await
-            .map_err(|_| AuthRejection::new(AuthFailureReason::BadSignature, None))
-    }
-
-    fn name(&self) -> &'static str;
-}
-
-/// Skip verification; useful for unit tests and the `dev-noauth` feature.
+/// How the composition root configured authentication.
 #[derive(Debug, Clone)]
-pub struct NoAuthVerifier;
+pub struct AuthSettings {
+    /// `false` only under `auth.enabled = false` with `dev-noauth`: every
+    /// presented credential is [`Principal::development`].
+    pub enforced: bool,
+    /// How long a login session lives (`auth.session_ttl`).
+    pub session_ttl: Duration,
+    /// Mark the session cookie `Secure`: the public origin is HTTPS.
+    pub cookie_secure: bool,
+    /// `auth.login_max_failures`.
+    pub login_max_failures: u32,
+    /// `auth.login_window`.
+    pub login_window: Duration,
+}
 
-#[async_trait]
-impl TokenVerifier for NoAuthVerifier {
-    async fn verify(&self, _token: &str) -> Result<User, ApiError> {
-        Ok(User::dev_admin())
-    }
-    fn name(&self) -> &'static str {
-        "noauth"
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self {
+            enforced: true,
+            session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
+            cookie_secure: true,
+            login_max_failures: 5,
+            login_window: Duration::from_secs(15 * 60),
+        }
     }
 }
 
-/// OIDC JWT verifier with a JWKS cache.
-pub struct OidcVerifier {
-    issuer: String,
-    audience: String,
-    jwks_url: String,
-    cache_ttl: Duration,
-    clock_skew_secs: u64,
-    inner: ArcSwap<CacheEntry>,
-    refresh_lock: Mutex<()>,
+/// Resolves credentials to principals, and owns the state sign-in needs:
+/// the login limiter and the first-run setup token.
+#[derive(Clone)]
+pub struct Authn(Arc<Inner>);
+
+struct Inner {
+    repos: Repositories,
+    settings: AuthSettings,
+    oidc: Option<Arc<dyn TokenVerifier>>,
+    limiter: LoginLimiter,
+    /// The one-time setup token, while no account exists.
+    setup_token: tokio::sync::Mutex<Option<String>>,
 }
 
-impl std::fmt::Debug for OidcVerifier {
+impl std::fmt::Debug for Authn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OidcVerifier")
-            .field("issuer", &self.issuer)
-            .field("audience", &self.audience)
+        f.debug_struct("Authn")
+            .field("settings", &self.0.settings)
+            .field("oidc", &self.0.oidc.as_ref().map(|v| v.name()))
             .finish_non_exhaustive()
     }
 }
 
-#[derive(Clone)]
-struct CacheEntry {
-    keys: Vec<JwkKey>,
-    fetched_at: Instant,
-}
-
-#[derive(Clone, Deserialize)]
-struct JwksDocument {
-    keys: Vec<JwkKey>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[allow(dead_code)]
-struct JwkKey {
-    kid: Option<String>,
-    kty: String,
-    alg: Option<String>,
-    #[serde(rename = "use")]
-    usage: Option<String>,
-    n: Option<String>,
-    e: Option<String>,
-    crv: Option<String>,
-    x: Option<String>,
-    y: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct OidcDiscovery {
-    jwks_uri: String,
-}
-
-impl OidcVerifier {
-    pub async fn from_config(cfg: &AuthConfig) -> Result<Self, ApiError> {
-        let issuer = cfg
-            .issuer
-            .as_ref()
-            .ok_or_else(|| ApiError::Internal("auth.issuer not configured".into()))?
-            .as_str()
-            .trim_end_matches('/')
-            .to_string();
-        let audience = cfg
-            .audience
-            .clone()
-            .ok_or_else(|| ApiError::Internal("auth.audience not configured".into()))?;
-        let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-        let discovery: OidcDiscovery = reqwest_get_json(&discovery_url).await?;
-        Ok(Self {
-            issuer,
-            audience,
-            jwks_url: discovery.jwks_uri,
-            cache_ttl: cfg.jwks_cache_ttl,
-            clock_skew_secs: cfg.clock_skew.as_secs(),
-            inner: ArcSwap::from_pointee(CacheEntry {
-                keys: Vec::new(),
-                fetched_at: Instant::now() - cfg.jwks_cache_ttl - Duration::from_secs(1),
-            }),
-            refresh_lock: Mutex::new(()),
-        })
+impl Authn {
+    #[must_use]
+    pub fn new(
+        repos: Repositories,
+        settings: AuthSettings,
+        oidc: Option<Arc<dyn TokenVerifier>>,
+    ) -> Self {
+        let limiter = LoginLimiter::new(settings.login_max_failures, settings.login_window);
+        Self(Arc::new(Inner {
+            repos,
+            settings,
+            oidc,
+            limiter,
+            setup_token: tokio::sync::Mutex::new(None),
+        }))
     }
 
-    async fn ensure_jwks(&self) -> Result<Vec<JwkKey>, ApiError> {
-        let current = self.inner.load();
-        if current.fetched_at.elapsed() < self.cache_ttl && !current.keys.is_empty() {
-            return Ok(current.keys.clone());
+    #[must_use]
+    pub fn settings(&self) -> &AuthSettings {
+        &self.0.settings
+    }
+
+    #[must_use]
+    pub fn limiter(&self) -> &LoginLimiter {
+        &self.0.limiter
+    }
+
+    /// When no account exists yet, mint and hold the one-time setup token
+    /// and return it for the operator to read; otherwise `None`.
+    ///
+    /// # Errors
+    ///
+    /// When the account store cannot be read.
+    pub async fn issue_setup_token(&self) -> Result<Option<String>, DbError> {
+        if !self.0.settings.enforced || self.0.repos.users.count().await? > 0 {
+            return Ok(None);
         }
-        // We can't hold the parking_lot Mutex across the .await, so the
-        // pattern here is a simple compare-and-swap on the ArcSwap with a
-        // best-effort attempt at not stampeding. Concurrent refreshes will
-        // happen rarely (only on cache expiry) and cost only an extra HTTP
-        // request; the final swap is atomic so the cache stays consistent.
-        let doc: JwksDocument = reqwest_get_json(&self.jwks_url).await?;
-        let keys = doc.keys;
-        // Re-acquire the lock just long enough to update the cache; no .await
-        // inside the critical section.
-        {
-            let _g = self.refresh_lock.lock();
-            self.inner.store(Arc::new(CacheEntry {
-                keys: keys.clone(),
-                fetched_at: Instant::now(),
-            }));
+        let token = secret::generate_setup_token();
+        *self.0.setup_token.lock().await = Some(token.clone());
+        Ok(Some(token))
+    }
+
+    /// The setup token slot; holding the guard serialises first-run setup.
+    pub(crate) async fn setup_slot(&self) -> tokio::sync::MutexGuard<'_, Option<String>> {
+        self.0.setup_token.lock().await
+    }
+
+    /// Resolve an `Authorization: Bearer` credential.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthnError::Rejected`] for a credential that is unknown, expired,
+    /// revoked or whose account is disabled; [`AuthnError::Unavailable`]
+    /// when the store cannot be read.
+    pub async fn authenticate_bearer(&self, token: &str) -> Result<Principal, AuthnError> {
+        if !self.0.settings.enforced {
+            return Ok(Principal::development());
         }
-        Ok(keys)
+        match SecretKind::of(token) {
+            Some(SecretKind::Session) => self.session(token, Timestamp::now()).await,
+            Some(SecretKind::ApiToken) => self.api_token(token, Timestamp::now()).await,
+            None => match &self.0.oidc {
+                Some(verifier) => {
+                    let claims = verifier.verify(token).await?;
+                    self.oidc_principal(&claims).await
+                }
+                None => Err(rejected(AuthFailureReason::UnknownToken)),
+            },
+        }
     }
-}
 
-#[async_trait]
-impl TokenVerifier for OidcVerifier {
-    #[instrument(skip(self, token))]
-    async fn verify(&self, token: &str) -> Result<User, ApiError> {
-        self.verify_classified(token).await.map_err(ApiError::from)
+    /// Resolve the session cookie's secret.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::authenticate_bearer`]; anything but a session secret is
+    /// rejected.
+    pub async fn authenticate_cookie(&self, secret: &str) -> Result<Principal, AuthnError> {
+        if !self.0.settings.enforced {
+            return Ok(Principal::development());
+        }
+        if SecretKind::of(secret) != Some(SecretKind::Session) {
+            return Err(rejected(AuthFailureReason::Malformed));
+        }
+        self.session(secret, Timestamp::now()).await
     }
 
-    async fn verify_classified(&self, token: &str) -> Result<User, AuthRejection> {
-        use AuthFailureReason as Reason;
-        let header =
-            decode_header(token).map_err(|_| AuthRejection::new(Reason::Malformed, None))?;
-        let kid = header
-            .kid
-            .ok_or_else(|| AuthRejection::new(Reason::MissingKid, None))?;
-        let alg = header.alg;
-        let keys = self
-            .ensure_jwks()
+    async fn session(&self, secret: &str, now: Timestamp) -> Result<Principal, AuthnError> {
+        let session = self
+            .0
+            .repos
+            .sessions
+            .get_by_token_hash(&secret::digest(secret))
+            .await?
+            .ok_or_else(|| rejected(AuthFailureReason::UnknownToken))?;
+        if session.expires_at <= now {
+            return Err(rejected(AuthFailureReason::Expired));
+        }
+        let user = self.active_user(session.user_id).await?;
+        let permissions = Permission::of_role(user.role);
+        self.principal(&user, permissions, CredentialKind::Session(session.id))
             .await
-            .map_err(|_| AuthRejection::new(Reason::JwksUnavailable, Some(kid.clone())))?;
-        let key = keys
-            .iter()
-            .find(|k| k.kid.as_deref() == Some(kid.as_str()))
-            .ok_or_else(|| AuthRejection::new(Reason::UnknownKid, Some(kid.clone())))?;
-        let decoding_key = jwk_to_decoding_key(key)
-            .map_err(|_| AuthRejection::new(Reason::UnsupportedKey, Some(kid.clone())))?;
-        let mut validation = Validation::new(alg);
-        validation.set_audience(&[self.audience.as_str()]);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.leeway = self.clock_skew_secs;
+    }
 
-        let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
-            .map_err(|e| AuthRejection::from_jwt_error(&e, kid))?;
-        let claims = token_data.claims;
-        debug!(sub = %claims.sub, "jwt verified");
-        Ok(User {
-            sub: claims.sub,
-            email: claims.email,
-            name: claims.name,
-            roles: claims.roles.unwrap_or_default(),
+    async fn api_token(&self, secret: &str, now: Timestamp) -> Result<Principal, AuthnError> {
+        let token = self
+            .0
+            .repos
+            .api_tokens
+            .get_by_token_hash(&secret::digest(secret))
+            .await?
+            .ok_or_else(|| rejected(AuthFailureReason::UnknownToken))?;
+        if token.expires_at.is_some_and(|at| at <= now) {
+            return Err(rejected(AuthFailureReason::Expired));
+        }
+        let user = self.active_user(token.user_id).await?;
+        // A token never carries more than its owner's role holds now, so
+        // demoting the owner narrows every token they minted.
+        let scoped: BTreeSet<Permission> = token
+            .scopes
+            .iter()
+            .filter_map(|s| Permission::parse(s))
+            .collect();
+        let permissions = Permission::of_role(user.role)
+            .intersection(&scoped)
+            .copied()
+            .collect();
+        self.principal(&user, permissions, CredentialKind::ApiToken(token.id))
+            .await
+    }
+
+    async fn active_user(&self, id: UserId) -> Result<User, AuthnError> {
+        let user = self
+            .0
+            .repos
+            .users
+            .get(id)
+            .await?
+            .ok_or_else(|| rejected(AuthFailureReason::UnknownToken))?;
+        if user.disabled {
+            return Err(rejected(AuthFailureReason::DisabledAccount));
+        }
+        Ok(user)
+    }
+
+    /// The principal for `user`, with its camera access read now.
+    pub(crate) async fn principal(
+        &self,
+        user: &User,
+        permissions: BTreeSet<Permission>,
+        credential: CredentialKind,
+    ) -> Result<Principal, AuthnError> {
+        let cameras = camera_access(&self.0.repos, user).await?;
+        Ok(Principal {
+            user_id: Some(user.id),
+            username: user.username.clone(),
+            role: user.role,
+            permissions,
+            cameras,
+            credential,
         })
     }
 
-    fn name(&self) -> &'static str {
-        "oidc"
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct JwtClaims {
-    sub: String,
-    #[allow(dead_code)]
-    iss: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    aud: serde_json::Value,
-    email: Option<String>,
-    name: Option<String>,
-    roles: Option<Vec<String>>,
-}
-
-fn jwk_to_decoding_key(key: &JwkKey) -> Result<DecodingKey, jsonwebtoken::errors::Error> {
-    match key.kty.as_str() {
-        "RSA" => {
-            let (Some(n), Some(e)) = (key.n.as_deref(), key.e.as_deref()) else {
-                return Err(jsonwebtoken::errors::ErrorKind::InvalidRsaKey(
-                    "missing n or e".into(),
-                )
-                .into());
-            };
-            DecodingKey::from_rsa_components(n, e)
+    /// Link a verified OIDC subject to its account, creating one on first
+    /// sign-in, and keep its role in step with the roles claim.
+    ///
+    /// The claim wins over the last-active-admin rule (adr/0039): the
+    /// issuer decides an OIDC account's role, so a demotion it claims is
+    /// followed even when it leaves no active admin.
+    async fn oidc_principal(&self, claims: &OidcClaims) -> Result<Principal, AuthnError> {
+        let users = &self.0.repos.users;
+        let claimed = role_from_claims(&claims.roles);
+        let user = match users.get_by_oidc(&claims.issuer, &claims.sub).await? {
+            Some(user) => match claimed {
+                // Only the role: an admin's disable made since the read
+                // above must survive, and is then seen below.
+                Some(role) if role != user.role => {
+                    let changes = UserChanges {
+                        role: Some(role),
+                        ..UserChanges::default()
+                    };
+                    users.update(user.id, &changes, Timestamp::now()).await?
+                }
+                _ => user,
+            },
+            None => self.provision_oidc(claims, claimed).await?,
+        };
+        if user.disabled {
+            return Err(rejected(AuthFailureReason::DisabledAccount));
         }
-        "EC" => {
-            let (Some(x), Some(y)) = (key.x.as_deref(), key.y.as_deref()) else {
-                return Err(jsonwebtoken::errors::ErrorKind::InvalidEcdsaKey.into());
-            };
-            // jsonwebtoken expects (x,y) as base64url components for EC keys.
-            DecodingKey::from_ec_components(x, y)
+        let permissions = Permission::of_role(user.role);
+        self.principal(&user, permissions, CredentialKind::Oidc)
+            .await
+    }
+
+    async fn provision_oidc(
+        &self,
+        claims: &OidcClaims,
+        role: Option<Role>,
+    ) -> Result<User, AuthnError> {
+        let users = &self.0.repos.users;
+        let base = oidc_username(claims);
+        let now = Timestamp::now();
+        let mut user = User {
+            id: UserId::new(),
+            username: base.clone(),
+            display_name: claims.name.clone(),
+            password_hash: None,
+            role: role.unwrap_or(Role::Viewer),
+            all_cameras: false,
+            disabled: false,
+            oidc: Some(OidcLink {
+                issuer: claims.issuer.clone(),
+                subject: claims.sub.clone(),
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        // The name a local account already holds is never taken over: the
+        // OIDC account gets a suffix derived from its subject instead.
+        let suffixed = format!(
+            "{}-{}",
+            truncate(&base, MAX_USERNAME_LEN - 9),
+            secret::digest(&format!("{}\n{}", claims.issuer, claims.sub))
+                .get(..8)
+                .unwrap_or("0")
+        );
+        for candidate in [base, suffixed] {
+            user.username = candidate;
+            match users.create(&user).await {
+                Ok(()) => return Ok(user),
+                Err(DbError::Conflict { .. }) => {
+                    // A concurrent first sign-in of the same subject won.
+                    if let Some(existing) = users.get_by_oidc(&claims.issuer, &claims.sub).await? {
+                        return Ok(existing);
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
-        _other => Err(jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into()),
+        Err(AuthnError::Unavailable)
+    }
+
+    /// Create a login session for `user` and return its secret with the
+    /// stored row. Expired sessions are pruned on the way.
+    ///
+    /// # Errors
+    ///
+    /// When the session cannot be stored.
+    pub async fn open_session(
+        &self,
+        user: &User,
+        transport: SessionTransport,
+    ) -> Result<(String, Session), DbError> {
+        let now = Timestamp::now();
+        let ttl = SignedDuration::try_from(self.0.settings.session_ttl)
+            .unwrap_or(SignedDuration::from_hours(24 * 30));
+        let secret = secret::generate(SecretKind::Session);
+        let session = Session {
+            id: falcon_core::SessionId::new(),
+            token_hash: secret::digest(&secret),
+            user_id: user.id,
+            transport,
+            created_at: now,
+            expires_at: now.checked_add(ttl).unwrap_or(Timestamp::MAX),
+        };
+        self.0.repos.sessions.create(&session).await?;
+        if let Err(e) = self.0.repos.sessions.delete_expired(now).await {
+            warn!(error = %e, "pruning expired sessions failed");
+        }
+        Ok((secret, session))
     }
 }
 
-async fn reqwest_get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, ApiError> {
-    let resp = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| ApiError::Internal(format!("build reqwest client: {e}").into()))?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ApiError::Internal(format!("GET {url}: {e}").into()))?;
-    if !resp.status().is_success() {
-        return Err(ApiError::Internal(
-            format!("GET {url} status {}", resp.status()).into(),
-        ));
+/// The cameras `user` may see: every one for an admin or an account with
+/// `all_cameras`, else its camera grants and the members its granted groups
+/// hold now (adr/0049).
+pub(crate) async fn camera_access(
+    repos: &Repositories,
+    user: &User,
+) -> Result<CameraAccess, DbError> {
+    if user.role == Role::Admin || user.all_cameras {
+        return Ok(CameraAccess::All);
     }
-    resp.json::<T>()
-        .await
-        .map_err(|e| ApiError::Internal(format!("decode {url}: {e}").into()))
+    let grants = repos.grants.cameras_for_user(user.id).await?;
+    Ok(CameraAccess::Only(grants.into_iter().collect()))
 }
 
-/// Helper used by tests: build a [`User`] without going through OIDC.
-#[doc(hidden)]
-pub fn test_user(sub: &str, roles: &[&str]) -> User {
-    User {
-        sub: sub.to_string(),
-        email: None,
-        name: None,
-        roles: roles.iter().map(|s| (*s).to_string()).collect(),
+/// The highest Falcon role the roles claim names, if any.
+#[must_use]
+pub fn role_from_claims(roles: &[String]) -> Option<Role> {
+    roles.iter().filter_map(|r| Role::parse(r)).max()
+}
+
+/// Lowercase and check a username: 1 to 64 bytes of `a-z`, `0-9`, `.`,
+/// `_`, `-` and `@`, starting with a letter or digit.
+///
+/// # Errors
+///
+/// The rule the name breaks, as a sentence.
+pub fn normalize_username(raw: &str) -> Result<String, &'static str> {
+    let name = raw.trim().to_lowercase();
+    if name.is_empty() || name.len() > MAX_USERNAME_LEN {
+        return Err("username must be 1 to 64 characters");
     }
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Err("username must start with a letter or digit");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+    {
+        return Err("username may hold only letters, digits, '.', '_', '-' and '@'");
+    }
+    Ok(name)
+}
+
+/// The username a first OIDC sign-in asks for: `preferred_username`, else
+/// `email`, else `sub`, made valid by dropping what the rule refuses.
+fn oidc_username(claims: &OidcClaims) -> String {
+    let raw = claims
+        .preferred_username
+        .as_deref()
+        .or(claims.email.as_deref())
+        .unwrap_or(&claims.sub)
+        .to_lowercase();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+        .skip_while(|c| !c.is_ascii_alphanumeric())
+        .collect();
+    let cleaned = truncate(&cleaned, MAX_USERNAME_LEN).to_owned();
+    if cleaned.is_empty() {
+        format!(
+            "oidc-{}",
+            secret::digest(&claims.sub).get(..12).unwrap_or("0")
+        )
+    } else {
+        cleaned
+    }
+}
+
+/// `s` cut to at most `max` bytes, on an ASCII boundary (usernames are
+/// ASCII by the time this runs).
+fn truncate(s: &str, max: usize) -> &str {
+    s.get(..max.min(s.len())).unwrap_or(s)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn noauth_returns_dev_admin() {
-        let v = NoAuthVerifier;
-        let user = v.verify("any").await.unwrap();
-        assert_eq!(user.sub, "dev");
-        assert!(user.has_role("admin"));
+    #[test]
+    fn usernames_are_lowercased_and_checked() {
+        assert_eq!(
+            normalize_username("  Alice.B@Home "),
+            Ok("alice.b@home".into())
+        );
+        assert!(normalize_username("").is_err());
+        assert!(normalize_username("-lead").is_err());
+        assert!(normalize_username("has space").is_err());
+        assert!(normalize_username(&"a".repeat(65)).is_err());
+        assert!(normalize_username(&"a".repeat(64)).is_ok());
     }
 
     #[test]
-    fn reason_labels_match_the_pinned_taxonomy() {
-        // The ten pinned `reason` values (docs/api/auth.md,
-        // docs/core/observability.md). A drift here silently breaks alerting.
-        let expected = [
-            (AuthFailureReason::Malformed, "malformed"),
-            (AuthFailureReason::MissingKid, "missing_kid"),
-            (AuthFailureReason::UnknownKid, "unknown_kid"),
-            (AuthFailureReason::UnsupportedKey, "unsupported_key"),
-            (AuthFailureReason::BadSignature, "bad_signature"),
-            (AuthFailureReason::Expired, "expired"),
-            (AuthFailureReason::BadAudience, "bad_audience"),
-            (AuthFailureReason::BadIssuer, "bad_issuer"),
-            (AuthFailureReason::MissingClaim, "missing_claim"),
-            (AuthFailureReason::JwksUnavailable, "jwks_unavailable"),
-        ];
-        for (reason, label) in expected {
-            assert_eq!(reason.as_str(), label);
+    fn the_highest_claimed_role_wins_and_unknown_names_are_ignored() {
+        let roles = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            role_from_claims(&roles(&["viewer", "admin"])),
+            Some(Role::Admin)
+        );
+        assert_eq!(
+            role_from_claims(&roles(&["operator", "x"])),
+            Some(Role::Operator)
+        );
+        assert_eq!(role_from_claims(&roles(&["staff"])), None);
+    }
+
+    #[test]
+    fn oidc_usernames_fall_back_and_stay_valid() {
+        let claims = |pref: Option<&str>, email: Option<&str>, sub: &str| OidcClaims {
+            issuer: "https://idp".into(),
+            sub: sub.into(),
+            email: email.map(Into::into),
+            name: None,
+            preferred_username: pref.map(Into::into),
+            roles: vec![],
+        };
+        assert_eq!(
+            oidc_username(&claims(Some("Bob Smith"), None, "1")),
+            "bobsmith"
+        );
+        assert_eq!(oidc_username(&claims(None, Some("A@x.io"), "1")), "a@x.io");
+        assert_eq!(oidc_username(&claims(None, None, "Sub|42")), "sub42");
+        let odd = oidc_username(&claims(Some("___"), None, "s"));
+        assert!(odd.starts_with("oidc-"), "{odd}");
+        for name in [
+            odd,
+            oidc_username(&claims(Some(&"x".repeat(99)), None, "1")),
+        ] {
+            assert!(normalize_username(&name).is_ok(), "{name}");
         }
-        assert_eq!(AuthTransport::Http.as_str(), "http");
-        assert_eq!(AuthTransport::Websocket.as_str(), "websocket");
-    }
-
-    #[test]
-    fn client_facing_error_is_opaque_regardless_of_reason() {
-        // The classification is internal telemetry; every rejection converts
-        // to the same Unauthorized so the 401 is not a probing oracle (D7).
-        let a: ApiError =
-            AuthRejection::new(AuthFailureReason::Expired, Some("kid-1".into())).into();
-        let b: ApiError = AuthRejection::new(AuthFailureReason::UnknownKid, None).into();
-        assert_eq!(a.to_string(), b.to_string());
-        assert!(!a.to_string().contains("kid-1"), "no kid in client errors");
     }
 }

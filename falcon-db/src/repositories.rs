@@ -7,27 +7,71 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
+mod alert_channel;
+mod alert_notification;
+mod alert_outbox;
+mod alert_ports;
+mod alert_row;
+mod alert_rule;
+mod api_token;
+mod arming;
 mod audio;
 mod audit;
 mod camera;
+mod camera_group;
+mod chunk;
+mod data_key;
 mod detection;
 mod face;
+mod grant;
+mod journal;
 mod recording;
+mod review;
 mod segment;
+mod session;
+mod settings;
 mod system_event;
+mod user;
 
 use std::sync::Arc;
 
 use crate::Pool;
+pub use alert_channel::{AlertChannelRepo, SqlxAlertChannelRepo};
+pub use alert_notification::{AlertNotificationRepo, SqlxAlertNotificationRepo};
+pub use alert_outbox::{AlertOutboxRepo, SqlxAlertOutboxRepo};
+pub use alert_rule::{AlertRuleRepo, SqlxAlertRuleRepo};
+pub use api_token::{ApiTokenRepo, SqlxApiTokenRepo};
+pub use arming::{ArmingRepo, SqlxArmingRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
-pub use camera::{CameraRepo, SqlxCameraRepo};
+pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
+pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
+pub use chunk::{ChunkRepo, SqlxChunkRepo};
+pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
+pub use grant::{GrantRepo, SqlxGrantRepo};
+pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
+pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
+pub use session::{SessionRepo, SqlxSessionRepo};
+pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
+pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_channel::MockAlertChannelRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_notification::MockAlertNotificationRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_outbox::MockAlertOutboxRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_rule::MockAlertRuleRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use api_token::MockApiTokenRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use arming::MockArmingRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -35,28 +79,82 @@ pub use audit::MockAuditRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use camera::MockCameraRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use camera_group::MockCameraGroupRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use chunk::MockChunkRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use data_key::MockDataKeyRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use face::MockFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use grant::MockGrantRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use journal::MockEventJournalRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use recording::MockRecordingRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use review::MockReviewRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use segment::MockSegmentRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use session::MockSessionRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use settings::MockSettingsRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use user::MockUserRepo;
+
+/// Append ` AND camera_id IN (...)` for `cameras` to a query of either
+/// backend; an empty set appends a predicate no row satisfies.
+pub(crate) fn push_camera_set<DB>(q: &mut sqlx::QueryBuilder<DB>, cameras: &[falcon_core::CameraId])
+where
+    DB: sqlx::Database,
+    String: for<'t> sqlx::Encode<'t, DB> + sqlx::Type<DB>,
+{
+    if cameras.is_empty() {
+        q.push(" AND 1 = 0");
+        return;
+    }
+    q.push(" AND camera_id IN (");
+    let mut list = q.separated(", ");
+    for camera in cameras {
+        list.push_bind(camera.to_string());
+    }
+    q.push(")");
+}
 
 /// Bundle of all repositories. Use this in app code to avoid threading a
 /// bag of `Arc<dyn XRepo>` arguments through every constructor.
 #[derive(Clone)]
 pub struct Repositories {
     pub cameras: Arc<dyn CameraRepo>,
+    pub camera_groups: Arc<dyn CameraGroupRepo>,
     pub recordings: Arc<dyn RecordingRepo>,
+    pub chunks: Arc<dyn ChunkRepo>,
     pub segments: Arc<dyn SegmentRepo>,
     pub detections: Arc<dyn DetectionRepo>,
     pub audio: Arc<dyn AudioRepo>,
     pub faces: Arc<dyn FaceRepo>,
     pub system_events: Arc<dyn SystemEventRepo>,
     pub audit: Arc<dyn AuditRepo>,
+    pub journal: Arc<dyn EventJournalRepo>,
+    pub reviews: Arc<dyn ReviewRepo>,
+    pub users: Arc<dyn UserRepo>,
+    pub grants: Arc<dyn GrantRepo>,
+    pub sessions: Arc<dyn SessionRepo>,
+    pub api_tokens: Arc<dyn ApiTokenRepo>,
+    pub alert_rules: Arc<dyn AlertRuleRepo>,
+    pub alert_channels: Arc<dyn AlertChannelRepo>,
+    pub alert_notifications: Arc<dyn AlertNotificationRepo>,
+    pub alert_outbox: Arc<dyn AlertOutboxRepo>,
+    pub arming: Arc<dyn ArmingRepo>,
+    /// The global runtime settings (adr/0046).
+    pub settings: Arc<dyn SettingsRepo>,
+    /// Data keys wrapped under the master key (adr/0051).
+    pub data_keys: Arc<dyn DataKeyRepo>,
 }
 
 impl Repositories {
@@ -65,13 +163,28 @@ impl Repositories {
     pub fn from_pool(pool: Pool) -> Self {
         Self {
             cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
+            camera_groups: Arc::new(SqlxCameraGroupRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            chunks: Arc::new(SqlxChunkRepo::new(pool.clone())),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),
             detections: Arc::new(SqlxDetectionRepo::new(pool.clone())),
             audio: Arc::new(SqlxAudioRepo::new(pool.clone())),
             faces: Arc::new(SqlxFaceRepo::new(pool.clone())),
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
-            audit: Arc::new(SqlxAuditRepo::new(pool)),
+            audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
+            journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
+            reviews: Arc::new(SqlxReviewRepo::new(pool.clone())),
+            users: Arc::new(SqlxUserRepo::new(pool.clone())),
+            grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
+            sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),
+            api_tokens: Arc::new(SqlxApiTokenRepo::new(pool.clone())),
+            alert_rules: Arc::new(SqlxAlertRuleRepo::new(pool.clone())),
+            alert_channels: Arc::new(SqlxAlertChannelRepo::new(pool.clone())),
+            alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
+            alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
+            arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
+            settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
+            data_keys: Arc::new(SqlxDataKeyRepo::new(pool)),
         }
     }
 }
@@ -114,6 +227,30 @@ impl falcon_core::DetectionSink for Repositories {
     ) -> Result<(), falcon_core::PortError> {
         self.audio
             .insert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+}
+
+#[async_trait::async_trait]
+impl falcon_core::ReviewSink for Repositories {
+    async fn upsert_review_item(
+        &self,
+        row: &falcon_core::ReviewItemRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.reviews
+            .upsert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn close_open_review_items(
+        &self,
+        camera_id: Option<falcon_core::CameraId>,
+        keep: Option<falcon_core::ReviewItemId>,
+    ) -> Result<u64, falcon_core::PortError> {
+        self.reviews
+            .close_open(camera_id, keep)
             .await
             .map_err(falcon_core::PortError::new)
     }

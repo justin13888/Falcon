@@ -27,7 +27,7 @@ reach the bench targets.
 | Bench | Measures | Why it bounds production behavior |
 |---|---|---|
 | `muxer/init_segment`, `muxer/build_segment/2s_30fps_1080p_shape` | fMP4 box assembly + Annex-B→AVCC repackaging over a realistic 60-frame segment (~40 KB key / ~8 KB delta frames) | runs once per segment per camera |
-| `encryption/{seal,open}/{1,4,8}MiB` | XChaCha20-Poly1305 + HKDF subkey derivation at segment sizes | every recorded byte passes through `seal` once |
+| `encryption/{seal,open}/{1,4,8}MiB` | envelope seal/open (XChaCha20-Poly1305 under a cached data key) at segment sizes | every recorded byte passes through `seal` once |
 | `hls/ingest_event_steady_window`, `hls/media_playlist_render` | window advance per `SegmentWritten`; playlist render per client poll | the per-event and per-request HLS costs |
 | `event_bus/publish_and_drain/{1,8,32}` | 64-event fan-out to N subscribers | every segment/detection/state change crosses the bus |
 
@@ -44,11 +44,12 @@ Scenarios (`falcon-bench --scenario <name>`):
 
 | Scenario | Measures | Source |
 |---|---|---|
-| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_upload_seconds`) |
-| `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
-| `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
+| `record-throughput` | segments/s, frames recorded/skipped, append latency, chunks sealed (one backend write each) and seal latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_append_seconds`, `falcon_recorder_chunk_seal_seconds`) |
+| `api-search` | p50/p95/p99 of the cameras, recordings and detections lists over seeded rows | timed reqwest calls |
+| `boot-to-ready` | spawn → `/readyz` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
+| `cpu-budget` | the release gate ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)): 8 mediamtx-looped 1080p cameras with 640x360 substreams on 4 `taskset`-pinned cores; fails unless CPU ≤ 70%, analysis lag p95 < 2 s, no recording gaps, no keyframe missing from the recorder (a segment longer than one GOP) and no frame dropped on the record path. `--cpu-quota PERCENT` adds a cgroup quota through `systemd-run --user --scope` to emulate slower cores. Not part of `all`; exits 1 on failure. Needs `ffmpeg`, `mediamtx`, `taskset` and ONNX Runtime; `mise run bench:cpu-budget` installs the pinned detector with `falcon models fetch` unless `FALCON_BENCH_YOLO_MODEL` names another | `/proc` CPU ticks, `falcon_vision_analysis_lag_seconds`, segment rows, `falcon_ingest_invalid_frames_total` |
 
 Resource metrics are not a selectable scenario: peak RSS
 (`/proc/<pid>/status` VmHWM) and average CPU % (utime+stime deltas) are
@@ -68,7 +69,7 @@ Per iteration, `iterations` times (default `5`):
 1. Spawn the release binary against a **persistent** `--data-dir` reused
    across iterations (the whole point is that state survives), N
    `synthetic://cam?fps=F` cameras, filesystem storage, `dev-noauth`.
-2. Poll `/health/ready` until 200; record `ready_seconds` from spawn.
+2. Poll `/readyz` until 200; record `ready_seconds` from spawn.
 3. Record for `steady_seconds` (default `20`) so several segments per
    camera are written and one is in flight per camera at kill time.
 4. Snapshot the expected state: `segments` row count and the object count
@@ -89,7 +90,7 @@ the harness still exits 0:
 |---|---|
 | `ready_seconds` after every kill | ≤ 30 s ([backup-restore.md](backup-restore.md)) |
 | `quick_check` | the single row `ok`, every iteration |
-| `rows_without_bytes` | ≤ N (one in-flight segment per camera) |
+| `rows_without_bytes` | ≤ N (sealed `chunks` rows vs `*.chunk` objects; one in-flight seal per camera) |
 | `bytes_without_rows` | ≤ N (same bound, other direction) |
 
 Both divergence directions are tolerated by design
@@ -111,11 +112,11 @@ completed reaches disk. It therefore exercises **none** of: lost disk
 writes, a torn or truncated WAL, or reordered writes across an fsync
 boundary. A passing `crash-recovery` run is evidence about process-crash
 recovery and nothing more, and **must not be cited as power-loss
-safety**. The power-loss question itself was closed by design, not by
-this scenario: the pool runs `synchronous=FULL`, fsyncing the WAL at
-every commit ([backup-restore.md](backup-restore.md) A3,
-[../db/repositories.md](../db/repositories.md) D1), which removes the
-known SQLite-layer loss mechanism (D6). VM-level forced reset
+safety**. The power-loss question is bounded by design, not by this
+scenario: the pool runs `synchronous=NORMAL` and the spool is never
+fsynced, so a power loss can roll back recent commits and spool bytes,
+and boot chunk recovery reconciles every open chunk with the bytes that
+survived (adr/0036, D6). VM-level forced reset
 (`virsh destroy` / hypervisor power-off between iterations) or
 block-layer fault injection (`dm-flakey`, `dm-log-writes` replay) would
 still be the right tools to confirm the layers *below* SQLite end to
@@ -141,7 +142,7 @@ and no gating in v1** — numbers are recorded, not judged.
 
 The top-level document is `{ schema, recorded_at, config, results }`. Each
 requested scenario contributes one key under `results`: `boot_to_ready`,
-`record_throughput`, `graphql_search`, `cv`, and `crash_recovery`. Every
+`record_throughput`, `api_search`, `cv`, and `crash_recovery`. Every
 `cv` body carries a `skipped` boolean:
 
 - **Skipped** (`FALCON_BENCH_YOLO_MODEL` unset / not a file):
@@ -213,23 +214,16 @@ never fail the job (D4).
   D6, not by this scenario) without answering it. Rejected: naming the
   scenario `durability` or `power-loss`, and asserting the loss bound as
   a crash-safety guarantee on the strength of SIGKILL alone.
-- **D6 — Power-loss durability is closed by design (`synchronous=FULL`),
-  not by measurement.** backup-restore.md A3 offered two resolutions:
-  measure the real loss window under `synchronous=NORMAL` with VM-level
-  fault injection, or move the write path to `synchronous=FULL`. The
-  second was taken ([../db/repositories.md](../db/repositories.md) D1):
-  FULL fsyncs the WAL at every commit, eliminating the known
-  SQLite-layer mechanism by which power loss dropped committed rows —
-  the fix is SQLite's documented semantics, cheap at this write rate
-  (~6 commits/s at 50 cameras), and it protects every install rather
-  than quantifying a window that would still lose committed rows.
-  Rejected: the measurement route — it needs a VM power-cut rig or
-  block-layer replay harness (none exists in this repo's test
-  environment), it quantifies a loss instead of removing it, and its
-  result would be filesystem- and hardware-specific where the pragma
-  change is not. Fault-injection validation of the layers below SQLite
-  remains desirable as end-to-end confirmation (V2) but is not a
-  prerequisite for quoting the loss bound.
+- **D6 — Power-loss durability is bounded by recovery, not by
+  measurement** (adr/0036, superseding the earlier `synchronous=FULL`
+  choice). The pool runs `synchronous=NORMAL`: a power loss can roll back
+  the commits since the last checkpoint, and the never-fsynced spool can
+  lose its tail. Boot chunk recovery reconciles both, so the result is a
+  shorter sealed chunk, never a row naming missing bytes. FULL protected
+  rows naming already-durable per-segment objects; fragment rows now name
+  unsynced spool bytes that recovery reconciles anyway. Fault-injection
+  validation of the layers below SQLite remains desirable as end-to-end
+  confirmation (V2).
 
 ## Assumptions
 
@@ -249,10 +243,9 @@ never fail the job (D4).
 ## Current deviations
 
 - **V2 — No fault-injection confirmation of the power-loss story.**
-  The known SQLite-layer loss mechanism is eliminated by design
-  (`synchronous=FULL`, D6), so this deviation is **not load-bearing**
-  for the loss bound in [backup-restore.md](backup-restore.md) — it no
-  longer gates quoting that bound. What remains desirable and
+  The power-loss bound rests on chunk recovery (D6), which the
+  recovery tests exercise against truncated spools and rolled-back rows;
+  no power cut has been injected. What remains desirable and
   unimplemented is narrow: VM-level forced reset or block-layer replay
   (`dm-flakey`, `dm-log-writes`) exercising the layers below SQLite —
   filesystem journaling and the drive write cache — as end-to-end

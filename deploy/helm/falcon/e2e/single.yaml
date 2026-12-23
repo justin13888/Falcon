@@ -1,0 +1,23 @@
+# kind e2e overrides for the single-node value set. The bootstrap file
+# only: kind.sh imports one synthetic camera into the database with
+# `falcon config import` (adr/0046), so the e2e proves a camera added to a
+# running pod records, and survives the pod. Detection stays on its
+# defaults: the image's bundled detector loads, and faces, whose models
+# the image leaves out (adr/0055), fall back to their stubs.
+config: |
+  [database]
+  url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
+
+  [storage.primary]
+  kind = "filesystem"
+  root = "/app/data/segments"
+
+  [storage.encryption]
+  enabled = true
+  [storage.encryption.key_vault]
+  source = "env"
+  var = "FALCON_MASTER_KEY"
+
+
+persistence:
+  size: 1Gi

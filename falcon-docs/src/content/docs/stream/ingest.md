@@ -81,15 +81,18 @@ feature, so H.265 needs no extra dependency or feature wiring.
 
 - **Construction.** `RetinaCameraIngest::new(camera_id, &CameraConfig)`
   captures the URL, credentials, and transport; no I/O happens until
-  `start`. Credentials come from `CameraConfig.username` plus the
-  environment variable named by `CameraConfig.password_env`
-  (`falcon-core/src/config.rs:400-403`) — the password never sits in TOML.
-  A missing/unreadable env var is a `StreamError::Ingest` at `start` time.
+  `start`. Credentials come from `CameraConfig.username` plus
+  `CameraConfig.password`, which the server's reconciler unseals from the
+  camera's row (adr/0046) — the password never sits in TOML or in clear at
+  rest. Without one, the environment variable named by
+  `CameraConfig.password_env` is read (a camera declared in a file);
+  a missing/unreadable variable is a `StreamError::Ingest` at `start`
+  time.
   One deliberate bypass exists: `with_inline_credentials(username,
-  password)` takes a password verbatim, for `falcon camera-test` only —
+  password)` takes a password verbatim, for `falcon camera doctor` only —
   its documented `--url rtsp://user:pass@…` form carries credentials the
   operator already typed on the command line, and retina rejects userinfo
-  in the URL itself ([../server/runtime.md](../server/runtime.md)).
+  in the URL itself ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)).
   Config-driven ingest never uses it.
 - **Session setup.** `start` runs DESCRIBE/SETUP/PLAY against the camera,
   selecting the first video stream whose SDP media format is `H264`
@@ -291,7 +294,9 @@ config load ([../configuration.md](../configuration.md)
 `mpsc::channel` of **capacity 64** (`ingest.rs:118`). Each payload is 11
 bytes: `0x00000001` start code, ASCII `NAL`, then the 4-byte big-endian
 sequence number (`synthetic_nal`, `ingest.rs:150-156`). `pts = dts` =
-monotonic elapsed since `start`.
+`seq × frame_interval`: media time, as a camera's RTP clock gives it, so
+a loaded host that overshoots the pacing sleep delays delivery but never
+moves a frame's PTS.
 
 ### `StreamError` taxonomy
 
@@ -383,8 +388,9 @@ All of `falcon-stream` shares one error enum
 - **A2** — `pts`/`dts` from an ingest are monotone non-decreasing within
   one `start`; the recorder's PTS-based segment timing depends on it
   ([recording.md](recording.md)).
-- **A3** — Camera credentials are available as process environment
-  variables at `start` time (`password_env` indirection).
+- **A3** — A server camera's credentials are unsealed from its row
+  before its chain starts; a missing master key leaves the camera
+  `unhealthy`, never connecting anonymously.
 - **A4** — `received_at` uses wall clock directly (`Timestamp::now()`), not the
   injected `Clock`; frame arrival times are not test-controlled
   (architecture A4 covers where determinism is required).

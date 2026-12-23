@@ -91,6 +91,12 @@ define_id!(
     "CameraId"
 );
 define_id!(
+    /// Identifier for a camera group: a named, ordered set of cameras that
+    /// a grant, a filter or an alert rule can name as one.
+    CameraGroupId,
+    "CameraGroupId"
+);
+define_id!(
     /// Identifier for a recording session (one per `start_streaming` invocation per camera).
     RecordingId,
     "RecordingId"
@@ -106,6 +112,12 @@ define_id!(
     "EventId"
 );
 define_id!(
+    /// Identifier for a review item: the tracked objects of one camera
+    /// grouped into one event to review (adr/0038).
+    ReviewItemId,
+    "ReviewItemId"
+);
+define_id!(
     /// Identifier for an enrolled face identity (a person).
     FaceIdentityId,
     "FaceIdentityId"
@@ -116,9 +128,47 @@ define_id!(
     "FaceEnrollmentId"
 );
 define_id!(
-    /// Identifier for a user (typically the `sub` from OIDC).
+    /// Identifier for a Falcon account, local or linked to an OIDC subject
+    /// (adr/0005).
     UserId,
     "UserId"
+);
+define_id!(
+    /// Identifier for a server-side login session.
+    SessionId,
+    "SessionId"
+);
+define_id!(
+    /// Identifier for a scoped API token.
+    ApiTokenId,
+    "ApiTokenId"
+);
+define_id!(
+    /// Identifier for a clip export job (adr/0042).
+    ExportId,
+    "ExportId"
+);
+define_id!(
+    /// Identifier for a user's alert rule (adr/0043).
+    AlertRuleId,
+    "AlertRuleId"
+);
+define_id!(
+    /// Identifier for a user's alert delivery channel: a webhook or a
+    /// UnifiedPush endpoint (adr/0043).
+    AlertChannelId,
+    "AlertChannelId"
+);
+define_id!(
+    /// Identifier for a notification raised for one user (adr/0043).
+    AlertNotificationId,
+    "AlertNotificationId"
+);
+define_id!(
+    /// Identifier for one notification's delivery to one channel: a row of
+    /// the delivery outbox (adr/0043).
+    AlertDeliveryId,
+    "AlertDeliveryId"
 );
 
 #[cfg(test)]

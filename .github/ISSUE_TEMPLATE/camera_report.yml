@@ -1,6 +1,7 @@
 name: Tested camera report
-description: Report a camera you have actually run Falcon against
-labels: [camera-report]
+description: Add a camera you have run `falcon camera doctor` against to the tested-camera table
+title: "camera report: "
+labels: [area:docs]
 body:
   - type: markdown
     attributes:
@@ -18,19 +19,23 @@ body:
         Ideally, open a **pull request** against `docs/cameras/tested.md`
         with the row and the JSON. Use this issue if you would rather not,
         and a maintainer will add the row.
+
+        Every verdict belongs in the table, `fail` included. If you also
+        want Falcon changed so the camera records, or records without a
+        warning, open **New camera support** with the same report instead.
   - type: textarea
     id: report
     attributes:
-      label: The `falcon-camera-report/v1` JSON
+      label: The `falcon-camera-report/v2` JSON
       description: |
         Produced by:
 
         ```
-        falcon camera-test --url rtsp://… \
-          --onvif-user admin --onvif-password-env CAM_PW
+        falcon camera doctor --url rtsp://… --sub-url rtsp://… \
+          --user admin --password-env CAM_PW
         ```
 
-        Redaction is on by default; **checking it is still yours to do.**
+        Redaction is always on; **checking it is still yours to do.**
         No RTSP URL, IP, hostname, or credential. Serials are hashed
         unconditionally.
       render: json
@@ -41,7 +46,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: "`falcon camera-test --verify report.json` passes"
+        - label: "`falcon camera verify report.json` passes"
           required: true
         - label: I ran this against a physical camera I have access to
           required: true
@@ -57,10 +62,11 @@ body:
     attributes:
       label: What the report cannot capture
       description: >
-        Quirks, non-default `CameraConfig` settings the camera needed, PTZ
-        behaviour, a firmware version that broke something, awkward-but-
-        working traits like a 10 s GOP. `result.warnings` must be reflected
-        in the table notes rather than dropped, so say what you saw.
+        Quirks, non-default camera settings it needed, a firmware version
+        that broke something, awkward-but-working traits like a 10 s GOP.
+        The table's Codes column is copied from the report's `warn` and
+        `fail` checks and holds no free text, so what you saw beyond those
+        codes is recorded here, in this issue, and nowhere else.
   - type: dropdown
     id: onvif
     attributes:

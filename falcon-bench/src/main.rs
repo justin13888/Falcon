@@ -11,6 +11,8 @@
 
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
+mod cpu_budget;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -32,9 +34,11 @@ const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
     about = "Falcon end-to-end benchmark harness (docs/operations/benchmarks.md)"
 )]
 struct Args {
-    /// Scenario: record-throughput | graphql-search | boot-to-ready | cv |
+    /// Scenario: record-throughput | api-search | boot-to-ready | cv |
     /// crash-recovery | all (`cv` is model-gated: skipped unless
-    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file).
+    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file), or cpu-budget,
+    /// the release gate, which is never part of `all` and exits non-zero
+    /// unless every budget holds.
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Path to the falcon binary. Build with:
@@ -65,6 +69,13 @@ struct Args {
     /// time.
     #[arg(long, default_value_t = 20)]
     steady_seconds: u64,
+    /// cpu-budget: also cap falcon with a cgroup CPU quota of this many
+    /// percent of one core, through `systemd-run --user --scope`, to
+    /// emulate cores slower than the host's. The CPU budget is then a share
+    /// of the quota. Off by default: the four pinned cores already cap
+    /// falcon at 400%.
+    #[arg(long)]
+    cpu_quota: Option<u32>,
 }
 
 fn main() {
@@ -85,6 +96,10 @@ fn main() {
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &report).expect("write report");
     let _ = writeln!(stdout);
+    // A gate scenario that did not pass fails the process.
+    if report.pointer("/results/cpu_budget/pass") == Some(&serde_json::Value::Bool(false)) {
+        std::process::exit(1);
+    }
 }
 
 async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
@@ -94,13 +109,13 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
     if all || args.scenario == "boot-to-ready" {
         results.insert("boot_to_ready".into(), boot_to_ready(args, data_dir).await);
     }
-    if all || args.scenario == "record-throughput" || args.scenario == "graphql-search" {
+    if all || args.scenario == "record-throughput" || args.scenario == "api-search" {
         let (record, search) = record_and_search(args, data_dir).await;
         if all || args.scenario == "record-throughput" {
             results.insert("record_throughput".into(), record);
         }
-        if all || args.scenario == "graphql-search" {
-            results.insert("graphql_search".into(), search);
+        if all || args.scenario == "api-search" {
+            results.insert("api_search".into(), search);
         }
     }
     // `cv` always contributes a result under `all`; it resolves to a skip
@@ -113,6 +128,16 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
             "crash_recovery".into(),
             crash_recovery(args, data_dir).await,
         );
+    }
+    if args.scenario == "cpu-budget" {
+        let result = match cpu_budget::run(args, data_dir).await {
+            Ok(report) => report,
+            Err(reason) => {
+                eprintln!("cpu-budget: cannot run — {reason}");
+                json!({ "pass": false, "failures": [reason] })
+            }
+        };
+        results.insert("cpu_budget".into(), result);
     }
     if results.is_empty() {
         eprintln!("unknown scenario `{}`", args.scenario);
@@ -136,7 +161,7 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
 // Scenarios
 // ---------------------------------------------------------------------------
 
-/// Cold boot (fresh DB) and warm boot (existing DB): spawn → `/health/ready`
+/// Cold boot (fresh DB) and warm boot (existing DB): spawn → `/readyz`
 /// 200; then SIGTERM → clean exit (drain time).
 async fn boot_to_ready(args: &Args, data_dir: &Path) -> serde_json::Value {
     let dir = data_dir.join("boot");
@@ -189,9 +214,11 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
     let metrics = server.scrape_metrics().await;
     let segments = metric_sum(&metrics, "falcon_recorder_segments_total");
     let frames = metric_sum(&metrics, "falcon_recorder_frames_recorded_total");
-    let frames_skipped = metric_sum(&metrics, "falcon_recorder_frames_skipped_total");
-    let upload_sum = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_sum");
-    let upload_count = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_count");
+    let frames_without_motion = metric_sum(&metrics, "falcon_recorder_frames_without_motion_total");
+    let append_sum = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_sum");
+    let append_count = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_count");
+    let seal_sum = metric_sum(&metrics, "falcon_recorder_chunk_seal_seconds_sum");
+    let chunks_sealed = metric_sum(&metrics, "falcon_recorder_chunk_seal_seconds_count");
 
     let ticks_per_sec = 100.0; // Linux USER_HZ
     let avg_cpu_percent = (cpu_ticks as f64 / ticks_per_sec) / elapsed * 100.0;
@@ -200,47 +227,45 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "segments_written": segments,
         "segments_per_second": segments / elapsed,
         "frames_recorded": frames,
-        "frames_skipped": frames_skipped,
+        "frames_without_motion": frames_without_motion,
         "frames_per_second": frames / elapsed,
-        "mean_segment_upload_seconds": if upload_count > 0.0 { upload_sum / upload_count } else { 0.0 },
+        "mean_segment_append_seconds": if append_count > 0.0 { append_sum / append_count } else { 0.0 },
+        // One backend write (one fsync on a filesystem backend) per chunk.
+        "chunks_sealed": chunks_sealed,
+        "mean_chunk_seal_seconds": if chunks_sealed > 0.0 { seal_sum / chunks_sealed } else { 0.0 },
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": server.peak_rss_bytes(),
     });
     eprintln!(
-        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_skipped:.0} skipped), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
+        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_without_motion:.0} without motion), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
         segments / elapsed,
         server.peak_rss_bytes() / (1024 * 1024)
     );
 
-    // GraphQL latency over the rows the window produced (dev-noauth: no token).
+    // API latency over the rows the window produced (dev-noauth: any token).
     let first_camera = server
-        .graphql("{ cameras { id } }")
+        .api_get("/cameras")
         .await
-        .pointer("/data/cameras/0/id")
+        .pointer("/0/id")
         .and_then(|v| v.as_str().map(str::to_string))
         .expect("at least one camera row");
-    let recordings_query = format!(
-        "{{ recordings(cameraId: \"{first_camera}\", limit: 50) {{ id cameraId status }} }}"
-    );
+    let recordings_path = format!("/cameras/{first_camera}/recordings?limit=50");
     let mut latencies = serde_json::Map::new();
-    for (name, query) in [
-        ("recordings", recordings_query.as_str()),
-        ("cameras", "{ cameras { id name state } }"),
-        (
-            "detection_events",
-            "{ detectionEvents(limit: 50) { id cameraId label occurredAt } }",
-        ),
+    for (name, path) in [
+        ("recordings", recordings_path.as_str()),
+        ("cameras", "/cameras"),
+        ("detection_events", "/detections?limit=50"),
     ] {
         let mut samples = Vec::with_capacity(args.queries as usize);
         for _ in 0..args.queries {
             let started = Instant::now();
-            server.graphql(query).await;
+            server.api_get(path).await;
             samples.push(started.elapsed().as_secs_f64());
         }
         samples.sort_by(f64::total_cmp);
         let pct = |p: f64| samples[((samples.len() - 1) as f64 * p) as usize];
         eprintln!(
-            "graphql-search [{name}]: p50 {:.2}ms p95 {:.2}ms p99 {:.2}ms",
+            "api-search [{name}]: p50 {:.2}ms p95 {:.2}ms p99 {:.2}ms",
             pct(0.50) * 1e3,
             pct(0.95) * 1e3,
             pct(0.99) * 1e3
@@ -367,7 +392,7 @@ const READY_BUDGET_SECONDS: f64 = 30.0;
 /// recording load, against a **persistent** data dir. After each kill, with
 /// the process down: `PRAGMA quick_check(1)` on the database, storage/DB
 /// divergence in both directions (rows-without-bytes / bytes-without-rows),
-/// then a restart whose `/health/ready` time is that iteration's
+/// then a restart whose `/readyz` time is that iteration's
 /// crash-to-ready sample.
 ///
 /// **SIGKILL is not power loss** (benchmarks.md D5): the kernel still owns
@@ -418,10 +443,10 @@ async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
         // Reconcile with the process down.
         let quick_check = quick_check_ok(&db_path).await;
         quick_check_failures += u64::from(!quick_check);
-        let db_keys = match segment_storage_keys(&db_path).await {
+        let db_keys = match sealed_chunk_keys(&db_path).await {
             Ok(keys) => keys,
             Err(e) => {
-                eprintln!("crash-recovery [{index}]: enumerating segment rows failed: {e}");
+                eprintln!("crash-recovery [{index}]: enumerating chunk rows failed: {e}");
                 HashSet::new()
             }
         };
@@ -498,7 +523,7 @@ async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
 }
 
 /// p50/p95/p99 over raw samples (nearest-rank on the sorted vector, matching
-/// the `graphql-search` percentiles), in the same JSON shape as the `cv`
+/// the `api-search` percentiles), in the same JSON shape as the `cv`
 /// histogram quantiles. `null` when fewer than 2 samples exist.
 fn sample_percentiles(samples: &[f64]) -> serde_json::Value {
     if samples.len() < 2 {
@@ -536,12 +561,14 @@ async fn quick_check_rows(db_path: &Path) -> Result<Vec<String>, sqlx::Error> {
     Ok(rows.into_iter().map(|(row,)| row).collect())
 }
 
-/// Every `segments.storage_key` in the database.
-async fn segment_storage_keys(db_path: &Path) -> Result<HashSet<String>, sqlx::Error> {
+/// Every sealed chunk's `storage_key` in the database. An open chunk lives in
+/// the spool, not the backend, so it has no object to agree with.
+async fn sealed_chunk_keys(db_path: &Path) -> Result<HashSet<String>, sqlx::Error> {
     let mut conn = sqlite_connect(db_path).await?;
-    let rows: Vec<(String,)> = sqlx::query_as("SELECT storage_key FROM segments")
-        .fetch_all(&mut conn)
-        .await?;
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT storage_key FROM chunks WHERE state = 'sealed'")
+            .fetch_all(&mut conn)
+            .await?;
     let _ = sqlx::Connection::close(conn).await;
     Ok(rows.into_iter().map(|(key,)| key).collect())
 }
@@ -555,12 +582,12 @@ async fn sqlite_connect(db_path: &Path) -> Result<sqlx::SqliteConnection, sqlx::
         .await
 }
 
-/// Storage keys of every *media segment* object under the filesystem storage
-/// root: files named `*.m4s` excluding `init.m4s`. Init segments are
-/// per-recording objects carried by `recordings.init_storage_key`, not
-/// `segments` rows (the orphan sweeper makes the same distinction), and
-/// non-`.m4s` files (e.g. the `_falcon/readiness-probe` object) are not
-/// footage, so neither belongs in the row/object reconciliation.
+/// Storage keys of every *chunk* object under the filesystem storage root:
+/// files named `*.chunk` (adr/0008). Init segments are per-recording
+/// objects carried by `recordings.init_storage_key`, not `chunks` rows (the
+/// orphan sweeper makes the same distinction), and other files (e.g. the
+/// `_falcon/readiness-probe` object) are not footage, so neither belongs in
+/// the row/object reconciliation.
 fn media_object_keys(root: &Path) -> HashSet<String> {
     let mut keys = HashSet::new();
     collect_media_keys(root, root, &mut keys);
@@ -575,8 +602,7 @@ fn collect_media_keys(root: &Path, dir: &Path, keys: &mut HashSet<String>) {
         let path = entry.path();
         if path.is_dir() {
             collect_media_keys(root, &path, keys);
-        } else if path.extension().is_some_and(|ext| ext == "m4s")
-            && path.file_name().is_some_and(|name| name != "init.m4s")
+        } else if path.extension().is_some_and(|ext| ext == "chunk")
             && let Ok(rel) = path.strip_prefix(root)
         {
             // Storage keys are '/'-separated; the harness is Linux-only
@@ -586,8 +612,8 @@ fn collect_media_keys(root: &Path, dir: &Path, keys: &mut HashSet<String>) {
     }
 }
 
-/// Both divergence directions between the `segments` rows and the media
-/// objects on disk: (rows-without-bytes, bytes-without-rows).
+/// Both divergence directions between the sealed `chunks` rows and the
+/// chunk objects on disk: (rows-without-bytes, bytes-without-rows).
 fn divergence(db_keys: &HashSet<String>, disk_keys: &HashSet<String>) -> (u64, u64) {
     (
         db_keys.difference(disk_keys).count() as u64,
@@ -611,14 +637,42 @@ impl Server {
     /// the cameras run object detection against that ONNX model (the `cv`
     /// scenario); otherwise CV is off so the recording path is measured alone.
     fn spawn(args: &Args, dir: &Path, cameras: u32, detection_model: Option<&Path>) -> Self {
+        let cameras = (0..cameras)
+            .map(|i| {
+                let id = falcon_core::CameraId::new();
+                let mut cam = testkit::synthetic_camera_config(id);
+                cam.url = url::Url::parse(&format!(
+                    "synthetic://bench-{i}/stream?fps={}&keyframe_every={}",
+                    args.fps, args.fps
+                ))
+                .expect("camera url");
+                // CV runs only for the `cv` scenario; face recognition stays off.
+                cam.detection_enabled = detection_model.is_some();
+                cam.face_enabled = false;
+                cam
+            })
+            .collect();
+        Self::launch(args, dir, cameras, detection_model, None)
+    }
+
+    /// Spawn the falcon binary over `cameras`, optionally under `pinned`, a
+    /// wrapper command that execs it in place
+    /// ([`cpu_budget::pinned_command`]).
+    fn launch(
+        args: &Args,
+        dir: &Path,
+        cameras: Vec<falcon_core::CameraConfig>,
+        detection_model: Option<&Path>,
+        pinned: Option<&[String]>,
+    ) -> Self {
         let port = free_port();
         let ops_port = free_port();
         let bind = format!("127.0.0.1:{port}");
         let ops_bind = format!("127.0.0.1:{ops_port}");
 
-        let mut builder = ConfigBuilder::in_memory()
+        let builder = ConfigBuilder::in_memory()
             .bind(&bind)
-            .metrics_bind(&ops_bind)
+            .ops_bind(&ops_bind)
             .enable_ui(false)
             .public_origin(url::Url::parse(&format!("http://{bind}")).expect("origin"))
             .database_url(format!(
@@ -626,23 +680,42 @@ impl Server {
                 dir.join("falcon.sqlite").display()
             ))
             .storage_filesystem(dir.join("segments"));
-        for i in 0..cameras {
-            let id = falcon_core::CameraId::new();
-            let mut cam = testkit::synthetic_camera_config(id);
-            cam.url = url::Url::parse(&format!(
-                "synthetic://bench-{i}/stream?fps={}&keyframe_every={}",
-                args.fps, args.fps
-            ))
-            .expect("camera url");
-            // CV runs only for the `cv` scenario; face recognition stays off.
-            cam.detection_enabled = detection_model.is_some();
-            cam.face_enabled = false;
-            builder = builder.with_camera(format!("bench_{i}"), cam);
-        }
         let cfg_path = dir.join("falcon.toml");
         builder.write_toml(&cfg_path);
+        // Cameras and the detector live in the database (adr/0046): import
+        // them before the server starts, so it boots straight into them.
+        let detection = detection_model.map(|model| falcon_core::DetectionConfig {
+            enabled: true,
+            model_path: model.to_path_buf(),
+            ..falcon_core::DetectionConfig::default()
+        });
+        let import_path =
+            testkit::write_import(dir.join("import.toml"), &cameras, detection.as_ref());
+        let imported = Command::new(&args.falcon_bin)
+            .args([
+                "--config",
+                cfg_path.to_str().expect("utf8 path"),
+                "config",
+                "import",
+                import_path.to_str().expect("utf8 path"),
+            ])
+            .env_remove(YOLO_MODEL_ENV)
+            .output()
+            .unwrap_or_else(|e| panic!("run {} config import: {e}", args.falcon_bin.display()));
+        assert!(
+            imported.status.success(),
+            "config import failed: {}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
 
-        let mut command = Command::new(&args.falcon_bin);
+        let mut command = match pinned {
+            Some([wrapper, wrapper_args @ ..]) => {
+                let mut c = Command::new(wrapper);
+                c.args(wrapper_args).arg(&args.falcon_bin);
+                c
+            }
+            _ => Command::new(&args.falcon_bin),
+        };
         command
             .args(["--config", cfg_path.to_str().expect("utf8 path"), "serve"])
             .stdout(Stdio::null())
@@ -651,13 +724,6 @@ impl Server {
             // would otherwise reject it as an unknown config key (the config
             // denies unknown fields). Never leak it into the child.
             .env_remove(YOLO_MODEL_ENV);
-        if let Some(model) = detection_model {
-            // Point the global detector at the real model via the `FALCON_*`
-            // env overlay (the generated TOML carries only the default path).
-            command
-                .env("FALCON_DETECTION__ENABLED", "true")
-                .env("FALCON_DETECTION__MODEL_PATH", model);
-        }
         let child = command.spawn().unwrap_or_else(|e| {
             panic!(
                 "spawn {}: {e}. Build it with: cargo build --release -p falcon-server --features dev-noauth",
@@ -686,10 +752,7 @@ impl Server {
                 let _ = self.child.kill();
                 panic!("falcon never became ready");
             }
-            if let Ok(resp) = client
-                .get(format!("{}/health/ready", self.base))
-                .send()
-                .await
+            if let Ok(resp) = client.get(format!("{}/readyz", self.ops_base)).send().await
                 && resp.status() == reqwest::StatusCode::OK
             {
                 return started.elapsed();
@@ -707,21 +770,17 @@ impl Server {
             .expect("metrics body")
     }
 
-    async fn graphql(&self, query: &str) -> serde_json::Value {
-        let resp: serde_json::Value = reqwest::Client::new()
-            .post(format!("{}/graphql", self.base))
-            .json(&json!({ "query": query }))
+    /// `GET /api{path}`. The bench runs `dev-noauth`, which accepts any
+    /// bearer token but still requires one.
+    async fn api_get(&self, path: &str) -> serde_json::Value {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api{path}", self.base))
+            .bearer_auth("bench")
             .send()
             .await
-            .expect("graphql request")
-            .json()
-            .await
-            .expect("graphql body");
-        assert!(
-            resp.get("errors").is_none_or(serde_json::Value::is_null),
-            "graphql errors: {resp}"
-        );
-        resp
+            .expect("api request");
+        assert!(resp.status().is_success(), "{path}: {}", resp.status());
+        resp.json().await.expect("api body")
     }
 
     /// utime + stime in clock ticks from `/proc/<pid>/stat`.
@@ -971,8 +1030,9 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         assert_eq!(histogram_quantile(&buckets, 0.9), Some(0.1));
     }
 
-    /// Seed a SQLite file with a `segments`-shaped table holding `keys`.
-    async fn seed_segments_db(path: &Path, keys: &[String]) {
+    /// Seed a SQLite file with a `chunks`-shaped table holding `keys`, each
+    /// in the paired state.
+    async fn seed_chunks_db(path: &Path, keys: &[(String, &str)]) {
         use sqlx::ConnectOptions as _;
         let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(path)
@@ -980,13 +1040,14 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
             .connect()
             .await
             .expect("create seed db");
-        sqlx::query("CREATE TABLE segments (storage_key TEXT NOT NULL UNIQUE)")
+        sqlx::query("CREATE TABLE chunks (storage_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL)")
             .execute(&mut conn)
             .await
             .expect("create table");
-        for key in keys {
-            sqlx::query("INSERT INTO segments (storage_key) VALUES (?)")
+        for (key, state) in keys {
+            sqlx::query("INSERT INTO chunks (storage_key, state) VALUES (?, ?)")
                 .bind(key)
+                .bind(state)
                 .execute(&mut conn)
                 .await
                 .expect("insert row");
@@ -1000,10 +1061,10 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         let db = dir.path().join("falcon.sqlite");
         // Enough rows that the b-tree spans several 4 KiB pages, so stomping
         // page 2 hits live structure, not free space.
-        let keys: Vec<String> = (0..256)
-            .map(|i| format!("{}/seg-{i:08}.m4s", "x".repeat(200)))
+        let keys: Vec<(String, &str)> = (0..256)
+            .map(|i| (format!("{}/chunk-{i:08}.chunk", "x".repeat(200)), "sealed"))
             .collect();
-        seed_segments_db(&db, &keys).await;
+        seed_chunks_db(&db, &keys).await;
         assert!(
             quick_check_ok(&db).await,
             "healthy db must pass quick_check"
@@ -1040,15 +1101,25 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("falcon.sqlite");
         let root = dir.path().join("segments");
-        let rowed = "cameras/a/segments/recording-r/seg-00000000.m4s";
-        let row_without_bytes = "cameras/a/segments/recording-r/seg-00000001.m4s";
-        seed_segments_db(&db, &[rowed.to_string(), row_without_bytes.to_string()]).await;
+        let rowed = "cameras/a/segments/recording-r/chunk-00000000.chunk";
+        let row_without_bytes = "cameras/a/segments/recording-r/chunk-00000030.chunk";
+        // Open: spooled, not uploaded, so its missing object is no divergence.
+        let open = "cameras/a/segments/recording-r/chunk-00000060.chunk";
+        seed_chunks_db(
+            &db,
+            &[
+                (rowed.to_string(), "sealed"),
+                (row_without_bytes.to_string(), "sealed"),
+                (open.to_string(), "open"),
+            ],
+        )
+        .await;
 
-        // On disk: the rowed segment, one orphan segment (bytes-without-row),
+        // On disk: the rowed chunk, one orphan chunk (bytes-without-row),
         // an init segment and a readiness probe (both excluded by design).
         for key in [
             rowed,
-            "cameras/a/segments/recording-ghost/seg-00000000.m4s",
+            "cameras/a/segments/recording-ghost/chunk-00000000.chunk",
             "cameras/a/segments/recording-r/init.m4s",
             "_falcon/readiness-probe",
         ] {
@@ -1057,13 +1128,14 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
             std::fs::write(&path, b"bytes").expect("write object");
         }
 
-        let db_keys = segment_storage_keys(&db).await.expect("db keys");
+        let db_keys = sealed_chunk_keys(&db).await.expect("db keys");
         let disk_keys = media_object_keys(&root);
         assert_eq!(divergence(&db_keys, &disk_keys), (1, 1));
         assert!(disk_keys.contains(rowed));
+        assert!(!db_keys.contains(open), "an open chunk has no object yet");
         assert!(
             !disk_keys.contains("cameras/a/segments/recording-r/init.m4s"),
-            "init segments have no segments row and must not count as divergence"
+            "init segments have no chunks row and must not count as divergence"
         );
     }
 
@@ -1071,7 +1143,7 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
     fn sample_percentiles_null_below_two_samples() {
         assert!(sample_percentiles(&[]).is_null());
         assert!(sample_percentiles(&[1.0]).is_null());
-        // Nearest-rank truncation, matching the graphql-search percentiles:
+        // Nearest-rank truncation, matching the api-search percentiles:
         // with 3 samples p50 → index 1, p99 → index (2 × 0.99) = 1.
         let value = sample_percentiles(&[3.0, 1.0, 2.0]);
         assert_eq!(value["p50_seconds"], 2.0);

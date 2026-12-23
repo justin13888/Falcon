@@ -30,36 +30,46 @@ export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-k
 cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
 ```
 
-### Local stack (Falcon + RTSP + OIDC + Prometheus + OTel)
+### Deploy with compose (Falcon behind Caddy)
 
 ```bash
-# compose mounts deploy/falcon.example.toml as the config —
-# edit it in place (cameras, storage, auth), or point the
-# volume in deploy/compose.yaml at your own file
+cd deploy
+echo "FALCON_MASTER_KEY=$(docker run --rm ghcr.io/justin13888/falcon generate-key)" >> .env
+docker compose up -d   # https://localhost; set FALCON_DOMAIN for a real name
+```
+
+Optional `--profile postgres` and `--profile s3` add PostgreSQL and
+S3-compatible storage (docs/operations/deployment.md).
+
+### Local development stack (Falcon + RTSP + OIDC + Prometheus + OTel)
+
+```bash
+# compose mounts deploy/falcon.example.toml as the bootstrap config —
+# edit it in place (storage, auth), or point the volume in
+# deploy/dev/compose.yaml at your own file. Cameras and detection
+# settings live in the database: add them in the UI or the API, or
+# `falcon config import` a file like deploy/cameras.example.toml
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
-docker compose -f deploy/compose.yaml up --build
+docker compose -f deploy/dev/compose.yaml up --build
 ```
 
 Then:
 
-- Proxied entry point (rate-limited nginx, the fronted path):
-  `http://localhost:8080` — port 3000 below is the direct dev bypass
-  (docs/operations/reverse-proxy.md)
 - Web UI (the embedded first-party frontend, OIDC PKCE login against the
-  bundled dex): `http://localhost:8080/ui` — direct at
-  `http://localhost:3000/ui`
-- Readiness: `curl localhost:3000/health/ready`
-- Metrics: `curl localhost:3000/metrics`
-- GraphQL Playground: open `http://localhost:3000/playground`
+  bundled dex): `http://localhost:3000/ui`
+- Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0017)
+- Metrics, on the ops listener only: `curl localhost:9464/metrics`
 - HLS (per camera): `ffplay http://localhost:3000/streams/<camera_id>/master.m3u8`
 
 Object and face detection use the ORT-backed detectors when the ONNX model
-files named in `[detection]` / `[face]` are present; absent a model, that
-detector falls back to a synthetic stub and logs a warning at startup.
+files named in the `detection` / `face` settings are present; absent a
+model, that detector is off and a warning is logged.
 
-Validate a config without booting: `falcon config-validate --config <path>`.
-See [`deploy/falcon.example.toml`](deploy/falcon.example.toml) for the full
-config shape.
+Validate a bootstrap config without booting:
+`falcon config-validate --config <path>`. See
+[`deploy/falcon.example.toml`](deploy/falcon.example.toml) for its shape,
+and [`deploy/cameras.example.toml`](deploy/cameras.example.toml) for the
+cameras and runtime settings `falcon config import` reads.
 
 ## Documentation
 
@@ -83,8 +93,7 @@ cargo clippy --workspace --all-targets   # hygiene lints stay at warn; correctne
 cargo test --workspace
 ```
 
-Enable the CUDA execution provider for the ORT-backed detectors with
-`--features cuda`. Testing conventions and fixtures live in
+Testing conventions and fixtures live in
 [`docs/operations/testing.md`](docs/operations/testing.md); deployment
 details in [`docs/operations/deployment.md`](docs/operations/deployment.md).
 

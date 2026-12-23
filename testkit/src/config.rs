@@ -1,11 +1,13 @@
 //! [`FalconConfig`] presets for wiring / server tests, so a test can spin up a
-//! fully-formed configuration (in-memory storage, auth off, one synthetic
-//! camera) without writing a TOML file or hand-assembling every sub-config.
+//! fully-formed bootstrap configuration (in-memory storage, auth off) without
+//! writing a TOML file or hand-assembling every sub-config, and a synthetic
+//! [`CameraConfig`] to store as a camera (adr/0046).
 
 use falcon_core::CameraId;
 use falcon_core::{
     AuthConfig, CameraConfig, FalconConfig, RtspTransport, StorageBackendConfig, StorageConfig,
 };
+use falcon_db::CameraRecord;
 use url::Url;
 
 /// Builder for a test [`FalconConfig`]. Starts from a preset with in-memory
@@ -23,8 +25,8 @@ impl Default for ConfigBuilder {
 }
 
 impl ConfigBuilder {
-    /// A config with memory-backed storage, `auth.enabled = false`, a loopback
-    /// bind, and no cameras. This is the baseline every server/wiring test
+    /// A config with memory-backed storage, `auth.enabled = false`, ephemeral
+    /// loopback main and ops binds, and no cameras. This is the baseline every server/wiring test
     /// starts from.
     #[must_use]
     pub fn in_memory() -> Self {
@@ -42,6 +44,7 @@ impl ConfigBuilder {
             ..AuthConfig::default()
         };
         config.server.bind = "127.0.0.1:0".to_string();
+        config.server.ops_bind = "127.0.0.1:0".to_string();
         config.server.public_origin = Url::parse("http://127.0.0.1:3000").ok();
         Self { config }
     }
@@ -60,11 +63,11 @@ impl ConfigBuilder {
         self
     }
 
-    /// Serve `/metrics` + `/health/*` from a second listener on `bind`
-    /// (`observability.metrics_bind`) instead of the main server bind.
+    /// Set the ops listener's address (`server.ops_bind`): `/metrics` and
+    /// the probes.
     #[must_use]
-    pub fn metrics_bind(mut self, bind: impl Into<String>) -> Self {
-        self.config.observability.metrics_bind = Some(bind.into());
+    pub fn ops_bind(mut self, bind: impl Into<String>) -> Self {
+        self.config.server.ops_bind = bind.into();
         self
     }
 
@@ -77,20 +80,13 @@ impl ConfigBuilder {
 
     /// Use a real filesystem storage primary rooted at `root` instead of the
     /// in-memory preset (out-of-process boot tests and the bench harness).
+    /// The chunk spool goes beside it, at `root`'s sibling `spool`, so a test
+    /// never spools into the working directory's `data/spool`.
     #[must_use]
     pub fn storage_filesystem(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.config.storage.primary = StorageBackendConfig::Filesystem { root: root.into() };
-        self
-    }
-
-    /// Enable the MQTT publisher against `broker` (`host:port`), defaults for
-    /// everything else (`[mqtt]`, docs/server/mqtt.md).
-    #[must_use]
-    pub fn mqtt_broker(mut self, broker: impl Into<String>) -> Self {
-        self.config.mqtt = Some(falcon_core::MqttConfig {
-            broker: broker.into(),
-            ..falcon_core::MqttConfig::default()
-        });
+        let root = root.into();
+        self.config.storage.spool_dir = root.with_file_name("spool");
+        self.config.storage.primary = StorageBackendConfig::Filesystem { root };
         self
     }
 
@@ -113,24 +109,6 @@ impl ConfigBuilder {
             audience: Some(audience.into()),
             ..AuthConfig::default()
         };
-        self
-    }
-
-    /// Add one synthetic camera (a `synthetic://` URL that the synthetic ingest
-    /// serves). Returns the generated [`CameraId`] via the config map key.
-    #[must_use]
-    pub fn with_synthetic_camera(mut self, key: impl Into<String>) -> Self {
-        let id = CameraId::new();
-        self.config
-            .cameras
-            .insert(key.into(), synthetic_camera_config(id));
-        self
-    }
-
-    /// Insert a fully-specified camera under `key`.
-    #[must_use]
-    pub fn with_camera(mut self, key: impl Into<String>, camera: CameraConfig) -> Self {
-        self.config.cameras.insert(key.into(), camera);
         self
     }
 
@@ -158,8 +136,67 @@ impl ConfigBuilder {
     }
 }
 
+/// Write a `falcon config import` file (adr/0046) carrying `cameras`,
+/// labelled `camera_0`, `camera_1`, ..., and `detection` when given, for
+/// out-of-process tests that seed a server's database before `serve`.
+///
+/// # Panics
+/// Panics if the file cannot be serialized or written: a test-setup bug.
+pub fn write_import(
+    path: impl AsRef<std::path::Path>,
+    cameras: &[CameraConfig],
+    detection: Option<&falcon_core::DetectionConfig>,
+) -> std::path::PathBuf {
+    #[derive(serde::Serialize)]
+    struct Import<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detection: Option<&'a falcon_core::DetectionConfig>,
+        cameras: std::collections::BTreeMap<String, &'a CameraConfig>,
+    }
+    let import = Import {
+        detection,
+        cameras: cameras
+            .iter()
+            .enumerate()
+            .map(|(i, camera)| (format!("camera_{i}"), camera))
+            .collect(),
+    };
+    let path = path.as_ref().to_path_buf();
+    let toml = toml::to_string(&import).expect("import must serialize to TOML");
+    std::fs::write(&path, toml).expect("import TOML must be writable");
+    path
+}
+
+/// `camera` as the record the database stores (adr/0046): anonymous,
+/// disabled until a chain reports, at revision 0 (the store assigns 1).
+#[must_use]
+pub fn camera_record(camera: &CameraConfig) -> CameraRecord {
+    let identity = camera.identity();
+    let now = jiff::Timestamp::now();
+    CameraRecord {
+        camera: falcon_db::Camera {
+            id: identity.id,
+            name: identity.name,
+            url: identity.url.to_string(),
+            transport: match identity.transport {
+                RtspTransport::Tcp => "tcp".to_owned(),
+                RtspTransport::Udp => "udp".to_owned(),
+            },
+            state: falcon_core::CameraState::Disabled,
+            state_detail: None,
+            created_at: now,
+            updated_at: now,
+        },
+        settings: camera.settings(),
+        zones: camera.zones.clone(),
+        masks: camera.masks.clone(),
+        credentials_sealed: None,
+        config_revision: 0,
+    }
+}
+
 /// A single synthetic [`CameraConfig`] (`synthetic://` URL, no credentials,
-/// motion gating off, detection + face on) suitable for wiring tests.
+/// continuous recording, detection + face on) suitable for wiring tests.
 #[must_use]
 pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
     CameraConfig {
@@ -168,20 +205,25 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         // The explicit `synthetic://` scheme selects the test-pattern ingest
         // in wiring (server/wiring.md matrix); cadence stays at the defaults.
         url: Url::parse("synthetic://test-pattern/stream").expect("static url"),
+        substream_url: None,
         username: None,
         password_env: None,
+        password: None,
         onvif_url: None,
         onvif_events: false,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 2.0,
         llhls: false,
         part_duration_seconds: 0.5,
-        retention_days: 7,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::default(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
         zones: Vec::new(),
+        masks: Vec::new(),
         detection_enabled: true,
         face_enabled: true,
     }
@@ -198,16 +240,6 @@ mod tests {
         let cfg = ConfigBuilder::in_memory().build();
         assert!(!cfg.auth.enabled);
         assert!(matches!(cfg.storage.primary, StorageBackendConfig::Memory));
-        assert!(cfg.cameras.is_empty());
-    }
-
-    #[test]
-    fn with_synthetic_camera_adds_one_valid_camera() {
-        let cfg = ConfigBuilder::in_memory()
-            .with_synthetic_camera("front")
-            .build();
-        assert_eq!(cfg.cameras.len(), 1);
-        assert!(cfg.cameras.contains_key("front"));
     }
 
     #[test]

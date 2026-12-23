@@ -21,6 +21,7 @@ tokio-util = { workspace = true }
 tokio-stream = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
+bytes = { workspace = true }
 serde = { workspace = true }
 jiff = { workspace = true }
 uuid = { workspace = true }
@@ -43,6 +44,9 @@ parking_lot = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
 mockall = { workspace = true, optional = true }
+# Camera passwords unsealed from the database are wiped from memory on drop
+# (config.rs `CameraPassword`, adr/0046).
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
@@ -50,6 +54,8 @@ serde_json = { workspace = true }
 mockall = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
+# Arming schedules and quiet hours (src/alerts/schedule.rs).
+proptest = { workspace = true }
 # Enable figment's test-only Jail isolation utility.
 figment = { workspace = true, features = ["toml", "env", "test"] }
 

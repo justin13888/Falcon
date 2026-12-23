@@ -18,6 +18,16 @@ pub enum ConfigError {
     Parse(#[from] figment::Error),
     #[error("configuration validation failed: {0}")]
     Validation(#[from] validator::ValidationErrors),
+    /// A section that moved into the database (adr/0046) is still in the
+    /// bootstrap file or a `FALCON_*` variable.
+    #[error(
+        "`{section}` is no longer read from the configuration file or the environment: \
+         cameras and the ingest, detection, face and audio settings live in the database \
+         (adr/0046). Run `falcon config import <file>` once to move them there, then \
+         remove the section and any FALCON_{upper}__* variable",
+        upper = section.to_uppercase()
+    )]
+    MovedToDatabase { section: String },
 }
 
 /// Errors raised while initialising the observability stack.

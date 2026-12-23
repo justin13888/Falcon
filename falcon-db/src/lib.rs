@@ -1,29 +1,55 @@
-//! Falcon persistent state: SQLite pool, migrations, per-aggregate
-//! repository traits with `sqlx`-backed implementations.
+//! Falcon persistent state: a SQLite or PostgreSQL pool (adr/0006), each
+//! backend's migrations, and per-aggregate repository traits with one
+//! `sqlx`-backed implementation that serves both backends.
 
 mod error;
 mod pool;
 mod repositories;
+mod row;
+#[cfg(test)]
+mod testing;
 mod time;
 mod types;
 
 pub use error::DbError;
-pub use pool::Pool;
+pub use pool::{Backend, Pool};
 pub use repositories::{
-    AudioFilter, AudioRepo, AuditRepo, CameraRepo, DetectionFilter, DetectionRepo, FaceRepo,
-    RecordingRepo, Repositories, SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo,
-    SqlxCameraRepo, SqlxDetectionRepo, SqlxFaceRepo, SqlxRecordingRepo, SqlxSegmentRepo,
-    SqlxSystemEventRepo, SystemEventRepo,
+    AdminGuarded, AlertChannelRepo, AlertNotificationRepo, AlertOutboxRepo, AlertRuleRepo,
+    ArmingRepo, SqlxAlertChannelRepo, SqlxAlertNotificationRepo, SqlxAlertOutboxRepo,
+    SqlxAlertRuleRepo, SqlxArmingRepo,
 };
+pub use repositories::{
+    ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter,
+    DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry, JournalPage, RecordingRepo,
+    Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SessionRepo,
+    SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
+    SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo, SqlxRecordingRepo,
+    SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
+    SystemEventRepo, UserChanges, UserRepo,
+};
+pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
+pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
+pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use types::{
-    AudioEventRow, AuditLogEntry, Camera, DetectionEventRow, FaceEnrollment, FaceIdentity,
-    FaceMatchRow, FaceMatchWithIdentity, Recording, RecordingStatus, Segment, SystemEventRow,
-    SystemEventSeverity, camera_state_as_db_str, decode_embedding, encode_embedding,
+    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
+    DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink,
+    Recording, RecordingStatus, Role, Segment, Session, SessionTransport, SystemEventRow,
+    SystemEventSeverity, User, camera_state_as_db_str, decode_embedding, encode_embedding,
     parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockCameraGroupRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
-    MockAudioRepo, MockAuditRepo, MockCameraRepo, MockDetectionRepo, MockFaceRepo,
-    MockRecordingRepo, MockSegmentRepo, MockSystemEventRepo,
+    MockAlertChannelRepo, MockAlertNotificationRepo, MockAlertOutboxRepo, MockAlertRuleRepo,
+    MockArmingRepo,
 };
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::{
+    MockApiTokenRepo, MockAudioRepo, MockAuditRepo, MockCameraRepo, MockChunkRepo,
+    MockDetectionRepo, MockEventJournalRepo, MockFaceRepo, MockGrantRepo, MockRecordingRepo,
+    MockReviewRepo, MockSegmentRepo, MockSessionRepo, MockSystemEventRepo, MockUserRepo,
+};
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::{MockDataKeyRepo, MockSettingsRepo};

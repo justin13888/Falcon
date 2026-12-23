@@ -1,5 +1,5 @@
-//! Camera compatibility probe: the observation half of `falcon camera-test`
-//! (server/runtime.md, operations/camera-compatibility.md).
+//! Camera compatibility probe: the observation half of `falcon camera
+//! doctor` (reference/camera-report-v2.md).
 //!
 //! Two independent probes, matching the report's two evidence sources:
 //!
@@ -8,7 +8,7 @@
 //!   the SPS, not from device claims), resolution, framerate, bitrate,
 //!   keyframe interval, and where the parameter sets travel.
 //! - [`probe_onvif`] pulls device identity (`GetDeviceInformation`),
-//!   profile scopes, PTZ capability, and audio configuration through an
+//!   profile scopes, and audio configuration through an
 //!   [`OnvifClient`].
 //!
 //! Neither function knows about the report document: assembly, serial
@@ -305,8 +305,6 @@ pub struct OnvifObservation {
     /// ONVIF profile letters from the device's `Profile/…` scopes, sorted
     /// and deduplicated (`Streaming` maps to `S`).
     pub profiles: Vec<String>,
-    /// Whether the device advertises a PTZ service.
-    pub ptz: bool,
     /// Whether any media profile carries an audio encoder.
     pub audio: bool,
     /// The first audio encoding seen, normalized lowercase (`aac`, `g711`,
@@ -330,13 +328,10 @@ pub async fn probe_onvif(client: &mut OnvifClient) -> Result<OnvifObservation, O
     let device_service = client.device_service_url().clone();
     let mut warnings = Vec::new();
 
-    let ptz = match client.resolve_service_endpoints().await {
-        Ok(caps) => caps.ptz_xaddr.is_some(),
-        Err(_) => {
-            warnings.push("onvif_capabilities_unavailable".to_string());
-            false
-        }
-    };
+    // Retargets the Media requests below at the advertised XAddr.
+    if client.resolve_service_endpoints().await.is_err() {
+        warnings.push("onvif_capabilities_unavailable".to_string());
+    }
 
     let profiles = match client.get_scopes().await {
         Ok(scopes) => profile_letters(&scopes),
@@ -364,7 +359,6 @@ pub async fn probe_onvif(client: &mut OnvifClient) -> Result<OnvifObservation, O
         device,
         device_service,
         profiles,
-        ptz,
         audio,
         audio_codec,
         warnings,

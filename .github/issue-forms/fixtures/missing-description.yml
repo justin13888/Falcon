@@ -1,0 +1,6 @@
+name: Missing description
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version

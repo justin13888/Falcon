@@ -3,7 +3,7 @@ title: "Model store"
 status: draft
 ---
 
-**Owns:** `falcon-cv/src/model_store.rs`
+**Owns:** `falcon-vision/src/model_store.rs`, `falcon-cli/src/models.rs`, `deploy/models.manifest.toml`
 **Related:** [detection.md](detection.md), [face.md](face.md), [pipeline.md](pipeline.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md)
 
 ## Purpose
@@ -51,11 +51,41 @@ Each model has a path key and an optional SHA-256 key (all under
 
 | Model | Path key (default) | SHA-256 key | Pinned at |
 |---|---|---|---|
-| YOLO object detector | `detection.model_path` (`models/yolov8n.onnx`) | `detection.model_sha256` | `falcon-core/src/config.rs:298`, `config.rs:315` |
-| Face detector | `face.detector_model_path` (`models/retinaface.onnx`) | `face.detector_model_sha256` | `config.rs:328`, `config.rs:345` |
-| Face embedder | `face.embedder_model_path` (`models/arcface.onnx`) | `face.embedder_model_sha256` | `config.rs:331`, `config.rs:347` |
+| YOLO object detector | `detection.model_path` (`models/yolo11n.onnx`) | `detection.model_sha256` | `falcon-core/src/config.rs` `DetectionConfig` |
+| Face detector | `face.detector_model_path` (`models/scrfd-500m.onnx`) | `face.detector_model_sha256` | `config.rs` `FaceConfig` |
+| Face embedder | `face.embedder_model_path` (`models/arcface-mbf.onnx`) | `face.embedder_model_sha256` | `config.rs` `FaceConfig` |
 
 All three SHA-256 keys default to `None` (verification skipped — see D1).
+
+### Pinned models and `falcon models fetch` (adr/0055)
+
+`deploy/models.manifest.toml`, compiled into the binary, pins each default
+model: installed file, SHA-256 and size, license, whether it is bundled,
+and an upstream release URL with the digest of the bytes there (plus the
+zip member and the zip's size when the source is an archive).
+
+| Name | File | Source | License | Bundled |
+|---|---|---|---|---|
+| `yolo11n` | `yolo11n.onnx` | Ultralytics `assets` v8.3.0, FP32, dynamic batch and side | AGPL-3.0 | yes |
+| `scrfd-500m` | `scrfd-500m.onnx` | InsightFace v0.7 `buffalo_sc.zip` `det_500m.onnx` | non-commercial research | no |
+| `arcface-mbf` | `arcface-mbf.onnx` | InsightFace v0.7 `buffalo_sc.zip` `w600k_mbf.onnx` | non-commercial research | no |
+
+`falcon models fetch [--dir models] [--model NAME]... [--all] [--manifest
+PATH]` (`falcon-cli/src/models.rs`):
+
+1. No `--model` and no `--all` selects the bundled models, the image's set.
+2. A target already holding the pinned digest is reported `verified`;
+   nothing is downloaded.
+3. Otherwise the source is downloaded (`https`, `http` or `file`), capped at
+   the pinned size (the archive's own for an archive), and its digest checked before anything is read from it.
+   An archive is downloaded once per run.
+4. The model's size and digest are checked, then it is written to a hidden
+   `.<file>.partial`, synced and renamed over the target (`installed`, or
+   `replaced` when other bytes were there).
+5. Any failure exits nonzero; the target keeps whatever it held before.
+
+The INT8 320 detector adr/0012 chose is not published upstream; until
+issue 116 pins one, the FP32 `yolo11n` runs at `detection.input_size` 320.
 
 ### Position in the wiring (target)
 
@@ -63,8 +93,10 @@ All three SHA-256 keys default to `None` (verification skipped — see D1).
 root resolves every ONNX path: for each enabled model, wiring calls `ensure`
 with the configured path + optional hash, and only a returned `ModelHandle`
 is passed to the corresponding ORT constructor. If `ensure` fails with
-`ModelNotFound` the wiring falls back to the stub implementation with a loud
-startup warning; if it fails with `IntegrityFailed` startup aborts. That
+`ModelNotFound` the wiring runs without that model, with a loud startup
+warning: a missing object detector means no camera is analysed, and a
+missing face or audio model falls back to its stub; if it fails with
+`IntegrityFailed` startup aborts. That
 selection policy is owned by [server/wiring.md](../server/wiring.md); the
 contract owned here is that no ORT session is ever built from a path that
 did not pass through `ensure`.
@@ -81,15 +113,14 @@ did not pass through `ensure`.
   (TOFU adds state and a false sense of security).
 - **D2 — Fail closed on mismatch.** A hash mismatch is never downgraded to a
   warning: wrong weights produce plausible-looking wrong output, which is
-  worse than downtime for a surveillance system. Matches architecture D5
-  (fail fast, restart whole).
+  worse than downtime for a surveillance system. Boot fails fast
+  (architecture D5).
 - **D3 — Streaming hash, stateless store.** `ModelStore` is a unit struct
   (`model_store.rs:24`) — no cache, no registry, no download capability.
-  Models are provisioned out-of-band onto the local filesystem
-  (`falcon-cv` deliberately does not depend on `falcon-storage`,
-  [architecture](../architecture.md)). Rejected: fetching models from object
-  storage or HTTP at boot (supply-chain surface, and it couples CV to the
-  storage stack).
+  Downloading is the operator's explicit `falcon models fetch`, never the
+  server's ([architecture](../architecture.md)). Rejected: fetching models
+  from object storage or HTTP at boot (supply-chain surface, and network on
+  every replica's boot path).
 
 ## Assumptions
 
@@ -113,7 +144,7 @@ did not pass through `ensure`.
   `falcon_cv::ensure_ort_runtime` first, converting that panic into a
   `CvError::OrtRuntimeMissing` startup abort that names the search path.
   The check is deliberately scoped to model-present paths only — a
-  deployment with no models runs stub implementations and must not be made
+  deployment with no models runs no ORT session and must not be made
   to depend on a runtime it never touches. Provisioning the runtime is an
   operations concern like A1
   ([operations/deployment.md](../operations/deployment.md)).

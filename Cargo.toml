@@ -10,6 +10,7 @@ members = [
     "falcon-alerts",
     "falcon-live",
     "falcon-api",
+    "falcon-client",
     "falcon-server",
     "falcon-cli",
     "testkit",
@@ -40,7 +41,10 @@ async-trait = "0.1"
 # Foundational
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: settings stored as JSON in the database (adr/0046) must
+# read back as the exact floats written; the default parser can be one ulp
+# off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # Time (adr/0023-chrono-to-jiff.pkl). Only `Timestamp` and `SignedDuration`
 # are used, both in UTC, so no time zone database is compiled in.
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
@@ -65,12 +69,20 @@ metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # unit tests (core/observability.md catalog rows are contract).
 metrics-util = "0.20"
 
-# HTTP / GraphQL / Auth
-axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
+# HTTP / REST / Auth
+# The REST API (adr/0001): typed routes, the OpenAPI 3.2 document, SSE and
+# RFC 9457 problems. No `server` feature: axum still hosts the listener and
+# hands unmatched requests to the Kynos service (adr/0033).
+kynos = { version = "0.6.2", default-features = false, features = [
+    "openapi32",
+    "macros",
+    "json",
+    "time-jiff1",
+    "uuid1",
+] }
+axum = { version = "0.8", features = ["tracing", "http2", "macros"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
-async-graphql = { version = "7", features = ["uuid", "dataloader"] }
-async-graphql-axum = "7"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
 # Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
@@ -81,12 +93,40 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).
 ipnet = "2"
 
+# Client generation (adr/0002): `falcon-client`'s build script generates the
+# typed client from falcon-api/openapi.json. Build-time only; nothing of
+# spargen itself reaches the runtime dependency tree.
+spargen = "0.8"
+# The generated client's runtime contract, as spargen's dependency audit
+# (E023) names it.
+http-body = "1"
+futures-core = "0.3"
+secrecy = "0.10"
+
 # Persistence / storage
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "macros", "migrate"] }
+# Both drivers are always on: database.url picks the backend at runtime
+# (adr/0037).
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "sqlite",
+    "postgres",
+    "tls-rustls-ring-native-roots",
+    "uuid",
+    "macros",
+    "migrate",
+] }
 opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "api-22"] }
+# `openvino` compiles only the binding for the OpenVINO execution provider
+# (no code is downloaded or linked); whether it runs is decided at runtime by
+# the loaded libonnxruntime (adr/0012-inference-runtime-models.pkl).
+ort = { version = "2.0.0-rc.15", default-features = false, features = [
+    "load-dynamic",
+    "ndarray",
+    "api-22",
+    "openvino",
+] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 retina = "0.4"
@@ -106,14 +146,6 @@ openh264 = { version = "0.9.10", default-features = false, features = ["source"]
 symphonia = { version = "0.6", default-features = false, features = ["aac", "opt-simd"] }
 rubato = { version = "5.1", default-features = false }
 
-# Safe CUDA driver wrapper for the NVDEC startup probe (cv/pipeline.md D8).
-# `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
-# dependency, so the workspace compiles and tests on CUDA-less machines; the
-# pinned `cuda-12060` bindings match the CUDA image's 12.6 runtime
-# (operations/deployment.md). Consumed only behind falcon-vision's `nvdec`
-# feature (default off).
-cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12060"] }
-
 # ONVIF SOAP client (stream/onvif.md). All three were already in the
 # dependency graph transitively; promoting them to direct deps adds zero new
 # code to the tree (philosophy.md T2). quick-xml parses SOAP responses (XML
@@ -125,19 +157,24 @@ quick-xml = "0.42"
 sha1 = "0.11"
 
 # Crypto / encoding
+# Local account passwords (adr/0005): argon2id PHC strings. RustCrypto, pure
+# Rust; the default features are its PHC encoding and OS-random salts.
+argon2 = "0.6"
 chacha20poly1305 = "0.11"
 hkdf = "0.13"
+# Alert webhook signatures (adr/0043); already in the graph through hkdf.
+hmac = "0.13"
 sha2 = "0.11"
 rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 hex = "0.4"
+# Inflating a pinned model out of its upstream zip (`falcon models fetch`,
+# adr/0055); already in the graph, pure Rust on its default backend.
+flate2 = "1"
 # statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).
 rustix = { version = "1", features = ["fs"] }
-
-# MQTT (optional integration surface: Home Assistant / automation)
-rumqttc = "0.25"
 
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }
@@ -165,6 +202,7 @@ falcon-alerts = { path = "falcon-alerts" }
 falcon-live = { path = "falcon-live" }
 falcon-api = { path = "falcon-api" }
 falcon-cli = { path = "falcon-cli" }
+falcon-client = { path = "falcon-client" }
 testkit = { path = "testkit" }
 
 [workspace.lints.rust]
@@ -195,7 +233,9 @@ result_large_err = "allow" # figment::Error is intrinsically large; not worth bo
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Panics unwind so supervision contains each to its task (adr/0030,
+# adr/0054); `abort` would take the process, and every camera, with it.
+panic = "unwind"
 strip = "symbols"
 opt-level = 3
 debug = false
@@ -218,6 +258,14 @@ incremental = true
 # workspace members keep the line tables set above (deployment.md D8).
 [profile.dev.package."*"]
 debug = false
+
+# argon2id is memory-hard by design: unoptimised, one password hash takes
+# seconds, and every sign-in test hashes several (adr/0039).
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.test]
 opt-level = 1

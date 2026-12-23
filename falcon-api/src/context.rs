@@ -1,150 +1,166 @@
-//! GraphQL execution context.
+//! What the API's handlers run against.
 //!
-//! Bundles the dependencies the resolvers need (repositories, event bus,
-//! HLS registry, public origin URL) into a single value so resolvers can
-//! pull what they need via `ctx.data::<T>()`.
+//! [`ApiContext`] bundles the dependencies (repositories, the face matcher,
+//! the camera runtime, discovery, the event feed); [`Api`] is the Kynos
+//! context built over it, which also knows how to verify a token.
 
 use std::sync::Arc;
 
-use async_graphql::ErrorExtensions;
 use async_trait::async_trait;
-use falcon_core::{CameraId, EventBus};
-use falcon_db::{Camera, Repositories};
-use falcon_live::HlsRegistry;
+use falcon_core::{AlertNotifier, CameraId, ClipExporter, RuntimeSettings};
+use falcon_db::Repositories;
+use falcon_storage::CredentialSealer;
 use falcon_vision::FaceMatcher;
+use kynos::di::Provides;
+use kynos::security::Authenticates;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::auth::User;
+use crate::auth::Authn;
 use crate::discovery::DiscoveryBackend;
-use crate::ptz::PtzBackend;
+use crate::journal::JournalFeed;
+use crate::security::{BearerAuth, SessionCookie};
 
-/// A camera lifecycle hook failed: the DB write went through but the runtime
-/// chain could not be started / rebuilt / torn down. The message is surfaced
-/// verbatim as the GraphQL field error.
+/// Applying a committed change to the running server failed. The message
+/// reaches the client as the problem's `detail`.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct CameraLifecycleError(pub String);
 
-/// The camera mutations' bridge to the composition root's runtime camera
-/// registry (server/wiring.md runtime lifecycle): each hook is called **after
-/// the mutation's DB write commits** and must start, rebuild, or tear down
-/// that camera's supervised task chain live. The server implements this over
-/// its `CameraRegistry`; tests use [`NoopCameraLifecycle`].
+/// The camera operations' bridge to the server's reconciler (adr/0046):
+/// each hook is called **after the write commits** and returns once the
+/// running camera matches the stored one. A camera that fails to build is
+/// left stored and marked unhealthy; the error says why.
 #[async_trait]
 pub trait CameraLifecycle: Send + Sync {
-    /// `addCamera` committed `camera`: start its chain. An error means the
-    /// chain never started; the mutation compensates by deleting the row and
-    /// surfacing the error.
-    async fn camera_added(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
-    /// `updateCamera` committed the new `camera` row: tear the old chain down
-    /// and rebuild it from the updated row (a recording boundary, not a data
-    /// loss — stream/recording.md).
-    async fn camera_updated(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
-    /// `removeCamera` deleted the row: cancel the chain, await it, and release
-    /// its resources (HLS assembler, keyframe broadcaster, CV registration).
+    /// The camera's stored configuration was created or changed: start it,
+    /// or rebuild its running chain (a recording boundary, not a data
+    /// loss).
+    async fn camera_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
+    /// The camera was deleted: stop its chain and release its resources.
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
-    /// `setCameraZones` / `clearCameraZones` committed a new `zones_json`
-    /// value: rebuild the camera's running chain so the motion gate picks
-    /// the new zones up without a restart (a recording boundary, exactly
-    /// like `camera_updated`). A camera with no running chain is a no-op —
-    /// the persisted zones apply at its next start.
-    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
 }
 
-/// Inert [`CameraLifecycle`] for tests and tools that exercise the GraphQL
-/// schema without a running camera runtime.
+/// The settings operation's bridge to the server (adr/0046): rebuild the
+/// runtime on newly saved settings.
+#[async_trait]
+pub trait SettingsLifecycle: Send + Sync {
+    /// `settings` were saved: rebuild the models, analysis and cameras on
+    /// them. Resolves once the new runtime serves, or with the reason it
+    /// could not start, by which time the previous settings run again and
+    /// are stored again over `settings`. The implementation does both
+    /// whether or not the caller still waits.
+    async fn settings_changed(&self, settings: RuntimeSettings)
+    -> Result<(), CameraLifecycleError>;
+}
+
+/// Inert [`CameraLifecycle`] and [`SettingsLifecycle`] for tests and tools
+/// that exercise the API without a running camera runtime.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopCameraLifecycle;
 
 #[async_trait]
 impl CameraLifecycle for NoopCameraLifecycle {
-    async fn camera_added(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
-        Ok(())
-    }
-    async fn camera_updated(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
+    async fn camera_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
     async fn camera_removed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
-    async fn camera_zones_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
+}
+
+#[async_trait]
+impl SettingsLifecycle for NoopCameraLifecycle {
+    async fn settings_changed(
+        &self,
+        _settings: RuntimeSettings,
+    ) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
 }
 
-/// Mutable dependencies available to GraphQL resolvers.
-#[derive(Clone)]
-pub struct GraphQLContext {
+/// The dependencies API handlers read.
+pub struct ApiContext {
     pub repositories: Repositories,
-    pub event_bus: Arc<dyn EventBus>,
-    pub hls_registry: HlsRegistry,
-    /// Absolute URL prefix to use when materializing client-facing URLs
-    /// (e.g. `liveStream(cameraId)`).
+    /// Absolute URL prefix for client-facing URLs (the HLS playlists a
+    /// camera's live and timeline resources point at).
     pub public_origin: Url,
-    /// Face-match index. The `enrollFace` / `deleteFaceIdentity` mutations
-    /// call [`FaceMatcher::refresh`] on this handle after committing so a
-    /// just-enrolled (or just-deleted) identity is visible to matching without
-    /// a restart (cv/face.md freshness contract).
+    /// Face-match index. Enrolling or deleting a face calls
+    /// [`FaceMatcher::refresh`] after committing, so the change is visible to
+    /// matching without a restart (cv/face.md freshness contract).
     pub matcher: Arc<dyn FaceMatcher>,
-    /// Runtime camera registry handle. The camera mutations call it after
-    /// their DB write commits so an added / updated / removed camera takes
-    /// effect live instead of waiting for a restart (server/wiring.md).
+    /// The server's reconciler, driven after each camera write commits.
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
-    /// PTZ command backend. The PTZ mutations and the `ptzPresets` query
-    /// translate onto it; the server implements it over the ONVIF client
-    /// (api/graphql.md PTZ, stream/onvif.md); tests use a stub or
-    /// [`crate::NoPtzBackend`].
-    pub ptz: Arc<dyn PtzBackend>,
-    /// WS-Discovery backend behind the `discoverCameras` query; the server
-    /// implements it over `falcon_ingest::discovery`, tests use
-    /// [`crate::NoDiscovery`].
+    /// Rebuilds the runtime after a settings write commits.
+    pub settings_lifecycle: Arc<dyn SettingsLifecycle>,
+    /// Seals camera credentials under the master key (adr/0046).
+    pub credentials: CredentialSealer,
+    /// WS-Discovery behind `POST /api/discovery`.
     pub discovery: Arc<dyn DiscoveryBackend>,
-    /// The config file's per-camera zone lists (`cameras.<label>.zones`),
-    /// snapshotted at boot — configuration is immutable for the process
-    /// lifetime (configuration.md A1). `Camera.zones` falls back to this
-    /// when the camera has no `zones_json` override
-    /// (stream/recording.md precedence rule); cameras absent from the map
-    /// (runtime-added) have no config zones.
-    pub config_zones: Arc<std::collections::HashMap<CameraId, Vec<falcon_core::ZoneConfig>>>,
+    /// Live journal entries for the event stream (adr/0033).
+    pub feed: JournalFeed,
+    /// Clip export: inline clips and export jobs (adr/0042).
+    pub exports: Arc<dyn ClipExporter>,
+    /// Sends test notifications through the alert engine (adr/0043).
+    pub alerts: Arc<dyn AlertNotifier>,
+    /// Cancelled at shutdown; ends every open event stream so the host's
+    /// graceful drain is not held open by a connection that never finishes.
+    pub shutdown: CancellationToken,
+    /// Resolves credentials, and holds the login limiter and the first-run
+    /// setup token (adr/0005).
+    pub auth: Authn,
 }
 
-impl std::fmt::Debug for GraphQLContext {
+impl std::fmt::Debug for ApiContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GraphQLContext")
+        f.debug_struct("ApiContext")
             .field("public_origin", &self.public_origin.as_str())
             .finish_non_exhaustive()
     }
 }
 
-impl GraphQLContext {
-    /// The authenticated user attached to the current request, if any.
-    /// Resolvers that require a user should call [`require_user`] instead.
-    pub fn current_user<'a>(ctx: &'a async_graphql::Context<'_>) -> Option<&'a User> {
-        ctx.data::<User>().ok()
+/// The Kynos context every operation runs against.
+#[derive(Clone, Debug)]
+pub struct Api {
+    context: Arc<ApiContext>,
+    authn: Authn,
+}
+
+impl Api {
+    #[must_use]
+    pub fn new(context: ApiContext) -> Self {
+        let authn = context.auth.clone();
+        Self {
+            context: Arc::new(context),
+            authn,
+        }
+    }
+
+    /// The dependencies behind this context.
+    #[must_use]
+    pub fn context(&self) -> &Arc<ApiContext> {
+        &self.context
     }
 }
 
-/// Convenience for resolvers: returns the authenticated user or a
-/// `Forbidden`-shaped error.
-pub fn require_user<'a>(
-    ctx: &'a async_graphql::Context<'_>,
-) -> Result<&'a User, async_graphql::Error> {
-    ctx.data::<User>().map_err(|_| {
-        async_graphql::Error::new("authentication required")
-            .extend_with(|_, e| e.set("code", "UNAUTHENTICATED"))
-    })
+impl Provides<Arc<ApiContext>> for Api {
+    fn provide(&self) -> Arc<ApiContext> {
+        Arc::clone(&self.context)
+    }
 }
 
-/// Convenience: assert the user has a role.
-pub fn require_role(
-    ctx: &async_graphql::Context<'_>,
-    role: &str,
-) -> Result<(), async_graphql::Error> {
-    let user = require_user(ctx)?;
-    if user.has_role(role) {
-        Ok(())
-    } else {
-        Err(async_graphql::Error::new(format!("role `{role}` required"))
-            .extend_with(|_, e| e.set("code", "FORBIDDEN")))
+impl Authenticates<BearerAuth> for Api {
+    type Authenticator = Authn;
+
+    fn authenticator(&self) -> &Self::Authenticator {
+        &self.authn
+    }
+}
+
+impl Authenticates<SessionCookie> for Api {
+    type Authenticator = Authn;
+
+    fn authenticator(&self) -> &Self::Authenticator {
+        &self.authn
     }
 }

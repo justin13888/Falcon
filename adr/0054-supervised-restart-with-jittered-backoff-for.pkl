@@ -1,0 +1,50 @@
+amends "Adr.pkl"
+
+id = 54
+title = "Supervised restart with jittered backoff for workers and camera chains"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "Record 30 decides that panics unwind and are contained by supervised restart with jittered backoff, but not what is restarted, when, how fast, or what a task that cannot be made again does."
+  "Supervised tasks tripped process shutdown on an error or an early return, and a panic, under `panic = \"abort\"`, ended the process."
+  "A camera's chain is its supervisor, which reconnects, plus helper tasks; some helpers own a channel receiver or analysis state that exists once."
+}
+decision {
+  "Every process-wide worker is spawned with a factory that makes its task. A panic, an error or a return before shutdown restarts it after a delay; no worker failure triggers shutdown, which only a signal or a fatal boot step does."
+  "Restart delays start at 1 s, double to at most 60 s, and are jittered uniformly over the upper half, `[d/2, d]`. A task that ran 60 s or more before ending restarts from 1 s again."
+  "A camera supervisor treats a panic in its recorder or its stream pull as a failed session: it counts toward the camera's unhealthy threshold and reconnects. Its reconnect backoff is jittered the same way."
+  "Camera-chain tasks restart under the chain's own token. The analyzer and its feed share the chain's one analysis channel behind locks, so a fresh analyzer or feed made after a panic reads and sends on it where the dead one stopped."
+  "A restarted camera analyzer degrades `cv:camera:{id}` under the cause `analyzer-restart` until it has run 60 s without ending, and closes the review items its predecessor left open before writing its own."
+  "Every restart counts in `falcon_task_restarts_total{task, cause}`, `cause` one of `panic`, `error` and `exit`; a task that cannot be made again is logged at error level."
+}
+consequences {
+  "A failing worker no longer takes the process, and every camera, down with it; a worker failing for good restarts once a minute and logs each time instead."
+  "Nothing stops the process for a dead subsystem any more, so the restart counter and logs, not a crash loop, are how an operator sees one."
+  "A recording interrupted by a panic is not finalized and stays `active` until boot recovery or the chunk sweep reconciles it."
+  "State a task shares through a lock must stay consistent across a panic: `parking_lot` locks do not poison, so the code holding them must not leave half-made changes."
+}
+alternatives {
+  new {
+    option = "Keep tripping shutdown on a worker error and leave restarts to the orchestrator"
+    rejectedBecause =
+      "Every camera stops recording whenever any one worker fails, which record 30 rules out."
+  }
+  new {
+    option = "Restart without jitter"
+    rejectedBecause =
+      "Tasks that fail together, on a database or storage outage, retry together and hammer the shared dependency in step."
+  }
+  new {
+    option =
+      "Make a camera's analyzer once and leave it down after a panic until the chain is rebuilt"
+    rejectedBecause =
+      "An events-mode camera's review items would stop for good while it looked healthy, discarding every new chunk."
+  }
+  new {
+    option = "Rebuild the whole camera chain when any of its helpers panics"
+    rejectedBecause =
+      "It restarts the recording, a recording boundary, for a failure in analysis that recording does not depend on."
+  }
+}
+issues { 31 }
+tags { "reliability" }

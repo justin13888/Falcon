@@ -1,0 +1,68 @@
+amends "Adr.pkl"
+
+id = 43
+title = "Alert rule evaluation, delivery outbox and webhook signatures"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "Record 4 decides built-in alerting over SSE, UnifiedPush and signed webhooks through a retrying outbox, and leaves open what raises an alert, when, and how a delivery is signed and retried."
+  "Review items (record 38) are the events a person reviews, but nothing published them on the bus."
+  "No time zone database is compiled in (record 23), so a schedule cannot name a zone."
+  "Replicas share one database (record 37), and a delivery must not be sent twice by two of them."
+  "Crates reach one another only through falcon-core ports (record 29)."
+}
+decision {
+  "Only review items raise notifications. Analysis writes them through `PublishingReviewSink`, which publishes each write on the bus, and every write is evaluated, so an item that later gains a label or turns into an alert can still match."
+  "A rule filters by cameras, labels, zones and severities, each matching when empty or when any value matches, fires only in the arming modes it lists, and may name only cameras its owner is granted (record 39)."
+  "Arming is one household setting: home, away or off, set by hand, plus a weekly schedule of transitions. The mode in force is whichever came last. Off disarms every rule. A fresh install is away with no schedule."
+  "A time of day is minutes after local midnight at a fixed UTC offset; a client moves the offset when daylight saving changes."
+  "A user hears of a review item once, through their oldest matching rule; dedup is a unique (user, review item) row. Cooldown is per rule and camera, read from the stored notifications."
+  "A user's grants are read again for every item, and a rule on a camera they may no longer see stays silent."
+  "Quiet hours, a daily window that may wrap midnight, mark a notification quiet: it is still recorded, streamed and sent to webhooks, but not pushed to phones."
+  "A notification is recorded with one pending delivery per channel in one transaction, then published on the bus, which carries it to SSE clients through the event journal; an SSE alert event reaches only its owner."
+  "A webhook is a JSON POST signed `X-Falcon-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 over \"<t>.<body>\">` with a 32-byte secret the server generates and shows once; a receiver should refuse a stale `t`."
+  "A UnifiedPush message is compact plain JSON (title, body, ids) POSTed to the user's endpoint on a self-hosted distributor, with `Urgency` high, or low when quiet. It is not RFC 8291 encrypted."
+  "The outbox claims a due delivery with a 60 s lease. A 2xx delivers. 408, 425, 429, 5xx and network failures retry after 10 s, doubling to at most 1 h, for 10 attempts. Any other answer fails at once."
+  "A test notification's delivery gets one attempt and is never retried, and the outbox reads rules' deliveries before test ones, so test notifications, which any viewer may send, never wait ahead of a real alert."
+  "Redirects are not followed. Notifications and their deliveries are kept 30 days."
+  "Any account manages its own rules, UnifiedPush channels and test notification with `view`. A webhook channel needs `admin`. Setting arming needs `operate`."
+  "falcon-alerts depends on falcon-core alone; falcon-server wires it and hands its engine to the API for test notifications."
+}
+consequences {
+  "Every replica evaluates the review items its own analysis publishes and drains the shared outbox; the dedup row and the claim lease keep that to one notification and one attempt at a time."
+  "A delivery can be sent twice if a worker stalls past its 60 s lease, so a webhook receiver should treat `X-Falcon-Delivery` as an idempotency key."
+  "A UnifiedPush distributor reads the message, which is why it must be self-hosted; only titles and ids travel, never images."
+  "iOS has no UnifiedPush and no background push without APNs: an iOS client is alerted only while it holds the event stream open."
+  "Any viewer can make the server POST to a URL they choose through a UnifiedPush channel; without redirects, and with only the status kept, nothing but the status comes back."
+  "A schedule stays an hour off for a day if nobody moves the offset at a daylight-saving change."
+  "Review items and notifications join the event journal, so the stream and its 24 h replay carry them."
+}
+alternatives {
+  new {
+    option = "Evaluate rules on detections rather than review items"
+    rejectedBecause =
+      "A detection fires per label and debounce window, while a review item is the one event a person reviews; alerting on it matches what the user is asked to look at."
+  }
+  new {
+    option = "Store schedules with IANA time zone names"
+    rejectedBecause =
+      "It needs a time zone database compiled in or read from the host (record 23), for a correction a client can make by moving the offset."
+  }
+  new {
+    option = "Encrypt UnifiedPush messages with RFC 8291"
+    rejectedBecause =
+      "It needs keys from each client app and an ECDH and HKDF stack for a distributor the user already runs; the message holds no footage."
+  }
+  new {
+    option = "Deliver straight from the engine without an outbox"
+    rejectedBecause =
+      "A receiver down for a minute would lose the notification, and a crash between recording and sending would lose it silently."
+  }
+  new {
+    option = "Per-user arming"
+    rejectedBecause =
+      "Home and away describe the household, and every rule already names the modes it fires in."
+  }
+}
+issues { 42 }
+tags { "alerts" }

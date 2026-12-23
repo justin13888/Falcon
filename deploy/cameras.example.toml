@@ -1,0 +1,142 @@
+# Example `falcon config import` file (adr/0046): cameras and runtime
+# settings to move into the database the bootstrap configuration names.
+#
+#   falcon --config falcon.toml config import cameras.toml
+#
+# Each settings section present replaces that section of the stored
+# settings; one absent is left alone. Each camera is created or updated by
+# its `id`. A camera's password is read once, at import, from the variable
+# `password_env` names and sealed under the master key; it is never written
+# in clear. A running server applies the import within ten seconds. After
+# importing, manage both through the API (/api/cameras, /api/settings).
+
+# RTSP ingest tuning (docs/stream/ingest.md). Defaults shown; each RTSP
+# setup phase gets connect_timeout, read_timeout bounds inter-frame silence,
+# and up to max_consecutive_invalid_frames corrupt frames are skipped before
+# the session restarts.
+# [ingest]
+# connect_timeout = "10s"
+# read_timeout = "30s"
+# max_consecutive_invalid_frames = 30
+
+# CPU-first analysis (adr/0011, adr/0012): each camera's substream is
+# decoded continuously and sampled at analysis_fps; only regions with
+# motion run the detector, on a pool of inference_threads cores (0 = every
+# core but one).
+[detection]
+enabled = true
+analysis_fps = 5.0
+confidence_threshold = 0.45
+model_path = "/app/models/yolo11n.onnx" # bundled in the image (adr/0055)
+input_size = 320
+# execution_provider = "auto"   # auto | openvino | cpu
+# openvino_device = "AUTO"      # CPU | GPU (Intel iGPU) | AUTO
+# inference_threads = 0
+# max_batch = 4
+# max_regions_per_frame = 3
+# decode_failure_threshold = 10  # consecutive decode failures before cv:camera:{id} degrades
+
+[face]
+enabled = true
+match_threshold = 0.55
+detector_confidence = 0.5
+# Not in the image (adr/0055): `falcon models fetch --dir /app/models
+# --model scrfd-500m --model arcface-mbf` installs them. Their license is
+# non-commercial research use only.
+detector_model_path = "/app/models/scrfd-500m.onnx"
+embedder_model_path = "/app/models/arcface-mbf.onnx"
+
+# Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
+# cameras have no microphone, and audio recording is legally restricted in
+# many jurisdictions in ways video is not — opting in is a deliberate act.
+# With `enabled = true`, cameras' RTSP audio is demuxed, recorded as a
+# passthrough fMP4 track, and classified (YAMNet) into four pinned classes:
+# sharp_sound, alarm, glass_break, speech.
+[audio]
+enabled = false
+model_path = "/app/models/yamnet.onnx"
+# model_sha256 = "<lowercase hex sha-256, verified at startup>"
+confidence_threshold = 0.60
+# max_batch = 9            # most 0.96 s windows, across cameras, in one YAMNet run
+event_debounce = "30s"
+trigger_recording = true                                  # a qualifying sound forces the motion gate open...
+trigger_classes = ["sharp_sound", "alarm", "glass_break"] # ...for these classes (never speech by default)
+trigger_cooldown = "30s"
+
+# [cameras.front_door]
+# id = "0192f7b8-7c80-7000-8000-000000000001"
+# name = "Front door"
+# url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
+# Credentials never ride in the URL: the username, and the variable the
+# password is read from at import.
+# username = "viewer"
+# password_env = "FRONT_DOOR_PASSWORD"
+# The H.264 substream (about 640x360) motion and object detection analyse.
+# Without one, analysis sees only the main stream's keyframes.
+# substream_url = "rtsp://mediamtx:8554/cam_sub"
+# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables ONVIF (docs/configuration.md)
+# Subscribe to the camera's ONVIF pull-point events and gate recording on
+# the motion it reports (docs/stream/recording.md). Requires onvif_url.
+# onvif_events = true
+# What triggers analysis (docs/configuration.md): "luma" (default),
+# "onvif" (decode and infer only while the camera reports motion) or
+# "both". "onvif" and "both" require onvif_events.
+# motion_source = "luma"
+# onvif_motion_hold_seconds = 5.0
+# onvif_max_alarm_seconds = 300.0   # 0 = a camera alarm never expires
+# transport = "tcp"
+# segment_duration_seconds = 2.0
+# Serve this camera as Low-Latency HLS (docs/stream/hls.md D1). Off by
+# default: turning it on changes the shape of every segment this camera
+# writes, and Falcon has no browser harness, so the format is verified
+# against the RFC and a demuxer rather than a real player. With it off the
+# camera serves a byte-identical plain HLS playlist and stores exactly the
+# segments it did before.
+# llhls = false
+# LL-HLS partial-segment target (docs/stream/hls.md). Lower for less
+# live-edge latency; parts are memory-only, so this never costs disk writes.
+# Has no effect unless `llhls = true`.
+# part_duration_seconds = 0.5
+# detection_enabled = true
+# face_enabled = true
+#
+# Recording mode, schedule and retention tiers (adr/0044). Every frame is
+# recorded; retention keeps it by mode: "continuous" keeps every chunk,
+# "motion" chunks with motion (plus pre/post-roll), "events" only chunks
+# overlapping a review item. Event footage is kept the longer of the two
+# day windows; 0 days keeps forever; quota_bytes = 0 is no quota. Defaults
+# shown; an imported camera always gets these, and one added through the
+# API without them records continuously and keeps footage forever.
+# [cameras.front_door.recording]
+# mode = "continuous"
+# continuous_days = 7
+# event_days = 30
+# quota_bytes = 0
+# pre_roll_seconds = 10
+# post_roll_seconds = 10
+# Weekly windows that switch the mode, in a fixed UTC offset (no DST).
+# [cameras.front_door.recording.schedule]
+# utc_offset = "+00:00"
+# [[cameras.front_door.recording.schedule.windows]]
+# days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+# start = "08:00"
+# end = "18:00"
+# mode = "motion"
+#
+# Named polygon motion zones (docs/stream/recording.md "Per-camera polygon
+# zones"): normalized [0, 1] coordinates, origin top-left; pixels outside
+# every zone are ignored. Omit for the default — one implicit zone covering
+# the whole frame at motion_sensitivity (0.02 unless overridden).
+# [[cameras.front_door.zones]]
+# name = "porch"
+# polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+# sensitivity = 0.015   # optional; inherits motion_sensitivity when absent
+# objects = ["person"]  # optional; labels that make a review item an alert
+# min_area = 0.01       # optional; smallest box counted, fraction of the frame
+# loitering_seconds = 5 # optional; time in the zone before an object counts
+#
+# Privacy masks (adr/0038): blanked in every analysis frame before motion
+# and inference; recorded footage is not masked.
+# [[cameras.front_door.masks]]
+# name = "neighbour"
+# polygon = [[0.0, 0.0], [0.3, 0.0], [0.3, 0.4], [0.0, 0.4]]

@@ -100,7 +100,7 @@ Owns line. This table is the authoritative map.
 | [storage/backends.md](storage/backends.md) | `falcon-storage/src/backend.rs` |
 | [storage/redundancy.md](storage/redundancy.md) | `falcon-storage/src/redundant.rs` |
 | [storage/encryption.md](storage/encryption.md) | `falcon-storage/src/encryption.rs`, `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs` |
-| [db/schema.md](db/schema.md) | `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs` |
+| [db/schema.md](db/schema.md) | `falcon-db/migrations/sqlite/*.sql`, `falcon-db/src/types.rs` |
 | [db/repositories.md](db/repositories.md) | `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs` |
 | [stream/ingest.md](stream/ingest.md) | `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs` (+ `ingest/h265.rs`, `ingest/tests.rs`), `falcon-stream/src/error.rs` |
 | [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/onvif.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`) |
@@ -115,21 +115,21 @@ Owns line. This table is the authoritative map.
 | [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`, `falcon-cv/tests/ort_retinaface_arcface.rs` |
 | [cv/models.md](cv/models.md) | `falcon-cv/src/model_store.rs` |
 | [cv/audio.md](cv/audio.md) | `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`, `falcon-cv/tests/ort_yamnet_inference.rs` |
-| [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/ptz.rs`, `falcon-api/src/discovery.rs` |
+| [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/discovery.rs` |
 | [api/auth.md](api/auth.md) | `falcon-api/src/auth.rs` |
 | [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
-| [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/ptz.rs`, `falcon-server/src/discovery_backend.rs` |
+| [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/discovery_backend.rs` |
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree with its npm `package-lock.json`, the SHA-256-pinned vendored assets under `falcon-server/ui/vendor/`, and the committed, embedded build output under `falcon-server/ui/dist/`) |
-| [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |
-| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`, `falcon-server/src/discover.rs`, `falcon-server/src/discover/*.rs` |
-| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` |
+| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/discover.rs`, `falcon-server/src/discover/*.rs` |
+| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/helm/falcon/*`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/*.rs`, every crate's `examples/*.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
-| [operations/reverse-proxy.md](operations/reverse-proxy.md) | `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance: reverse-proxy configurations |
+| [operations/reverse-proxy.md](operations/reverse-proxy.md) | `deploy/Caddyfile` (the compose edge) + operator guidance: fronting Falcon with a proxy or an ingress |
 | [operations/benchmarks.md](operations/benchmarks.md) | `falcon-bench/*`, `.github/workflows/nightly.yml` |
 | [operations/backup-restore.md](operations/backup-restore.md) | operator guidance: backup/restore + failure model + reliability targets (no source files) |
 | [operations/host-setup.md](operations/host-setup.md) | operator guidance: host sizing, filesystem choice, disk layout, encryption posture (no source files) |
 | [operations/camera-compatibility.md](operations/camera-compatibility.md) | operator and community guidance: the tested-camera program, report format, anti-fraud rules (no source files) |
 | [cameras/tested.md](cameras/tested.md) | the tested-camera data table (no source files) |
+| [reference/camera-report-v2.md](reference/camera-report-v2.md) | `falcon-cli/src/doctor.rs`, `falcon-cli/src/doctor/*.rs`, `falcon-cli/tests/doctor_fixtures.rs` |
 
 ## Keeping the docs true
 

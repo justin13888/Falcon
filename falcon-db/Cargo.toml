@@ -9,7 +9,8 @@ publish.workspace = true
 
 [features]
 default = []
-# Repository mocks; falcon-record's recorder tests consume them.
+# Repository mocks; falcon-record's recorder tests and falcon-server's key
+# provisioner tests consume them.
 mocks = ["dep:mockall"]
 
 [dependencies]
@@ -32,6 +33,8 @@ tempfile = { workspace = true }
 # Order-preservation property of the stored timestamp form (src/time.rs).
 proptest = { workspace = true }
 assert_matches = { workspace = true }
+# Camera settings carry substream and ONVIF URLs (repositories/camera.rs).
+url = { workspace = true }
 mockall = { workspace = true }
 # Asserts the WAL-checkpoint counters land with the labels the metrics
 # catalog pins (docs/core/observability.md).

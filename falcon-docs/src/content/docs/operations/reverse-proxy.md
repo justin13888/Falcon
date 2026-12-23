@@ -3,321 +3,113 @@ title: "Reverse proxy"
 status: draft
 ---
 
-**Owns:** `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance for fronting Falcon with a reverse proxy
-**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `observability.metrics_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
+**Owns:** `deploy/Caddyfile` (the compose edge) + operator guidance for fronting Falcon with a proxy or an ingress
+**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.trusted_proxies`, `server.ops_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
 
 ## Purpose
 
 Falcon binds plain HTTP and never terminates TLS
-([../api/http.md](../api/http.md) A1) — the trust chain is the reverse
-proxy's job. This runbook pins the two supported proxies with literal
-configurations covering the parts that are easy to get wrong: WebSocket
-upgrade for GraphQL subscriptions, buffering and caching for live HLS,
-rate limiting (which Falcon delegates here entirely,
-[../api/http.md](../api/http.md) D6), forwarded client-IP headers, and
-network policy for the unauthenticated surfaces.
+([../api/http.md](../api/http.md) A1). There is one blessed edge per
+deployment style (adr/0016): **Caddy** for compose, with automatic HTTPS,
+and an **Ingress or Gateway API route** on Kubernetes, rendered by the Helm
+chart ([deployment.md](deployment.md)). This guide pins what any edge must
+do and ships the compose one literally.
 
 ## Design
 
-### Invariants any proxy must satisfy
+### Invariants any edge must satisfy
 
-1. **`server.public_origin` = the proxy's external origin** (e.g.
+1. **`server.public_origin` = the edge's external origin** (e.g.
    `https://falcon.example.com`). Falcon materializes absolute HLS URLs
    from it; a mismatch produces playlists that point at the wrong host.
-2. **WebSocket upgrade on `GET /graphql`** (subprotocols
-   `graphql-transport-ws` / `graphql-ws`); the proxy's idle/read timeout
-   must exceed the subscription client's keepalive ping interval.
-3. **Live playlists (`/streams/*/…​.m3u8`) reach the client unbuffered and
-   uncached** — Falcon already sends `Cache-Control: no-cache`; the proxy
-   must not buffer the response or override the header. Segments
-   (`…​.m4s`) carry `max-age` and may be cached.
-4. **No proxy-added CORS headers.** Falcon owns CORS via
-   `server.cors_allow_origins` ([../api/http.md](../api/http.md)); a proxy
+2. **Long-held responses reach the client as they are written.** The SSE
+   event stream (`GET /api/events/stream`) and LL-HLS blocking playlist
+   reloads (`playlist.m3u8?_HLS_msn=…`) are held open until Falcon has
+   something to say. An edge that buffers them reimposes the latency they
+   exist to remove; its read timeout must exceed Falcon's 6 s
+   blocking-reload cap and, for SSE, the stream's keepalive interval.
+3. **No edge-added caching of live playlists, no edge-added CORS.**
+   Falcon sends `Cache-Control: no-cache` on playlists and owns CORS via
+   `server.cors_allow_origins` ([../api/http.md](../api/http.md)); an edge
    that injects `Access-Control-Allow-Origin: *` silently widens it.
-5. **Network policy for unauthenticated surfaces**: `/metrics` and
-   `/streams/*` are unauthenticated by design
-   ([../api/http.md](../api/http.md) A2). Expose `/streams/*` only if the
-   deployment accepts network-trusted stream access; keep `/metrics` off
-   the public origin — with `observability.metrics_bind` set, `/metrics`
-   is not even mounted on the public bind, and the ops port is simply not
-   proxied.
-6. **Rate limiting and connection caps are configured here, not in
-   Falcon** ([../api/http.md](../api/http.md) D6). Falcon applies none, so
-   an unfronted deployment has no flood protection at all. Worked
-   configurations below.
-7. **`X-Forwarded-For` must be set, and `server.trusted_proxies` must
-   name the proxy** ([../api/http.md](../api/http.md) A4), or client IPs
-   never appear in Falcon's audit and auth-failure logs. See the
-   forwarded-headers section.
-8. **LL-HLS is live, so these two are requirements rather than advice**
-   ([../stream/hls.md](../stream/hls.md) D1):
-   - **Response buffering must be off on the playlist route.** A blocking
-     reload (`playlist.m3u8?_HLS_msn=…`) is a long-held GET the server
-     answers the instant a part is published. A buffering proxy holds that
-     response until it decides it is complete, which hands back exactly the
-     latency the blocking reload removes. The unbuffered-playlist rule
-     above is what enforces this; it is no longer merely a nicety.
-   - **The client-facing listener should speak HTTP/2.** A low-latency
-     player keeps a blocking playlist reload parked *while* fetching parts,
-     so it needs more concurrent requests per camera than HTTP/1.1's
-     per-origin connection limit comfortably gives — and a wall view
-     multiplies that by every tile.
+   Segments (`…​.m4s`) carry `max-age` and may be cached.
+4. **The ops listener is never proxied.** `/metrics` is served only on
+   `server.ops_bind` (default `:9464`), unauthenticated by design
+   ([../api/http.md](../api/http.md) A2). Scrape it on the private network;
+   the chart's NetworkPolicy admits it from the release's namespace unless
+   told otherwise.
+5. **`X-Forwarded-For` reaches Falcon from an address
+   `server.trusted_proxies` names** ([../api/http.md](../api/http.md) A4),
+   or client IPs never appear in Falcon's audit and sign-in-failure logs.
+6. **The client-facing listener should speak HTTP/2.** A low-latency
+   player keeps a blocking playlist reload parked while fetching parts, so
+   it needs more concurrent requests per camera than HTTP/1.1's
+   per-origin connection limit gives. Caddy and every current ingress
+   controller do this by default.
 
-   Proxy read timeouts must also exceed Falcon's own 6 s blocking-reload
-   cap, or the proxy severs a request the server was about to answer. The
-   shipped nginx configuration's 60 s default is far clear of it.
+### Caddy (compose)
 
-### nginx
+`deploy/Caddyfile` is mounted by `deploy/compose.yaml`'s `caddy` service.
+**The listing below is the normative copy and the file ships it
+byte-identically**; a change to one is a change to both, doc first.
 
-One file for `/etc/nginx/conf.d/falcon.conf` — conf.d files are included
-at `http` level, so the zones, the upstream, and the `server` block that
-consumes them all live in it. **The listing below is the normative copy;
-`deploy/nginx/falcon.conf` ships it byte-identically** and the compose
-stack's `proxy` service loads it (mounted over `/etc/nginx/conf.d/`,
-published as `http://localhost:8080` —
-[deployment.md](deployment.md)), so the configuration is exercised, not
-just documented. A change to one is a change to both, doc first
-([../README.md](../README.md)). Copying it to a same-host install takes
-two substitutions, both marked in comments: the upstream `server` line
-(`127.0.0.1:3000` instead of the compose service name) and the production
-TLS listener.
-
-```nginx
-# Falcon reverse proxy — the shipped copy of the canonical nginx
-# configuration in docs/operations/reverse-proxy.md (the doc's listing is
-# normative and the two are kept identical; docs/README.md: the document
-# wins). The compose stack's `proxy` service mounts this directory over
-# /etc/nginx/conf.d/ and publishes the listener as http://localhost:8080.
+```text
+# Falcon's compose edge (adr/0016): Caddy terminates TLS, with automatic
+# HTTPS, and proxies plain HTTP to Falcon on the compose network. The
+# normative copy of this file is the listing in
+# docs/operations/reverse-proxy.md; a change to one is a change to both.
 #
-# Written to be copied: for a same-host install change the one `server`
-# line in the upstream block to 127.0.0.1:3000, and terminate TLS by
-# swapping the listener as commented in the server block.
-
-# --- http {} level -----------------------------------------------------
-# conf.d files are included at http level, so zones and the upstream are
-# valid here.
-
-# Falcon's plain-HTTP bind (api/http.md A1). The compose stack resolves
-# the service name; a same-host install uses 127.0.0.1:3000. Upstream
-# keepalive absorbs HTTP/1.1's connection-per-request cost on the segment
-# path (reverse-proxy.md D3); it needs `proxy_http_version 1.1` and a
-# cleared `Connection` header in every location that proxies.
-upstream falcon_backend {
-    server falcon:3000;
-    keepalive 32;
-}
-
-# Two independent request-rate buckets. They are separate on purpose: API
-# calls are human-paced, segment fetches are machine-paced (see below).
-limit_req_zone  $binary_remote_addr zone=falcon_api:10m  rate=10r/s;
-limit_req_zone  $binary_remote_addr zone=falcon_hls:10m  rate=50r/s;
-# Concurrent connections per client IP. Sized for a browser opening several
-# players plus a subscription socket, not for one tab.
-limit_conn_zone $binary_remote_addr zone=falcon_conn:10m;
-
-limit_req_status  429;
-limit_conn_status 429;
-# Log rejections at warn so they are visible without being noise at info.
-limit_req_log_level warn;
-
-# --- server {} ---------------------------------------------------------
-server {
-    # The compose stack terminates plain HTTP — it is a dev stack
-    # (deployment.md D2) and ships no certificate material. Production
-    # terminates TLS here instead (api/http.md A1):
-    #     listen 443 ssl;
-    #     http2 on;
-    #     ssl_certificate     /etc/nginx/tls/falcon.crt;
-    #     ssl_certificate_key /etc/nginx/tls/falcon.key;
-    listen 80;
-    # Sole (therefore default) vhost: serves any Host. Set your hostname
-    # here when this server block is not the only one.
-    server_name _;
-
-    # 64 concurrent connections per client IP across the whole vhost.
-    limit_conn falcon_conn 64;
-
-    # GraphQL POST bodies are documents, not uploads (api/http.md A3).
-    client_max_body_size 1m;
-
-    # GraphQL: POST queries/mutations and WebSocket subscriptions share the
-    # route. `Upgrade`/`Connection` enable the WS handshake; the read
-    # timeout only needs to outlast the graphql-transport-ws ping interval.
-    location /graphql {
-        # 10 r/s sustained, absorbing bursts of 20 without delaying them.
-        # `nodelay` matters: a UI that fires several queries on page load
-        # must not be queued behind the bucket.
-        limit_req zone=falcon_api burst=20 nodelay;
-
-        proxy_pass http://falcon_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 300s;
-    }
-
-    # Live playlists: deliver immediately, never buffer or cache. Playlist
-    # reloads run at roughly one per target duration per player, so they
-    # ride the HLS bucket, not the API one.
-    location ~ ^/streams/.+\.m3u8$ {
-        limit_req zone=falcon_hls burst=100 nodelay;
-
-        proxy_pass http://falcon_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_buffering off;
-    }
-
-    # Segment fetches: high rate by nature — one request per segment per
-    # player, multiplied by every tile in a wall view, and a seek issues a
-    # burst of them. A generous bucket with a large burst. Segments carry
-    # `max-age` and may be cached; nothing here overrides that.
-    location ~ ^/streams/.+\.(m4s|mp4)$ {
-        limit_req zone=falcon_hls burst=200 nodelay;
-
-        proxy_pass http://falcon_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # Health probes: never rate-limited. A limiter that 429s the liveness
-    # probe manufactures the outage it was installed to prevent.
-    location /health/ {
-        proxy_pass http://falcon_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-    }
-
-    # Everything else (playground when enabled, ops UI). No proxy-added
-    # CORS headers anywhere: Falcon owns CORS via server.cors_allow_origins.
-    location / {
-        limit_req zone=falcon_api burst=20 nodelay;
-
-        proxy_pass http://falcon_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
+# FALCON_DOMAIN names the site. A public DNS name gets a certificate from
+# Let's Encrypt (ports 80 and 443 must reach this host); `localhost`, the
+# default, gets one from Caddy's own local CA, which browsers do not trust
+# until it is installed.
+{$FALCON_DOMAIN:localhost} {
+	# Falcon serves the ops UI, the REST API, the SSE event stream and HLS
+	# on its main listener. /metrics lives only on the ops listener, which
+	# is never proxied (api/http.md A2).
+	reverse_proxy falcon:3000 {
+		# Flush every write at once: the SSE event stream and LL-HLS
+		# blocking playlist reloads are long-held responses whose bytes
+		# must reach the player the instant Falcon writes them.
+		flush_interval -1
+	}
+	# Caddy sets X-Forwarded-For to the connecting client and ignores one
+	# the client sent (no `trusted_proxies` here), so Falcon sees a
+	# one-entry chain it can trust from this hop alone.
+	# No CORS headers and no response caching: Falcon owns both.
 }
 ```
 
-### Traefik
+Caddy has no response timeout by default and proxies with upstream
+keepalive, so invariants 2 and 6 need nothing more. Compose trusts the
+network Caddy connects from by pinning it (`172.29.0.0/16`) and setting
+`FALCON_SERVER__TRUSTED_PROXIES` to match.
 
-File-provider dynamic configuration (`falcon.yml`), Falcon on
-`127.0.0.1:3000`; Traefik handles WebSocket upgrades transparently:
+### Kubernetes (Ingress or Gateway API)
 
-```yaml
-http:
-  routers:
-    # Segment + playlist fetches: matched first (higher priority) so they
-    # get the streaming bucket rather than the API one.
-    falcon-hls:
-      rule: "Host(`falcon.example.com`) && PathPrefix(`/streams/`)"
-      priority: 200
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [falcon-hls-ratelimit, falcon-inflight]
-      service: falcon
-    # Health probes: no rate limit, no connection cap.
-    falcon-health:
-      rule: "Host(`falcon.example.com`) && PathPrefix(`/health/`)"
-      priority: 300
-      entryPoints: [websecure]
-      tls: {}
-      service: falcon
-    falcon-api:
-      rule: "Host(`falcon.example.com`)"
-      priority: 100
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [falcon-api-ratelimit, falcon-inflight]
-      service: falcon
+The chart ([deployment.md](deployment.md)) renders either an `Ingress`
+(`ingress.enabled`) or a Gateway API `HTTPRoute` (`httpRoute.enabled`),
+for the main port only; TLS is the ingress controller's or the Gateway's.
+What the chart cannot set for you, because it is controller-specific:
 
-  middlewares:
-    # 10 r/s average, burst 20 — matches the nginx API bucket.
-    falcon-api-ratelimit:
-      rateLimit:
-        average: 10
-        burst: 20
-        period: 1s
-        sourceCriterion:
-          ipStrategy:
-            # Number of trusted proxies in front of Traefik. 0 (default)
-            # means the direct peer is the client.
-            depth: 0
-    # 50 r/s average, burst 200 — segment fetches are machine-paced.
-    falcon-hls-ratelimit:
-      rateLimit:
-        average: 50
-        burst: 200
-        period: 1s
-        sourceCriterion:
-          ipStrategy:
-            depth: 0
-    falcon-inflight:
-      inFlightReq:
-        amount: 64
-        sourceCriterion:
-          ipStrategy:
-            depth: 0
+- **Buffering and timeouts** (invariant 2): turn response buffering off
+  and raise the read timeout for the Falcon route through your
+  controller's annotations (`ingress.annotations`) or, for a Gateway,
+  `httpRoute.timeouts` (`request: 0s` disables the request timeout).
+- **Trusted proxies** (invariant 5): set `trustedProxies` to the CIDR the
+  controller's pods connect from (often the pod CIDR). Until then every
+  request logs the controller's address.
 
-  services:
-    falcon:
-      loadBalancer:
-        servers:
-          - url: "http://127.0.0.1:3000"
-        # Flush streamed responses promptly so live playlists and the
-        # long-held LL-HLS blocking reloads are not held back by buffering
-        # (../stream/hls.md "Blocking playlist reload").
-        responseForwarding:
-          flushInterval: 100ms
-```
+### Request-rate limiting
 
-Traefik sets `X-Forwarded-*` by default and appends to
-`X-Forwarded-For`, so no extra header configuration is needed — but see
-the forwarded-headers section for `entryPoints.*.forwardedHeaders`, which
-governs whether Traefik *trusts* an inbound `X-Forwarded-For` from
-whatever is in front of *it*.
-
-Container deployments express the same routers/middlewares via Docker
-labels; the invariants are identical.
-
-### Rate-limit design notes
-
-The numbers above are a starting point, not a law — tune them against
-`falcon_http_requests_total` ([../core/observability.md](../core/observability.md)).
-What is *not* tunable is the shape:
-
-- **Two buckets, never one.** A GraphQL query and an HLS segment fetch
-  have request rates that differ by an order of magnitude. A wall view of
-  16 cameras with 2 s segments issues ~8 segment requests/s steadily from
-  a single browser, and a seek issues a burst of them; the same client
-  makes a handful of API calls per minute. Metering both from one bucket
-  forces a choice between a limit so high it protects nothing and a limit
-  so low it breaks playback — and the failure is silent video stalls, not
-  a visible error.
-- **Health endpoints are exempt.** 429ing `/health/live` makes the
-  container healthcheck fail ([deployment.md](deployment.md) D5) and
-  restarts a perfectly healthy server. Do not put a limiter in front of a
-  probe whose failure triggers a restart.
-- **`nodelay` / burst, not queueing.** Queued requests hold a connection
-  and a worker; for an interactive UI, rejecting excess is better than
-  delaying it.
-- **Per-IP keying is coarse behind NAT.** A site behind one egress IP is
-  one bucket. Raise the limits or key on an authenticated identity at the
-  proxy if that bites — Falcon offers no help here, by [../api/http.md](../api/http.md) D6.
+Neither shipped edge limits request rates (adr/0041). Credential guessing
+is bounded inside Falcon by the sign-in throttle (`auth.login_max_failures`
+per `auth.login_window`, adr/0039); everything else is authenticated. An
+operator who wants flood protection adds it at the edge: a Caddy build
+with a rate-limit module, or the ingress controller's own limits. If you
+do, keep two buckets (API calls are human-paced, HLS fetches machine-paced
+— a 16-tile wall view issues several segment requests per second from one
+browser) and never limit the probes.
 
 ### Forwarded headers and client IP
 
@@ -325,13 +117,10 @@ Falcon **does** consume `X-Forwarded-For`, gated on a trusted-proxy
 allowlist ([../api/http.md](../api/http.md), `client_ip`). The operator's
 side of that contract:
 
-1. **The proxy must set `X-Forwarded-For`, appending rather than
-   replacing.** nginx: `proxy_set_header X-Forwarded-For
-   $proxy_add_x_forwarded_for` (in every `location` that proxies —
-   omitting it in one location silently blanks the client IP for those
-   routes). Traefik: default behavior, nothing to configure.
-2. **Set `server.trusted_proxies` to the CIDR(s) the proxy connects
-   from.** It is a list of CIDR strings, default **`[]`**, and empty means
+1. **The edge must set `X-Forwarded-For`.** Caddy and ingress controllers
+   do so by default.
+2. **Set `server.trusted_proxies` to the CIDR(s) the edge connects from.**
+   It is a list of CIDR strings, default **`[]`**, and empty means
    `X-Forwarded-For` is ignored entirely. Same-host proxy:
 
    ```toml
@@ -339,94 +128,60 @@ side of that contract:
    trusted_proxies = ["127.0.0.1/32", "::1/128"]
    ```
 
-   Proxy on a container network: use that network's subnet — the shipped
-   compose stack pins its network to `172.28.0.0/16` and sets
-   `FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'` to match
+   Compose pins its network to `172.29.0.0/16` and sets
+   `FALCON_SERVER__TRUSTED_PROXIES: '["172.29.0.0/16"]'`
    (`deploy/compose.yaml`; figment parses the bracketed env value as a
-   list). A CIDR that fails to parse is a **startup** error, not a
-   silently dropped rule.
+   list); the chart takes `trustedProxies`. A CIDR that fails to parse is
+   a **startup** error, not a silently dropped rule.
 3. **Until step 2 is done, client IPs do not appear anywhere.**
-   Auth-failure logs ([../api/auth.md](../api/auth.md)) and admin-mutation
-   audit entries ([../api/graphql.md](../api/graphql.md)) will record the
-   proxy's address for every request — every failed login in the audit
-   trail looks like it came from `127.0.0.1`. This is the default and it
-   is deliberately fail-closed: believing an unvetted header is worse than
+   Sign-in-failure logs ([../api/auth.md](../api/auth.md)) and audit
+   entries record the edge's address for every request. This default is
+   deliberately fail-closed: believing an unvetted header is worse than
    logging a useless one.
 
-**The spoofing risk, plainly.** `X-Forwarded-For` is a client-settable
-header. If your proxy forwards a client-supplied `X-Forwarded-For`
-unfiltered — nginx `$proxy_add_x_forwarded_for` *appends to whatever the
-client sent* — then a client that sends `X-Forwarded-For: 10.9.9.9`
-produces `10.9.9.9, <real-ip>` at Falcon. Falcon's rightmost-untrusted-hop
-rule ([../api/http.md](../api/http.md)) is what defends against this: it
-walks right to left and takes the first non-trusted entry, so the attacker's
-prepended value is discarded and the real peer wins. That defense holds
-**only if `trusted_proxies` lists exactly the proxies you actually run**.
-Listing a broad range (`0.0.0.0/0`, or a cloud provider's whole netblock)
-hands every client the ability to write arbitrary addresses into the
-security log. If the proxy is directly internet-facing and you want
-belt-and-braces, have it replace rather than append:
-`proxy_set_header X-Forwarded-For $remote_addr`.
+**The spoofing risk, plainly.** `X-Forwarded-For` is client-settable. An
+edge that appends to a client-supplied header hands Falcon
+`<forged>, <real-ip>`; Falcon's rightmost-untrusted-hop rule
+([../api/http.md](../api/http.md)) discards the forged entry **only if
+`trusted_proxies` lists exactly the proxies you run**. Listing a broad
+range (`0.0.0.0/0`, a cloud provider's netblock) lets every client write
+arbitrary addresses into the security log. Caddy without its own
+`trusted_proxies` replaces the client's header rather than appending to
+it, which removes the question for compose.
 
-Falcon never uses the resolved client IP for an authorization or
-rate-limit decision ([../api/http.md](../api/http.md) D7), so the worst
-case of a misconfigured allowlist is wrong log fields — not wrong access.
+Falcon never uses the resolved client IP for an authorization decision
+([../api/http.md](../api/http.md) D7), so the worst case of a
+misconfigured allowlist is wrong log fields — not wrong access.
 
 ## Decisions
 
-- **D1 — Exactly two supported proxies: nginx and Traefik.** Each
-  documented proxy is a support surface that must stay tested against the
-  invariants above, so the list is deliberately minimal and covers the two
-  real deployment styles: nginx for static-config, raw-performance setups;
-  Traefik for dynamic container environments (label-based discovery,
-  built-in ACME). **Caddy rejected**: it occupies the middle ground where
-  either neighbor is strictly better — nginx beats it on raw performance
-  and Traefik on dynamic-container ergonomics. Other proxies generally
-  work if they satisfy the invariants, but configurations for them are
-  neither shipped nor tested ([../philosophy.md](../philosophy.md) T4).
+- **D1 — One edge per deployment style: Caddy for compose, Ingress or
+  Gateway API on Kubernetes** (adr/0016). Every shipped proxy
+  configuration is a support surface that must stay tested against the
+  invariants, so there is exactly one per style. Caddy wins compose
+  because automatic HTTPS removes the certificate step entirely.
+  Rejected: shipping nginx and Traefik examples (two configurations to
+  keep correct, neither exercised by the deployment itself).
 - **D2 — No in-process TLS, permanently.** Terminating TLS in Falcon would
   add certificate management, reload logic, and an ACME client to a
-  single-binary surveillance server — jobs the proxy ecosystem already
-  does better ([../philosophy.md](../philosophy.md) T1; assumption pinned
-  as [../api/http.md](../api/http.md) A1). Rejected: rustls listener +
-  ACME integration.
-- **D3 — The HTTP protocol boundary: Falcon speaks plain HTTP/1.1 and
-  negotiates nothing.** The browser negotiates with the proxy; the proxy
-  speaks plain HTTP to Falcon over a trusted hop (A1). Therefore:
-  **HTTP/2, h2c, QUIC, and HTTP/3 are the proxy's business, permanently.**
-  Both supported proxies already terminate them — nginx `http2 on` /
-  `listen 443 quic`, Traefik `http3` on the entrypoint — and enabling
-  HTTP/3 for clients requires no change in Falcon whatsoever. This is the
-  written answer to "should Falcon support HTTP/3": **no, and the feature
-  is already available to every deployment via the proxy.** Rationale:
-  ALPN and QUIC belong to the same layer as TLS, which D2 already places
-  outside the binary; adding an h2c or QUIC listener would import
-  connection-multiplexing and congestion-control surface into a
-  surveillance recorder to serve one loopback hop that has no packet loss
-  and no head-of-line problem worth solving. The one real consequence —
-  HTTP/1.1's connection-per-request cost on the segment path — is absorbed
-  by proxy upstream keepalive. Rejected: an h2c upstream listener
-  (measurable only under synthetic load, real complexity), and a QUIC
-  listener (a second full protocol stack, a second TLS story, in direct
-  contradiction of D2).
+  surveillance server — jobs the edge already does
+  (adr/0016; [../api/http.md](../api/http.md) A1).
+- **D3 — The HTTP protocol boundary.** Falcon's listener speaks HTTP/1.1
+  and cleartext HTTP/2 with prior knowledge (h2c); TLS, ALPN, QUIC and
+  HTTP/3 are the edge's business, permanently (adr/0016). Enabling HTTP/3
+  for clients needs no change in Falcon. Rejected: a QUIC listener (a
+  second protocol stack and a second TLS story, contradicting D2).
 
 ## Assumptions
 
-- **A1** — The proxy and Falcon share a trusted network segment (same
-  host or private network); the plain-HTTP hop is not exposed.
+- **A1** — The edge and Falcon share a trusted network segment (same
+  host, compose network or cluster network); the plain-HTTP hop is not
+  exposed.
 - **A2 — Falcon consumes `X-Forwarded-For`, gated on
-  `server.trusted_proxies`.** *(Reverses the previous A2, which assumed it
-  never did.)* Client IPs reach Falcon's audit and auth-failure logs only
-  when the proxy sets the header **and** the allowlist names the proxy's
-  address; the default `[]` means the header is ignored and the proxy's
-  own address is logged. The rightmost-untrusted-hop parse
-  ([../api/http.md](../api/http.md)) assumes an append-style chain (A4
-  there), which is what both documented proxies produce.
-- **A3** — Rate-limit values in the worked examples are a starting point
-  sized for a small-to-mid deployment (tens of cameras, a handful of
-  concurrent operators), not a tuned production profile. An operator with
-  a wall view of many tiles or a large user count is expected to raise
-  them against observed `falcon_http_requests_total` rates.
+  `server.trusted_proxies`.** Client IPs reach Falcon's logs only when the
+  edge sets the header **and** the allowlist names the edge's address; the
+  default `[]` means the header is ignored and the edge's own address is
+  logged.
 
 ## Current deviations
 

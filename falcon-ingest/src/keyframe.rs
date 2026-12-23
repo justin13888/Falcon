@@ -39,7 +39,7 @@ pub struct KeyframeNotice {
     /// Annex-B framed access unit.
     pub payload: Bytes,
     /// The keyframe's presentation timestamp, copied from the frame. Media
-    /// time, not wall clock: the motion gate's verdict rendezvous and
+    /// time, not wall clock: the motion gate's late-motion report and
     /// cooldown arithmetic key on it ([stream/recording] `LumaDeltaGate`),
     /// matching the recorder's own PTS-based timing (D2).
     pub pts: std::time::Duration,

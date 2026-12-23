@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use falcon_cli::{CameraTestArgs, DiscoverArgs};
+use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs, ModelsArgs};
+
+use crate::keys::KeysCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,27 +25,38 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-// `CameraTest` carries a full flag struct while the unit variants carry
+// `Camera` carries a full flag struct while the unit variants carry
 // nothing; the enum is parsed exactly once per process, and boxing the
 // variant fights clap's derive for no runtime benefit.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Command {
-    /// Start the HTTP / GraphQL / HLS server.
+    /// Start the HTTP API and HLS server.
     Serve,
     /// Apply any pending database migrations and exit.
     Migrate,
     /// Validate the configuration file and exit. Useful in CI.
     ConfigValidate,
+    /// Manage what lives in the database rather than the configuration
+    /// file (adr/0046).
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Print a base64-encoded random 32-byte master key to stdout. Use this
-    /// to bootstrap the at-rest encryption key.
+    /// to bootstrap the at-rest encryption key, or to make the new key of a
+    /// `falcon keys rotate`.
     GenerateKey,
-    /// Probe the server's own liveness endpoint (`/health/live`) and exit `0`
-    /// when it answers 200, nonzero otherwise. Written for exec-form container
-    /// `HEALTHCHECK` invocation: the distroless image has no shell and no
-    /// curl, so the binary probes itself. Prints nothing on success.
+    /// Manage the data keys sealed under the master key (adr/0051):
+    /// `falcon keys rotate --old-key-file PATH` re-wraps them under the
+    /// master key the configuration names, rewriting no footage.
+    #[command(subcommand)]
+    Keys(KeysCommand),
+    /// Probe the server's own liveness endpoint (`/livez` on the ops
+    /// listener) and exit `0` when it answers 200, nonzero otherwise. Written
+    /// for exec-form container `HEALTHCHECK` invocation: the distroless image
+    /// has no shell and no curl, so the binary probes itself. Prints nothing
+    /// on success.
     Healthcheck {
-        /// Absolute URL to probe; overrides derivation from `server.bind` for
-        /// split binds, reverse-proxied setups, or diagnostics.
+        /// Absolute URL to probe; overrides derivation from `server.ops_bind`
+        /// for remapped ports, reverse-proxied setups, or diagnostics.
         #[arg(long)]
         url: Option<String>,
         /// Combined connect + read deadline in seconds; exceeding it is a
@@ -56,11 +69,34 @@ pub(crate) enum Command {
     /// resolves each device's RTSP stream URI and emits ready-to-paste
     /// `[cameras.<label>]` TOML (docs/stream/onvif.md).
     Discover(DiscoverArgs),
-    /// Probe one camera — RTSP stream characteristics plus ONVIF device
-    /// identity — and print a `falcon-camera-report/v1` JSON document to
-    /// stdout for the community compatibility program
-    /// (docs/operations/camera-compatibility.md). `--verify` instead
-    /// validates an existing report against the schema and consistency
-    /// rules.
-    CameraTest(CameraTestArgs),
+    /// Test a camera against Falcon: `falcon camera doctor` runs it
+    /// through the real ingest, record, analysis and ONVIF pipeline and
+    /// prints a redacted `falcon-camera-report/v2` document with a pass,
+    /// warn or fail verdict; `falcon camera verify` checks such a document
+    /// (docs/reference/camera-report-v2.md).
+    Camera(CameraArgs),
+    /// Administer accounts directly in the database, for when no admin can
+    /// sign in: `falcon admin create <username>` makes a local account
+    /// (the first admin by default), reading its password from
+    /// `--password-env` or standard input.
+    Admin(AdminArgs),
+    /// Install the pinned ONNX models: `falcon models fetch` downloads each
+    /// from the built-in manifest and installs it only once its SHA-256
+    /// matches (adr/0055).
+    Models(ModelsArgs),
+}
+
+/// `falcon config ...`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Move cameras and the ingest, detection, face and audio settings from
+    /// a TOML file into the database the configuration names. The file has
+    /// the shape the single configuration file used to have, so an old
+    /// `falcon.toml` imports as it is; each camera's password is read from
+    /// the variable its `password_env` names and sealed under the master
+    /// key. A running server applies the result within ten seconds.
+    Import {
+        /// The file to import.
+        file: PathBuf,
+    },
 }

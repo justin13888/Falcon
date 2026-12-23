@@ -1,28 +1,28 @@
-//! Vision wiring: decode-backend selection, and the detection scheduler,
-//! audio analyzer and face-matcher refresh tasks.
+//! Vision wiring: the keyframe decoder, and the detection scheduler, audio
+//! analyzer and face-matcher refresh tasks.
 
 use std::sync::Arc;
 
 use falcon_core::{
-    Clock, DecodeBackend, EventBus, FalconConfig, GracefulShutdown, HealthRegistry, HealthSignal,
-    RecordingCursors, spawn_supervised, spawn_supervised_unit,
+    Clock, EventBus, GracefulShutdown, HealthRegistry, HealthSignal, RecordingCursors,
+    RuntimeSettings, spawn_supervised,
 };
 use falcon_db::Repositories;
 use falcon_vision::{
-    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DecodeBackendSelection, DetectionScheduler,
-    FaceDetector, FaceEmbedder, FaceMatcher, ObjectDetector, RuntimeNvdecProbe, SchedulerConfig,
-    SchedulerKeyframe, StubObjectDetector, select_decode_backend,
+    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DetectionScheduler, FaceMatcher,
+    KeyframeDecoder, ObjectDetector, OpenH264Decoder, SchedulerConfig, SchedulerKeyframe,
+    StubObjectDetector, TimedDecoder,
 };
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::wire_models::{AudioRig, analyzer_audio_frame};
 use super::wire_motion::{CameraCleanupHooks, MotionGateDirectory};
 
 /// Interval between periodic face-matcher index refreshes — the safety net for
 /// out-of-band enrollment DB edits (direct SQL, backup restores) that bypass
-/// the GraphQL mutations (cv/face.md Design, [server/wiring] matrix). The
+/// the API's face writes (cv/face.md Design, [server/wiring] matrix). The
 /// mutation-triggered refresh keeps the common enroll/delete path fresh within
 /// milliseconds; this bound caps staleness for everything else.
 const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -34,11 +34,16 @@ const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::
 /// preserving per-camera loss accounting (`cv:keyframes:{id}`).
 pub(super) const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
+/// The motion-gate pump's and the audio analyzer's causes on the shared
+/// `cv:persistence` signal.
+pub(super) const PUMP_WRITES_CAUSE: &str = "detection-writes";
+pub(super) const AUDIO_WRITES_CAUSE: &str = "audio-writes";
+
 /// What the analysis tasks share: the process-wide handles every CV
 /// component is built against.
 #[derive(Clone, Copy)]
 pub(super) struct CvShared<'a> {
-    pub(super) config: &'a FalconConfig,
+    pub(super) config: &'a RuntimeSettings,
     pub(super) repos: &'a Repositories,
     pub(super) event_bus: &'a Arc<dyn EventBus>,
     pub(super) clock: &'a Arc<dyn Clock>,
@@ -50,71 +55,28 @@ pub(super) struct CvShared<'a> {
     pub(super) cv_cleanup: &'a Arc<CameraCleanupHooks>,
 }
 
-/// Probe and select the keyframe decode backend, once, before any CV or
-/// motion-gate construction.
-pub(super) async fn select_decode(
-    config: &FalconConfig,
-    event_bus: &Arc<dyn EventBus>,
-) -> eyre::Result<DecodeBackendSelection> {
-    // 7a. Decode backend probe + selection ([server/wiring] step 7a,
-    // [cv/pipeline] D6): resolve `decode.backend` once, before any CV or
-    // motion-gate construction. `nvdec` aborts startup on a failed probe;
-    // `auto` falls back to the CPU backend with a loud WARN and a standing
-    // `cv:decode` degradation; `cpu` runs no probe. The probe may initialize
-    // the CUDA driver — driver init can stall — so it runs on spawn_blocking.
-    let requested_backend = config.decode.backend;
-    let decode_selection = tokio::task::spawn_blocking(move || {
-        select_decode_backend(requested_backend, &RuntimeNvdecProbe::default())
-    })
-    .await
-    .map_err(|e| eyre::eyre!("decode backend probe task panicked: {e}"))?
-    .map_err(|e| eyre::eyre!("{e}"))?;
-    match &decode_selection.fallback_reason {
-        Some(reason) => warn!(
-            requested = requested_backend.as_str(),
-            selected = decode_selection.backend,
-            rejected = "nvdec",
-            reason = %reason,
-            "DECODE BACKEND FALLBACK: NVDEC is unavailable, CV keyframe decode runs on the CPU. \
-             On a large camera set this is a performance cliff (~10-20% of a core per analyzed \
-             camera vs ~1-2% on NVDEC; the ~50-camera target assumes NVDEC — \
-             docs/operations/host-setup.md). The selection is fixed for the process lifetime \
-             and cv:decode stays degraded until a restart with a working GPU."
-        ),
-        None => info!(
-            requested = requested_backend.as_str(),
-            backend = decode_selection.backend,
-            "decode backend selected"
-        ),
-    }
-    publish_decode_backend_health(requested_backend, &decode_selection, event_bus);
-    Ok(decode_selection)
+/// The keyframe decoder every CV consumer shares: the CPU OpenH264 backend
+/// wrapped in [`TimedDecoder`] for `falcon_cv_decode_seconds`. There is no
+/// hardware decode to select (adr/0013).
+pub(super) fn keyframe_decoder() -> Arc<dyn KeyframeDecoder> {
+    Arc::new(TimedDecoder::new(Arc::new(OpenH264Decoder::new())))
 }
 
-/// The detection scheduler's inputs beyond [`CvShared`].
+/// The motion-gate decode pump's inputs beyond [`CvShared`].
 pub(super) struct SchedulerParts {
     pub(super) cv_rx: Option<tokio::sync::mpsc::Receiver<SchedulerKeyframe>>,
-    pub(super) object_detector: Option<Arc<dyn ObjectDetector>>,
-    pub(super) face_detector: Option<Arc<dyn FaceDetector>>,
-    pub(super) face_embedder: Option<Arc<dyn FaceEmbedder>>,
-    pub(super) scheduler_face_matcher: Option<Arc<dyn FaceMatcher>>,
-    pub(super) decode_selection: DecodeBackendSelection,
+    pub(super) decoder: Arc<dyn KeyframeDecoder>,
 }
 
-/// Start the `detection-scheduler` task when anything consumes decoded
-/// keyframes (`cv_rx` is `Some`).
+/// Start the `detection-scheduler` task as the motion gates' decode pump
+/// when any camera gates recording on motion (`cv_rx` is `Some`). Object
+/// detection and faces run in the per-camera analyzers (adr/0011); this
+/// scheduler runs an inert detector and no face stack.
 pub(super) fn spawn_detection_scheduler(
     parts: SchedulerParts,
     shared: &CvShared<'_>,
 ) -> Option<JoinHandle<()>> {
-    let SchedulerParts {
-        cv_rx,
-        object_detector,
-        face_detector,
-        face_embedder,
-        scheduler_face_matcher,
-        decode_selection,
-    } = parts;
+    let SchedulerParts { cv_rx, decoder } = parts;
     let CvShared {
         config,
         repos,
@@ -127,20 +89,12 @@ pub(super) fn spawn_detection_scheduler(
         recording_cursors,
         cv_cleanup,
     } = *shared;
-    // CV scheduler — consumes keyframes from the registry's forwarder
-    // channel, decodes every one exactly once, feeds the decoded image to
-    // the motion gates unconditionally, and only then lets
-    // `detection.interval` throttle inference (decode-then-throttle,
-    // [stream/keyframes] "Two consumers"). Spawned when object detection,
-    // face recognition, or per-camera motion gating needs decoded keyframes
-    // ([server/wiring] matrix): only with all three off is no camera teed
-    // and the scheduler never started. When detection is off, object
-    // detection is an inert `StubObjectDetector` so the same scheduler still
-    // drives the face stack and/or the motion-gate decode pump.
-    if let Some(mut cv_rx) = cv_rx {
-        let detector = object_detector.unwrap_or_else(|| {
-            Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
-        });
+    // Decode pump: consumes keyframes from the registry's forwarder
+    // channel and decodes each exactly once for the motion gates
+    // ([stream/keyframes] "Two consumers"). Spawned only when some camera
+    // gates recording on motion; detection and faces never run here.
+    if let Some(cv_rx) = cv_rx {
+        let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
         // Deferred-write queue: detection/face rows whose insert fails
         // during a DB outage are retried best-effort within bounds; drops
         // are loud and degrade `cv:persistence` ([cv/pipeline] deferred
@@ -152,26 +106,27 @@ pub(super) fn spawn_detection_scheduler(
             // The shared `cv:persistence` signal — the audio queue holds the
             // same instance under its own cause (core/event-bus.md).
             cv_persistence_health.clone(),
-            "detection-writes",
+            PUMP_WRITES_CAUSE,
         ));
         let scheduler = Arc::new(
             DetectionScheduler::new(
                 SchedulerConfig {
-                    sample_interval: config.detection.interval,
+                    sample_interval: std::time::Duration::from_secs_f32(
+                        1.0 / config.detection.analysis_fps,
+                    ),
                     event_debounce: config.detection.event_debounce,
                     min_confidence: config.detection.confidence_threshold,
-                    face_enabled: config.face.enabled,
+                    face_enabled: false,
                     max_faces_per_frame: 8,
                     decode_failure_threshold: config.detection.decode_failure_threshold,
                 },
-                // The decoder the step-7a backend selection produced —
-                // NVDEC or CPU, never re-decided here ([server/wiring]
-                // matrix, Keyframe decoder row).
-                decode_selection.decoder.clone(),
+                // The one shared keyframe decoder ([server/wiring] matrix,
+                // Keyframe decoder row).
+                decoder,
                 detector,
-                face_detector,
-                face_embedder,
-                scheduler_face_matcher,
+                None,
+                None,
+                None,
                 // The vision ports' database adapter
                 // (adr/0029-crate-topology.pkl).
                 Arc::new(repos.clone()),
@@ -203,16 +158,23 @@ pub(super) fn spawn_detection_scheduler(
         // Consume the registry's keyframe channel. The registry holds the
         // sender for the process lifetime, and the chained `pending()` keeps
         // the stream alive even if every sender drops, so the supervised
-        // scheduler task never exits early and trips process shutdown.
+        // scheduler task never exits early. The receiver sits behind a lock
+        // so a restarted scheduler reads on where the last one stopped.
         let cv_cancel = shutdown.child_token();
+        let cv_rx = Arc::new(tokio::sync::Mutex::new(cv_rx));
         Some(spawn_supervised(
             "detection-scheduler",
             shutdown.clone(),
-            async move {
-                let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
-                    .chain(futures::stream::pending());
-                tokio::pin!(stream);
-                scheduler_for_task.run(&mut stream, cv_cancel).await
+            move || {
+                let (scheduler, cv_rx) = (scheduler_for_task.clone(), cv_rx.clone());
+                let cancel = cv_cancel.clone();
+                async move {
+                    let mut cv_rx = cv_rx.lock_owned().await;
+                    let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
+                        .chain(futures::stream::pending());
+                    tokio::pin!(stream);
+                    scheduler.run(&mut stream, cancel).await
+                }
             },
         ))
     } else {
@@ -258,7 +220,7 @@ pub(super) fn spawn_audio_analyzer(
             // Same `cv:persistence` instance as the CV queue, own cause
             // (core/event-bus.md `HealthSignal`).
             cv_persistence_health.clone(),
-            "audio-writes",
+            AUDIO_WRITES_CAUSE,
         ));
         let mut analyzer = AudioAnalyzer::new(
             AudioAnalyzerConfig {
@@ -298,17 +260,25 @@ pub(super) fn spawn_audio_analyzer(
             cv_cleanup.register(move |camera_id| analyzer.forget_camera(camera_id));
         }
         let audio_cancel = shutdown.child_token();
-        spawn_supervised("audio-analyzer", shutdown.clone(), async move {
+        // The receiver sits behind a lock so a restarted analyzer reads on
+        // where the last one stopped.
+        let frames_rx = Arc::new(tokio::sync::Mutex::new(frames_rx));
+        spawn_supervised("audio-analyzer", shutdown.clone(), move || {
             // Holding a sender clone keeps the channel open across camera
             // rebuilds (mirroring the CV keyframe channel): the supervised
             // task must never exit early because the camera set is
             // momentarily empty.
-            let _keep_open = frames_tx;
-            let mut frames_rx = frames_rx;
-            let stream = futures::stream::poll_fn(move |cx| frames_rx.poll_recv(cx))
-                .filter_map(|n| futures::future::ready(analyzer_audio_frame(n)));
-            tokio::pin!(stream);
-            analyzer.run(&mut stream, audio_cancel).await
+            let keep_open = frames_tx.clone();
+            let (analyzer, frames_rx) = (analyzer.clone(), frames_rx.clone());
+            let cancel = audio_cancel.clone();
+            async move {
+                let _keep_open = keep_open;
+                let mut frames_rx = frames_rx.lock_owned().await;
+                let stream = futures::stream::poll_fn(move |cx| frames_rx.poll_recv(cx))
+                    .filter_map(|n| futures::future::ready(analyzer_audio_frame(n)));
+                tokio::pin!(stream);
+                analyzer.run(&mut stream, cancel).await
+            }
         })
     })
 }
@@ -343,59 +313,22 @@ pub(super) fn spawn_face_refresh(
     // unwinds promptly on shutdown; its handle joins the drain set.
     let refresh_matcher = face_matcher.clone();
     let refresh_cancel = shutdown.child_token();
-    spawn_supervised_unit("face-matcher-refresh", shutdown.clone(), async move {
-        let mut interval = tokio::time::interval(FACE_MATCHER_REFRESH_INTERVAL);
-        // Skip the immediate first tick: startup already refreshed once.
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                () = refresh_cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    if let Err(e) = refresh_matcher.refresh().await {
-                        warn!(error = %e, "periodic face matcher refresh failed");
+    spawn_supervised("face-matcher-refresh", shutdown.clone(), move || {
+        let (matcher, cancel) = (refresh_matcher.clone(), refresh_cancel.clone());
+        async move {
+            let mut interval = tokio::time::interval(FACE_MATCHER_REFRESH_INTERVAL);
+            // Skip the immediate first tick: startup already refreshed once.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = matcher.refresh().await {
+                            warn!(error = %e, "periodic face matcher refresh failed");
+                        }
                     }
                 }
             }
         }
     })
-}
-
-/// Publish the `cv:decode` health outcome of startup decode-backend
-/// selection ([server/wiring] step 7a, [cv/pipeline] "Observability of
-/// backend state", [core/event-bus] component table).
-///
-/// - An `auto` fallback **degrades** `cv:decode` with the probe-failure
-///   reason as the detail. The degradation never recovers in-process:
-///   selection runs once at startup, so it is a standing statement of
-///   reduced decode capacity, cleared only by a restart on a fixed host.
-/// - Any non-fallback outcome publishes an `Up` event naming the selected
-///   backend, so the running backend is visible through `systemHealth`, the
-///   `system_events` row, and MQTT — not just a boot log line.
-pub(super) fn publish_decode_backend_health(
-    requested: DecodeBackend,
-    selection: &DecodeBackendSelection,
-    bus: &Arc<dyn EventBus>,
-) {
-    match &selection.fallback_reason {
-        Some(reason) => {
-            falcon_core::HealthSignal::new("cv:decode", bus.clone()).degrade(format!(
-                "decode backend fell back to {} ({}): {reason}; fixed until restart",
-                selection.backend,
-                requested.as_str(),
-            ));
-        }
-        None => {
-            bus.publish(falcon_core::Event::new(
-                falcon_core::EventPayload::SystemHealth(falcon_core::SystemHealthEvent {
-                    component: "cv:decode".to_owned(),
-                    status: falcon_core::HealthStatus::Up,
-                    detail: Some(format!(
-                        "decode backend {} selected (decode.backend = {})",
-                        selection.backend,
-                        requested.as_str(),
-                    )),
-                }),
-            ));
-        }
-    }
 }

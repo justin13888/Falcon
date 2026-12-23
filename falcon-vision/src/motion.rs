@@ -1,14 +1,16 @@
 //! Motion gating.
 //!
-//! The recorder optionally gates writes on whether anything is "happening"
-//! in the scene. The default is to always record; configuring `motion_gating`
-//! on a camera turns this on and selects [`LumaDeltaGate`], the production
-//! gate ([stream/recording](../../docs/stream/recording.md) Design).
+//! A camera in motion mode marks each chunk by whether anything is
+//! "happening" in the scene, and retention keeps or discards the chunk on
+//! that mark (adr/0044); the recorder writes every frame either way.
+//! [`LumaDeltaGate`] is the production gate
+//! ([stream/recording](../../docs/stream/recording.md) Design).
 
 mod luma;
 pub(crate) mod onvif;
 #[cfg(test)]
 mod tests;
+mod windows;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -18,12 +20,12 @@ use falcon_core::{ZoneMask, rasterize_polygon};
 use image::DynamicImage;
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
-use tokio::sync::watch;
 use tracing::{debug, warn};
 
 use falcon_media::{FrameKind, MediaFrame, VideoCodec};
 use falcon_media::{MotionDecision, MotionGate, StreamError};
 use luma::LumaFrame;
+use windows::ArrivalWindows;
 
 /// Naive size-delta gate: emits `Record` if the payload size for the
 /// current frame differs from the previous frame's by more than
@@ -85,18 +87,10 @@ const SSIM_CONFIRM_ACTIVE: f64 = 0.95;
 /// half of the hysteresis.
 const ACTIVE_SENSITIVITY_FACTOR: f32 = 0.5;
 
-/// Bounded wait in [`LumaDeltaGate::decide`] for the analysis of the exact
-/// keyframe being decided ([stream/recording] `LumaDeltaGate` rendezvous).
-/// The trigger transition is retroactive to the triggering keyframe — an IDR
-/// skipped before its verdict lands poisons the whole GOP — so `decide`
-/// waits for that keyframe's analysis; the bound keeps the recording path
-/// from being hostage to a stalled or lagging CV feed (keyframes.md D1). On
-/// timeout the gate holds its last verdict.
-pub const VERDICT_WAIT_TIMEOUT: Duration = Duration::from_millis(250);
-
-/// Consecutive video-keyframe rendezvous timeouts — with **no** analysis
-/// verdict having *ever* arrived on this gate — after which the gate latches
-/// permanently open ([stream/recording] D11 fail-open latch). A gated camera
+/// Video keyframes decided before their own analysis arrived — with **no**
+/// analysis verdict having *ever* arrived on this gate — after which the
+/// gate latches permanently open ([stream/recording] D11 fail-open latch).
+/// A gated camera
 /// whose analysis feed never delivers a single verdict (a codec the selected
 /// decode backend cannot decode, a crash-looping decoder, CV
 /// misconfiguration) would otherwise hold its initial `Idle` verdict forever
@@ -116,7 +110,7 @@ pub const STARVATION_FAIL_OPEN_KEYFRAMES: u32 = 10;
 /// the starvation latch ([stream/recording] D11).
 #[derive(Debug, Clone)]
 pub struct AnalysisCapability {
-    /// The selected decode backend's `name()` (e.g. `"openh264"`, `"nvdec"`).
+    /// The decode backend's `name()` (`"openh264"`).
     pub backend: String,
     /// The codecs that backend can decode.
     pub codecs: Vec<VideoCodec>,
@@ -201,15 +195,14 @@ struct GateState {
     /// smaller than the analysis buffer, or a resolution rollover). Empty
     /// when no zones are configured. Never rebuilt per frame.
     masks: Vec<ZoneMask>,
-    /// Audio force-open deadline ([stream/recording] "Audio-triggered
-    /// force-open"; cv/audio.md "Audio-triggered recording"): while
-    /// `Instant::now()` is before it, `decide` returns `Record`
-    /// unconditionally. `None` = no override. Wall-clock monotonic time, not
-    /// media time — the sound event that arms it carries no PTS on this
-    /// camera's media timeline. `tokio::time::Instant` (identical to a std
-    /// `Instant` in production) so tests drive the window on the paused
-    /// virtual clock instead of racing real sleeps.
-    forced_open_until: Option<tokio::time::Instant>,
+    /// Audio force-open windows ([stream/recording] "Audio-triggered
+    /// force-open"; cv/audio.md "Audio-triggered recording"): `decide`
+    /// returns `Record` unconditionally for a frame whose `received_at`
+    /// falls inside one. Arrival time, not media time — the sound event that
+    /// arms it carries no PTS on this camera's media timeline — and not the
+    /// instant of the decision, which trails arrival by the recorder's lag
+    /// (#110).
+    forced_open: ArrivalWindows,
     /// Fail-open latch ([stream/recording] D11): `true` once the gate has
     /// concluded its analysis feed can never (or does never) deliver a
     /// verdict — the camera's codec is un-analyzable on the selected decode
@@ -218,10 +211,19 @@ struct GateState {
     /// `Record` unconditionally. One-way for the gate's lifetime: a chain
     /// rebuild or reconnect-supervisor restart builds a fresh gate.
     fail_open: bool,
-    /// Consecutive video-keyframe rendezvous timeouts observed while no
-    /// analysis verdict has ever arrived; drives the starvation half of the
+    /// Video keyframes decided before their analysis while no analysis
+    /// verdict has ever arrived; drives the starvation half of the
     /// fail-open latch. Irrelevant once any verdict lands.
     starvation_timeouts: u32,
+    /// PTS of the last video frame `decide` answered (adr/0053).
+    decided_pts: Option<Duration>,
+    /// PTS of the first frame of the current run of `Skip` answers, `None`
+    /// while the gate answers `Record`: the footage a late trigger marks
+    /// starts no earlier than this.
+    skipped_from: Option<Duration>,
+    /// The earliest PTS analysis confirmed motion at after `decide` had
+    /// answered `Skip` for it, not yet taken by the recorder.
+    late_motion: Option<Duration>,
 }
 
 /// The production motion gate ([stream/recording] Design): downscaled
@@ -231,18 +233,16 @@ struct GateState {
 /// every keyframe once and hands the image to [`Self::observe_keyframe`]
 /// unconditionally — upstream of the CV sampling throttle
 /// ([stream/keyframes] "Two consumers") — while the recorder consults
-/// [`MotionGate::decide`] per frame. `decide` on a video keyframe waits (a
-/// bounded [`VERDICT_WAIT_TIMEOUT`]) for that keyframe's own analysis, so a
-/// confirmed trigger is retroactive to the triggering keyframe and the
-/// segment containing it is recorded whole; between keyframes the gate holds
-/// its last verdict, so verdict changes always land on segment boundaries.
+/// [`MotionGate::decide`] per frame. `decide` never waits for analysis
+/// (adr/0053): it answers with the verdict the gate holds. A trigger that
+/// analysis confirms at a keyframe `decide` has already answered `Skip` for
+/// is reported through [`MotionGate::take_late_motion`], so the recorder
+/// marks the footage from the triggering keyframe on, however late the
+/// analysis was.
 pub struct LumaDeltaGate {
     camera: String,
     config: LumaDeltaConfig,
     state: Mutex<GateState>,
-    /// Rendezvous channel: `observe_keyframe` publishes the analyzed PTS,
-    /// `decide` awaits coverage of the frame it is deciding.
-    analyzed_tx: watch::Sender<Option<Duration>>,
     /// The selected CV decode backend's codec capability, when the
     /// composition root supplied it ([`Self::with_analysis_capability`]).
     /// `None` (tests, benches) skips the codec check; the starvation latch
@@ -262,7 +262,6 @@ impl std::fmt::Debug for LumaDeltaGate {
 impl LumaDeltaGate {
     #[must_use]
     pub fn new(camera_id: falcon_core::CameraId, config: LumaDeltaConfig) -> Self {
-        let (analyzed_tx, _rx) = watch::channel(None);
         // Rasterize the zone masks once, up front ([stream/recording]
         // "Rasterized once at config load, never per frame"). Config
         // validation already rejected any polygon whose mask is empty at
@@ -281,11 +280,13 @@ impl LumaDeltaGate {
                 last_confirmed_pts: None,
                 last_analyzed_pts: None,
                 masks,
-                forced_open_until: None,
+                forced_open: ArrivalWindows::default(),
                 fail_open: false,
                 starvation_timeouts: 0,
+                decided_pts: None,
+                skipped_from: None,
+                late_motion: None,
             }),
-            analyzed_tx,
             analysis_capability: None,
         }
     }
@@ -322,6 +323,7 @@ impl LumaDeltaGate {
             if state.active {
                 state.last_confirmed_pts = Some(pts);
             }
+            state.late_motion = None;
         }
 
         let mut confirmed = false;
@@ -342,6 +344,15 @@ impl LumaDeltaGate {
         }
 
         if confirmed {
+            // Late motion (adr/0053): `decide` already answered `Skip` for
+            // this keyframe, so the recorder marks the footage from here,
+            // or from where the `Skip` answers began if that is later.
+            if let (Some(skipped_from), Some(decided)) = (state.skipped_from, state.decided_pts)
+                && pts <= decided
+            {
+                let from = pts.max(skipped_from);
+                state.late_motion = Some(state.late_motion.map_or(from, |l| l.min(from)));
+            }
             state.last_confirmed_pts = Some(pts);
             if !state.active {
                 state.active = true;
@@ -369,10 +380,6 @@ impl LumaDeltaGate {
         // is absorbed rather than accumulating into a spurious trigger.
         state.baseline = Some(current);
         state.last_analyzed_pts = Some(pts);
-        drop(guard);
-        // Publish after the state update so a decide() woken by this send
-        // observes the verdict this keyframe produced.
-        self.analyzed_tx.send_replace(Some(pts));
     }
 
     /// Zoneless analysis path ([stream/recording] `LumaDeltaGate` steps
@@ -472,17 +479,21 @@ impl LumaDeltaGate {
         ssim.is_some_and(|s| s < confirm_below)
     }
 
-    /// Force the gate open for `cooldown` from now ([stream/recording]
-    /// "Audio-triggered force-open"): while the window is armed, `decide`
-    /// records unconditionally. A **one-way, non-blocking** override — this
-    /// call can open the gate and do nothing else: it cannot close it,
-    /// cannot block it, and cannot fail. A further call re-arms the window
-    /// from the new instant (replace, not accumulate). When the window
-    /// expires the gate returns to its normal visual decision with no state
+    /// Force the gate open for frames that arrive within `cooldown` of `at`
+    /// ([stream/recording] "Audio-triggered force-open"): `decide` records
+    /// every frame whose `received_at` falls in `[at, at + cooldown)`
+    /// unconditionally, however late the recorder reaches it. A **one-way,
+    /// non-blocking** override — this call can open the gate and do nothing
+    /// else: it cannot close it, cannot block it, and cannot fail. A further
+    /// call adds its own window, extending one it overlaps; it never shortens
+    /// or erases one a lagging recorder has yet to reach. Outside every
+    /// window the gate makes its normal visual decision with no state
     /// carried over — the luma analysis kept running throughout.
-    pub fn force_open(&self, cooldown: Duration) {
-        let until = tokio::time::Instant::now() + cooldown;
-        self.state.lock().forced_open_until = Some(until);
+    pub fn force_open(&self, at: jiff::Timestamp, cooldown: Duration) {
+        self.state
+            .lock()
+            .forced_open
+            .add(at, windows::after(at, cooldown));
         debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),
             "motion gate forced open by sound event");
     }
@@ -500,12 +511,9 @@ impl LumaDeltaGate {
         self.state.lock().fail_open
     }
 
-    /// Whether the audio force-open window is currently armed.
-    fn forced_open(&self) -> bool {
-        self.state
-            .lock()
-            .forced_open_until
-            .is_some_and(|until| tokio::time::Instant::now() < until)
+    /// Whether `frame` arrived inside an audio force-open window.
+    fn forced_open(&self, frame: &MediaFrame) -> bool {
+        self.state.lock().forced_open.contains(frame.received_at)
     }
 
     fn verdict(&self) -> MotionDecision {
@@ -550,26 +558,23 @@ impl LumaDeltaGate {
             "MOTION GATE FAIL-OPEN: this camera's stream codec cannot be decoded by the \
              selected CV decode backend, so the motion gate can never receive an analysis \
              verdict. Motion gating disabled; recording continuously (fail-open, \
-             stream/recording.md D11). Remedy: an NVDEC-capable GPU via `decode.backend` and \
-             the CUDA image (cv/pipeline.md D7), or set `motion_gating = false` to make \
-             continuous recording explicit"
+             stream/recording.md D11). Remedy: configure the camera's stream as H.264, the only \
+             codec analysis decodes (adr/0013), or set the camera's recording mode to \
+             continuous to make continuous recording explicit"
         );
         true
     }
 
-    /// A video keyframe's verdict rendezvous timed out. If **no** analysis
-    /// verdict has ever arrived on this gate, count it toward the starvation
-    /// half of the fail-open latch ([stream/recording] D11); at
-    /// [`STARVATION_FAIL_OPEN_KEYFRAMES`] consecutive timeouts the gate
-    /// latches open — a starved gate must record, not hold `Idle` forever.
-    /// A gate that has ever seen a verdict is lagging, not starved: the
+    /// A video keyframe was decided before its analysis arrived. If **no**
+    /// analysis verdict has ever arrived on this gate, count it toward the
+    /// starvation half of the fail-open latch ([stream/recording] D11); at
+    /// [`STARVATION_FAIL_OPEN_KEYFRAMES`] such keyframes the gate latches
+    /// open — a starved gate must record, not hold `Idle` forever. A gate
+    /// that has ever seen a verdict is lagging, not starved: the
     /// hold-last-verdict policy stands and nothing is counted.
-    fn note_verdict_timeout(&self) {
-        if self.analyzed_tx.borrow().is_some() {
-            return;
-        }
+    fn note_unanalyzed_keyframe(&self) {
         let mut state = self.state.lock();
-        if state.fail_open {
+        if state.fail_open || state.last_analyzed_pts.is_some() {
             return;
         }
         state.starvation_timeouts += 1;
@@ -593,7 +598,61 @@ impl LumaDeltaGate {
 
     /// Whether the analysis side has already covered `pts`.
     fn analyzed_up_to(&self, pts: Duration) -> bool {
-        self.analyzed_tx.borrow().is_some_and(|p| p >= pts)
+        self.state
+            .lock()
+            .last_analyzed_pts
+            .is_some_and(|p| p >= pts)
+    }
+
+    /// Remember the answer `decide` gave for the video frame at `pts`, so
+    /// a trigger analysis confirms for it later is reported as late motion.
+    /// A PTS regression starts a fresh media timeline and forgets the old
+    /// one's answers.
+    fn note_decided(&self, pts: Duration, verdict: MotionDecision) {
+        let mut state = self.state.lock();
+        if state.decided_pts.is_some_and(|last| pts < last) {
+            state.skipped_from = None;
+            state.late_motion = None;
+        }
+        state.decided_pts = Some(pts);
+        match verdict {
+            MotionDecision::Skip => {
+                state.skipped_from.get_or_insert(pts);
+            }
+            MotionDecision::Record => state.skipped_from = None,
+        }
+    }
+
+    /// The verdict for `frame`, without waiting for its analysis.
+    fn verdict_for(&self, frame: &MediaFrame) -> MotionDecision {
+        // Fail-open latch ([stream/recording] D11): a gate whose analysis
+        // feed can never (or does never) deliver a verdict records
+        // unconditionally, so a starved gated camera degrades to continuous
+        // recording, never to zero footage.
+        if self.check_fail_open(frame) {
+            return MotionDecision::Record;
+        }
+        // Audio force-open ([stream/recording] "Audio-triggered
+        // force-open"): a frame that arrived inside a window records
+        // unconditionally, with no visual consultation, however far the
+        // write queue has let the recorder lag behind its arrival. Outside
+        // every window it falls through to the normal decision below.
+        if self.forced_open(frame) {
+            return MotionDecision::Record;
+        }
+        let video_keyframe = frame.is_keyframe && matches!(frame.kind, FrameKind::Video(_));
+        if video_keyframe && !self.analyzed_up_to(frame.pts) {
+            // Analysis has not reached this keyframe: hold the last verdict
+            // (a trigger found later is late motion), and count a gate that
+            // has never had a verdict toward the starvation latch.
+            self.note_unanalyzed_keyframe();
+            debug!(
+                camera = %self.camera,
+                pts_ms = frame.pts.as_millis(),
+                "no analysis for keyframe yet; holding last verdict"
+            );
+        }
+        self.verdict()
     }
 }
 
@@ -619,55 +678,15 @@ fn rebuild_masks_if_stale(zones: &[MotionZone], masks: &mut Vec<ZoneMask>, dims:
 #[async_trait]
 impl MotionGate for LumaDeltaGate {
     async fn decide(&self, frame: &MediaFrame) -> Result<MotionDecision, StreamError> {
-        // Fail-open latch ([stream/recording] D11): a gate whose analysis
-        // feed can never (or does never) deliver a verdict records
-        // unconditionally — no rendezvous wait — so a starved gated camera
-        // degrades to continuous recording, never to zero footage.
-        if self.check_fail_open(frame) {
-            return Ok(MotionDecision::Record);
+        let verdict = self.verdict_for(frame);
+        if matches!(frame.kind, FrameKind::Video(_)) {
+            self.note_decided(frame.pts, verdict);
         }
-        // Audio force-open ([stream/recording] "Audio-triggered force-open"):
-        // while armed the gate records unconditionally — no rendezvous wait,
-        // no visual consultation. Expiry simply falls through to the normal
-        // decision below.
-        if self.forced_open() {
-            return Ok(MotionDecision::Record);
-        }
-        let video_keyframe = frame.is_keyframe && matches!(frame.kind, FrameKind::Video(_));
-        if video_keyframe && !self.analyzed_up_to(frame.pts) {
-            // Rendezvous: wait (bounded) for this keyframe's own analysis so
-            // an arming trigger is retroactive to it — skipping the IDR
-            // would leave the rest of the GOP undecodable.
-            let mut rx = self.analyzed_tx.subscribe();
-            let target = frame.pts;
-            let wait = async {
-                loop {
-                    if rx.borrow_and_update().is_some_and(|p| p >= target) {
-                        break;
-                    }
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                }
-            };
-            if tokio::time::timeout(VERDICT_WAIT_TIMEOUT, wait)
-                .await
-                .is_err()
-            {
-                // CV feed lagging or this keyframe was dropped from the ring:
-                // hold the last verdict rather than stalling recording
-                // further (keyframes.md loss policy). A gate that has never
-                // seen any verdict at all counts this toward the starvation
-                // fail-open latch ([stream/recording] D11).
-                self.note_verdict_timeout();
-                debug!(
-                    camera = %self.camera,
-                    pts_ms = frame.pts.as_millis(),
-                    "no analysis for keyframe within deadline; holding last verdict"
-                );
-            }
-        }
-        Ok(self.verdict())
+        Ok(verdict)
+    }
+
+    fn take_late_motion(&self) -> Option<Duration> {
+        self.state.lock().late_motion.take()
     }
 
     fn name(&self) -> &'static str {

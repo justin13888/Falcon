@@ -21,7 +21,11 @@ use tokio::sync::broadcast;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use crate::alerts::AlertNotification;
+use crate::ids::{
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+};
+use crate::records::ReviewItemRow;
 
 /// Body of a single event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,6 +37,12 @@ pub enum EventPayload {
     SegmentWritten(SegmentWrittenEvent),
     CameraStateChanged(CameraStateChangedEvent),
     SystemHealth(SystemHealthEvent),
+    /// A review item was written: opened, grown, raised to an alert or
+    /// closed (adr/0038). Carries the item's whole state as analysis wrote
+    /// it, so the last one seen is the item.
+    ReviewItem(ReviewItemRow),
+    /// A user was notified (adr/0043). Only that user's streams carry it.
+    AlertNotification(AlertNotification),
     /// Emitted by the bus itself when a subscriber falls behind. The `lost`
     /// count is the number of dropped events for that subscriber.
     Lagged {
@@ -84,6 +94,10 @@ pub struct DetectionEvent {
     pub confidence: f32,
     /// (x_min, y_min, x_max, y_max) in original frame coordinates.
     pub bbox: [f32; 4],
+    /// The review item the detection was reported under (adr/0038).
+    /// Defaulted so journal entries written before it read back.
+    #[serde(default)]
+    pub review_item_id: Option<ReviewItemId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -142,7 +156,7 @@ impl AudioClass {
     ];
 
     /// The snake_case name that persists (`audio_events.label`) and
-    /// publishes (serde form, MQTT payloads, metric labels).
+    /// publishes (serde form, event payloads, metric labels).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -488,6 +502,7 @@ mod tests {
             label: "person".into(),
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],
+            review_item_id: None,
         }))
     }
 
@@ -665,6 +680,50 @@ mod tests {
         let s = serde_json::to_string(&evt).unwrap();
         let back: Event = serde_json::from_str(&s).unwrap();
         assert_eq!(evt, back);
+    }
+
+    /// The review item and alert notification events journal (adr/0033)
+    /// under pinned tags and read back whole.
+    #[test]
+    fn review_and_alert_events_round_trip_under_pinned_tags() {
+        let item = crate::ReviewItemRow {
+            id: crate::ReviewItemId::new(),
+            camera_id: CameraId::new(),
+            severity: crate::ReviewSeverity::Alert,
+            started_at: Timestamp::UNIX_EPOCH,
+            ended_at: None,
+            labels: vec!["person".into()],
+            zones: vec!["porch".into()],
+            recording_id: None,
+            segment_id: None,
+            acknowledged_at: None,
+            bookmarked_at: None,
+            false_positive_at: None,
+        };
+        let note = crate::AlertNotification {
+            id: crate::AlertNotificationId::new(),
+            user_id: crate::UserId::new(),
+            rule_id: None,
+            camera_id: None,
+            review_item_id: None,
+            title: "Test".into(),
+            body: "body".into(),
+            labels: Vec::new(),
+            zones: Vec::new(),
+            quiet: false,
+            test: true,
+            created_at: Timestamp::UNIX_EPOCH,
+        };
+        for (payload, tag) in [
+            (EventPayload::ReviewItem(item), "review_item"),
+            (EventPayload::AlertNotification(note), "alert_notification"),
+        ] {
+            let evt = Event::new(payload);
+            let v = serde_json::to_value(&evt).unwrap();
+            assert_eq!(v["payload"]["type"], tag);
+            let back: Event = serde_json::from_value(v).unwrap();
+            assert_eq!(back, evt);
+        }
     }
 
     /// S68: the `audio_event` serde form is external contract

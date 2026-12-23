@@ -6,6 +6,10 @@
 //! 3. Environment variables with the `FALCON_` prefix, using `__` to
 //!    separate nested keys, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 //!
+//! Layers merge key by key, except a tagged enum (`storage.primary`'s
+//! `kind`, the key vault's `source`): a layer naming a different variant
+//! replaces the lower layers' value wholesale.
+//!
 //! Everything in this file is `serde::Deserialize` + `validator::Validate`
 //! so a single `cargo run -- config validate` catches bad configurations
 //! before any service starts.
@@ -14,8 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use figment::{Figment, Provider};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -23,114 +27,267 @@ use validator::{Validate, ValidationError, ValidationErrors};
 
 use crate::error::ConfigError;
 use crate::ids::CameraId;
+use crate::recording::{RecordingSettings, validate_recording_settings};
 
-/// Root configuration; mirrors the on-disk TOML structure 1:1.
+mod settings;
+
+pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
+
+/// The bootstrap configuration (adr/0046): what the process needs before
+/// it can read anything from its database. Mirrors the on-disk TOML 1:1.
+/// Cameras and the runtime settings live in the database
+/// ([`RuntimeSettings`], [`CameraSettings`]); [`ConfigImport`] moves them
+/// there from a file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct FalconConfig {
+    /// The listeners and the HTTP surface.
     #[validate(nested)]
     pub server: ServerConfig,
+    /// Logging and tracing, configured before the database answers.
     #[validate(nested)]
     pub observability: ObservabilityConfig,
+    /// Storage backends and the encryption key vault (the keys).
     #[validate(nested)]
     pub storage: StorageConfig,
     #[validate(nested)]
     pub database: DatabaseConfig,
-    #[validate(nested)]
-    pub ingest: IngestConfig,
-    #[validate(nested)]
-    pub decode: DecodeConfig,
-    #[validate(nested)]
-    pub detection: DetectionConfig,
-    #[validate(nested)]
-    pub face: FaceConfig,
-    #[validate(nested)]
-    pub audio: AudioConfig,
+    /// The trust root of the API that edits every other setting.
     #[validate(nested)]
     pub auth: AuthConfig,
-    /// Optional MQTT publisher (Home Assistant / automation integration).
-    /// Absent section = MQTT disabled.
-    #[validate(nested)]
-    pub mqtt: Option<MqttConfig>,
-    /// Per-camera configuration. The key is a stable human label; the
-    /// embedded `id` is the UUID that appears in the database.
-    pub cameras: BTreeMap<String, CameraConfig>,
+}
+
+/// Top-level keys that moved into the database (adr/0046). Named in the
+/// bootstrap file or a `FALCON_*` variable, each is a pointed load error.
+pub const MOVED_TO_DATABASE: &[&str] = &["ingest", "detection", "face", "audio", "cameras"];
+
+/// The first [`MOVED_TO_DATABASE`] key a layer sets, in any profile.
+fn moved_section(data: &FigmentData) -> Option<&'static str> {
+    MOVED_TO_DATABASE
+        .iter()
+        .copied()
+        .find(|key| data.values().any(|dict| dict.contains_key(*key)))
 }
 
 impl FalconConfig {
     /// Load configuration from defaults, optional TOML file, and `FALCON_*`
     /// environment variables, then validate the result.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut figment = Figment::from(Serialized::defaults(FalconConfig::default()));
-        if let Some(path) = path {
+        let defaults = Serialized::defaults(FalconConfig::default());
+        let file = match path {
             // Verify the file exists with a friendly error instead of relying
             // on figment's generic "missing file" diagnostic.
-            if !path.exists() {
+            Some(path) if !path.exists() => {
                 return Err(ConfigError::Read {
                     path: path.to_path_buf(),
                     source: std::io::Error::from(std::io::ErrorKind::NotFound),
                 });
             }
-            figment = figment.merge(Toml::file(path));
-        }
+            Some(path) => Some(Toml::file(path)),
+            None => None,
+        };
         // `FALCON_CONFIG` (CLI config-file path) and `FALCON_MASTER_KEY` (the
         // default encryption key vault env var) share the config prefix but are
         // not config keys: without ignoring them here, `deny_unknown_fields`
         // rejects any process started with either set — including the documented
         // compose deployment.
-        figment = figment.merge(
-            Env::prefixed("FALCON_")
-                .ignore(&["CONFIG", "MASTER_KEY"])
-                .split("__"),
-        );
+        let env = Env::prefixed("FALCON_")
+            .ignore(&["CONFIG", "MASTER_KEY"])
+            .split("__");
+        let moved = file
+            .as_ref()
+            .and_then(|file| file.data().ok())
+            .as_ref()
+            .and_then(moved_section)
+            .or_else(|| env.data().ok().as_ref().and_then(moved_section));
+        if let Some(section) = moved {
+            return Err(ConfigError::MovedToDatabase {
+                section: section.to_owned(),
+            });
+        }
+        // A layer's read error is surfaced by `extract` below; here it only
+        // means the layer names no variant.
+        let [defaults_stale, file_stale, _] = stale_tagged_keys(&[
+            defaults.data().ok(),
+            file.as_ref().and_then(|file| file.data().ok()),
+            env.data().ok(),
+        ]);
+        let mut figment = Figment::from(Pruned::new(defaults, defaults_stale));
+        if let Some(file) = file {
+            figment = figment.merge(Pruned::new(file, file_stale));
+        }
+        figment = figment.merge(env);
         let cfg: FalconConfig = figment.extract()?;
         cfg.validate()?;
         // Validate the encryption section: `enabled = true` requires a
         // reachable key vault (non-empty env var / key file). `?` converts the
         // returned `ValidationErrors` into `ConfigError::Validation`.
         cfg.storage.encryption.check()?;
-        // Load-time ingest rule: the timeouts bound failure detection, so
-        // zero would mean "every attempt instantly times out" (a footgun,
-        // not a disable switch) and a zero invalid-frame budget would tear
-        // down on the first corrupt frame with no tolerance at all.
-        if cfg.ingest.connect_timeout.is_zero()
-            || cfg.ingest.read_timeout.is_zero()
-            || cfg.ingest.max_consecutive_invalid_frames == 0
-        {
-            let mut wrapped = ValidationErrors::new();
-            wrapped.add(
-                "ingest",
-                ValidationError::new("ingest_bounds").with_message(
-                    "ingest.connect_timeout and ingest.read_timeout must be non-zero \
-                     durations and ingest.max_consecutive_invalid_frames must be >= 1"
-                        .into(),
-                ),
-            );
-            return Err(ConfigError::Validation(wrapped));
-        }
-        // Load-time auth rule: `auth.enabled = true` cannot start without an
-        // issuer and audience — otherwise the failure surfaces much later in
-        // `OidcVerifier::from_config`. Fail here with a message naming the exact
-        // keys and the escape hatch.
-        if cfg.auth.enabled && (cfg.auth.issuer.is_none() || cfg.auth.audience.is_none()) {
+        cfg.check_spool_dir()?;
+        // Load-time auth rule: OIDC is optional (adr/0005), but half of it is
+        // a typo, not a choice — an issuer without an audience would verify
+        // tokens minted for any client. Fail here naming both keys.
+        if let Some(message) = cfg.auth.load_time_violation() {
             let mut wrapped = ValidationErrors::new();
             wrapped.add(
                 "auth",
-                ValidationError::new("auth_incomplete").with_message(
-                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
-                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
-                     skip JWT verification"
-                        .into(),
-                ),
+                ValidationError::new("auth_incomplete").with_message(message.into()),
             );
             return Err(ConfigError::Validation(wrapped));
         }
-        // `#[validate(nested)]` doesn't descend into BTreeMap values, so we
-        // run per-camera validation explicitly. We surface the first failure
-        // with the offending camera key for an actionable error message. The
-        // key rides in the error message (owned) so we avoid leaking a
-        // `&'static str` field name.
-        for (key, camera) in &cfg.cameras {
+        Ok(cfg)
+    }
+
+    /// Refuse a `storage.spool_dir` that overlaps another path Falcon owns:
+    /// one that equals, contains or sits inside a filesystem storage root,
+    /// or that contains the SQLite database or the key file. The spool
+    /// already keeps to its own subdirectory, so this is a loud refusal of
+    /// a misconfiguration rather than the only guard. Paths are compared
+    /// lexically, after making them absolute against the working directory.
+    /// A memory primary spools in memory and is not checked.
+    pub fn check_spool_dir(&self) -> Result<(), ValidationErrors> {
+        if matches!(self.storage.primary, StorageBackendConfig::Memory) {
+            return Ok(());
+        }
+        let spool = lexical_absolute(&self.storage.spool_dir);
+        let refuse = |what: String| {
+            let mut errors = ValidationErrors::new();
+            errors.add(
+                "storage",
+                ValidationError::new("spool_dir_overlap").with_message(
+                    format!(
+                        "storage.spool_dir `{}` overlaps {what}; give the spool a directory \
+                         of its own, such as `data/spool`",
+                        self.storage.spool_dir.display()
+                    )
+                    .into(),
+                ),
+            );
+            errors
+        };
+        let backends = std::iter::once(&self.storage.primary)
+            .chain(&self.storage.fallbacks)
+            .chain(&self.storage.replicas);
+        for backend in backends {
+            if let StorageBackendConfig::Filesystem { root } = backend {
+                let root_abs = lexical_absolute(root);
+                if spool.starts_with(&root_abs) || root_abs.starts_with(&spool) {
+                    return Err(refuse(format!("the storage root `{}`", root.display())));
+                }
+            }
+        }
+        if let Some(db) = sqlite_path(&self.database.url)
+            && lexical_absolute(&db).starts_with(&spool)
+        {
+            return Err(refuse(format!("the database `{}`", db.display())));
+        }
+        if let KeyVaultConfig::File { path } = &self.storage.encryption.key_vault
+            && lexical_absolute(path).starts_with(&spool)
+        {
+            return Err(refuse(format!("the key file `{}`", path.display())));
+        }
+        Ok(())
+    }
+}
+
+/// A file `falcon config import` moves into the database (adr/0046): the
+/// sections the bootstrap file no longer reads, in the shape it used to
+/// read them, so an old single-file configuration imports as it is.
+///
+/// A settings section present replaces that section of the stored
+/// settings; one absent leaves it alone. Each camera is upserted by its
+/// `id`, its password read once from `password_env` and sealed. The
+/// bootstrap sections may be present and are ignored.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigImport {
+    #[serde(default)]
+    pub ingest: Option<IngestConfig>,
+    #[serde(default)]
+    pub detection: Option<DetectionConfig>,
+    #[serde(default)]
+    pub face: Option<FaceConfig>,
+    #[serde(default)]
+    pub audio: Option<AudioConfig>,
+    /// Keyed by a label that only names the camera in errors; the camera's
+    /// `id` is its identity.
+    #[serde(default)]
+    pub cameras: BTreeMap<String, CameraConfig>,
+    #[serde(default, rename = "server")]
+    _server: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "observability")]
+    _observability: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "storage")]
+    _storage: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "database")]
+    _database: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "auth")]
+    _auth: Option<serde::de::IgnoredAny>,
+}
+
+impl ConfigImport {
+    /// Read and validate an import file: every section present must pass
+    /// the rules the API applies, and every camera its own.
+    ///
+    /// # Errors
+    ///
+    /// A missing file, a parse error naming the file, or the first broken
+    /// rule, naming the camera's label.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        if !path.exists() {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            });
+        }
+        let import: Self = Figment::from(Toml::file(path)).extract()?;
+        import.check()?;
+        Ok(import)
+    }
+
+    /// Parse an import document from a TOML string.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn from_toml_str(toml: &str) -> Result<Self, ConfigError> {
+        let import: Self = Figment::from(Toml::string(toml)).extract()?;
+        import.check()?;
+        Ok(import)
+    }
+
+    /// `settings` with this file's sections laid over them.
+    #[must_use]
+    pub fn apply_to(&self, mut settings: RuntimeSettings) -> RuntimeSettings {
+        if let Some(ingest) = &self.ingest {
+            settings.ingest = ingest.clone();
+        }
+        if let Some(detection) = &self.detection {
+            settings.detection = detection.clone();
+        }
+        if let Some(face) = &self.face {
+            settings.face = face.clone();
+        }
+        if let Some(audio) = &self.audio {
+            settings.audio = audio.clone();
+        }
+        settings
+    }
+
+    /// Whether the file carries any settings section.
+    #[must_use]
+    pub fn has_settings(&self) -> bool {
+        self.ingest.is_some()
+            || self.detection.is_some()
+            || self.face.is_some()
+            || self.audio.is_some()
+    }
+
+    fn check(&self) -> Result<(), ConfigError> {
+        self.apply_to(RuntimeSettings::default()).check()?;
+        // `#[validate(nested)]` doesn't descend into BTreeMap values, so
+        // each camera is validated here, the first failure naming its label.
+        for (key, camera) in &self.cameras {
             if let Err(errors) = camera.validate() {
                 let mut wrapped = ValidationErrors::new();
                 wrapped.add(
@@ -141,24 +298,157 @@ impl FalconConfig {
                 return Err(ConfigError::Validation(wrapped));
             }
         }
-        Ok(cfg)
+        Ok(())
     }
+}
+
+/// Config keys holding an internally tagged enum, with their tag field.
+///
+/// Figment merges dictionaries key by key, so a layer that switches such a
+/// key to another variant would inherit the lower layers' fields for the old
+/// variant, which `deny_unknown_fields` refuses (issue #101). Lists such as
+/// `storage.fallbacks` are replaced whole by figment and need no entry.
+const TAGGED_ENUM_KEYS: &[(&str, &str)] = &[
+    ("storage.primary", "kind"),
+    ("storage.encryption.key_vault", "source"),
+];
+
+/// For each layer, lowest precedence first, the tagged-enum keys it must
+/// drop: those a higher layer switches to a different variant. A layer that
+/// names no tag, or the same tag, still merges key by key, so
+/// `FALCON_STORAGE__PRIMARY__ROOT` alone overrides the default root.
+fn stale_tagged_keys<const N: usize>(layers: &[Option<FigmentData>; N]) -> [Vec<&'static str>; N] {
+    let mut stale: [Vec<&'static str>; N] = std::array::from_fn(|_| Vec::new());
+    for &(key, tag) in TAGGED_ENUM_KEYS {
+        let mut current: Option<&str> = None;
+        for (index, layer) in layers.iter().enumerate() {
+            let Some(found) = layer.as_ref().and_then(|data| tag_in(data, key, tag)) else {
+                continue;
+            };
+            if current.is_some_and(|current| current != found) {
+                for lower in &mut stale[..index] {
+                    if !lower.contains(&key) {
+                        lower.push(key);
+                    }
+                }
+            }
+            current = Some(found);
+        }
+    }
+    stale
+}
+
+/// One provider's data: a dictionary per profile.
+type FigmentData = figment::value::Map<figment::Profile, figment::value::Dict>;
+
+/// The string tag a layer sets at `key.tag`, in any profile.
+fn tag_in<'a>(data: &'a FigmentData, key: &str, tag: &str) -> Option<&'a str> {
+    data.values().find_map(|dict| {
+        let mut segments = key.split('.');
+        let mut value = dict.get(segments.next()?)?;
+        for segment in segments {
+            value = value.as_dict()?.get(segment)?;
+        }
+        value.as_dict()?.get(tag)?.as_str()
+    })
+}
+
+/// A provider with some dotted keys removed from its data, so a higher
+/// layer's variant replaces them wholesale instead of merging into them.
+/// Metadata passes through, so errors still name the original source.
+struct Pruned<P> {
+    inner: P,
+    keys: Vec<&'static str>,
+}
+
+impl<P> Pruned<P> {
+    fn new(inner: P, keys: Vec<&'static str>) -> Self {
+        Self { inner, keys }
+    }
+}
+
+impl<P: Provider> Provider for Pruned<P> {
+    fn metadata(&self) -> figment::Metadata {
+        self.inner.metadata()
+    }
+
+    fn data(&self) -> Result<FigmentData, figment::Error> {
+        let mut data = self.inner.data()?;
+        for dict in data.values_mut() {
+            for key in &self.keys {
+                remove_dotted(dict, key);
+            }
+        }
+        Ok(data)
+    }
+
+    fn profile(&self) -> Option<figment::Profile> {
+        self.inner.profile()
+    }
+}
+
+/// Remove the dotted `key` from `dict`, if every parent along it is a
+/// dictionary.
+fn remove_dotted(dict: &mut figment::value::Dict, key: &str) {
+    match key.split_once('.') {
+        None => {
+            dict.remove(key);
+        }
+        Some((head, rest)) => {
+            if let Some(figment::value::Value::Dict(_, child)) = dict.get_mut(head) {
+                remove_dotted(child, rest);
+            }
+        }
+    }
+}
+
+/// `path` made absolute against the working directory, with `.` dropped and
+/// `..` applied lexically: symlinks are not resolved, so two spellings of
+/// one directory compare equal without the directory having to exist.
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The file a `sqlite:` URL names, or `None` for an in-memory database or
+/// another scheme.
+fn sqlite_path(url: &str) -> Option<PathBuf> {
+    let rest = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("sqlite:"))?;
+    let path = rest.split('?').next().unwrap_or_default();
+    (!path.is_empty() && path != ":memory:").then(|| PathBuf::from(path))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
+#[validate(schema(function = "validate_server_config"))]
 pub struct ServerConfig {
     /// `host:port` to bind the HTTP/GraphQL/HLS server.
     #[validate(length(min = 3))]
     pub bind: String,
+    /// `host:port` of the operations listener (adr/0017): `/metrics`, served
+    /// nowhere else, and the `/livez`, `/readyz` and `/startupz` probes. It
+    /// binds before anything else is wired, so a startup probe can watch a
+    /// slow boot. Unauthenticated by design: scope it with network policy.
+    #[validate(length(min = 3))]
+    pub ops_bind: String,
     /// Origin (`https://…`) used when materializing absolute URLs (HLS
     /// playlist `liveStream` query, share links). Falls back to the bind
     /// address if unset.
     pub public_origin: Option<Url>,
     /// Comma-separated CORS origins; empty means same-origin only.
     pub cors_allow_origins: Vec<Url>,
-    /// Whether to expose the GraphQL Playground at `/playground`.
-    pub enable_playground: bool,
     /// Whether to expose the ops UI at `/ui` (status, live view,
     /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
     pub enable_ui: bool,
@@ -182,13 +472,34 @@ impl ServerConfig {
     }
 }
 
+/// The ops listener is separate by definition (adr/0017): naming the main
+/// bind again would only fail later, at bind time, with "address in use".
+/// Port `0` asks the OS for a fresh port on each bind, so it never collides.
+fn validate_server_config(cfg: &ServerConfig) -> Result<(), ValidationError> {
+    let ephemeral = cfg
+        .bind
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port == "0");
+    if cfg.ops_bind == cfg.bind && !ephemeral {
+        return Err(ValidationError::new("ops_bind").with_message(
+            format!(
+                "server.ops_bind must differ from server.bind (`{}`): /metrics and the \
+                 probes are served on their own listener",
+                cfg.bind
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:3000".to_string(),
+            ops_bind: "0.0.0.0:9464".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
-            enable_playground: true,
             enable_ui: true,
             trusted_proxies: Vec::new(),
         }
@@ -223,6 +534,20 @@ fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
     parse_trusted_proxies(entries).map(|_| ())
 }
 
+/// Bounds on `storage.chunk_duration`: a chunk must hold at least one 2 s
+/// fragment, and at most five minutes. A seal through a backend that cannot
+/// stream (a redundant stack) holds the chunk in memory, about
+/// 300 MB for an 8 Mbps main stream at the cap, and the spool holds that
+/// much footage per camera that no backend has yet.
+fn validate_chunk_duration(duration: &Duration) -> Result<(), ValidationError> {
+    if (Duration::from_secs(2)..=Duration::from_secs(300)).contains(duration) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("chunk_duration")
+            .with_message("storage.chunk_duration must be between 2s and 5m".into()))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct ObservabilityConfig {
@@ -239,13 +564,6 @@ pub struct ObservabilityConfig {
     /// Sample fraction in `[0.0, 1.0]` for span export. 1.0 = always.
     #[validate(range(min = 0.0, max = 1.0))]
     pub trace_sample_ratio: f64,
-    /// Optional second bind address (`host:port`) for the operational surface:
-    /// `/metrics` plus the `/health/*` probes. When set, `/metrics` is served
-    /// **only** here — moving the unauthenticated scrape target off the public
-    /// bind so firewall policy can differ per surface. When unset (default),
-    /// everything is served from `server.bind` as a single listener.
-    #[validate(length(min = 3))]
-    pub metrics_bind: Option<String>,
 }
 
 impl Default for ObservabilityConfig {
@@ -256,7 +574,6 @@ impl Default for ObservabilityConfig {
             otlp_endpoint: None,
             service_name: "falcon".to_string(),
             trace_sample_ratio: 1.0,
-            metrics_bind: None,
         }
     }
 }
@@ -279,10 +596,25 @@ pub struct StorageConfig {
     /// At-rest encryption settings. Disabled by default; recommended for prod.
     #[validate(nested)]
     pub encryption: EncryptionConfig,
-    /// Readiness watermark for filesystem backends: `/health/ready` degrades
-    /// (503) when any filesystem root has fewer free bytes than this, while
-    /// recording continues best-effort. Ignored when no filesystem backend is
-    /// configured. Default 1 GiB.
+    /// Media length of one chunk, the object footage is stored as (adr/0008):
+    /// about thirty 2 s fragments at the default 60 s. Longer chunks mean
+    /// fewer objects and uploads; shorter ones mean less footage held only in
+    /// the spool. Between 2 s and 5 min.
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_chunk_duration"))]
+    pub chunk_duration: Duration,
+    /// Local directory where a camera's open chunk accumulates before it is
+    /// sealed and uploaded. It holds at most one chunk per camera and is
+    /// reconciled at boot after a crash. Entries live in its `open-chunks`
+    /// subdirectory, the only part boot recovery lists and prunes; a
+    /// `spool_dir` overlapping a filesystem storage root, or holding the
+    /// database or key file, is refused at load. Unused with the `memory`
+    /// backend, which spools in memory.
+    pub spool_dir: PathBuf,
+    /// Free-space watermark for filesystem backends: below it on any root,
+    /// the retention sweeper evicts oldest-first (`disk_evict_enabled`) while
+    /// recording continues. It never affects `/readyz` (adr/0017). Ignored
+    /// when no filesystem backend is configured. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
     /// completed write survives power loss. Default `true`; `false` opts out
@@ -304,7 +636,7 @@ pub struct StorageConfig {
     pub orphan_max_delete_per_sweep: u32,
     /// Emergency disk-pressure eviction: when free space on a filesystem
     /// root falls below `disk_min_free_bytes`, evict the oldest ended
-    /// segments — ignoring `retention_days` — until free space clears the
+    /// segments — ignoring the recording settings' day windows — until free space clears the
     /// watermark plus `disk_evict_hysteresis_bytes`. Loud: degrades the
     /// `storage:disk` health component and counts every evicted segment.
     /// An NVR that stops recording is worse than one trimming its oldest
@@ -325,6 +657,8 @@ impl Default for StorageConfig {
             replicas: Vec::new(),
             fallback_budget: Duration::from_secs(10),
             encryption: EncryptionConfig::default(),
+            chunk_duration: Duration::from_secs(60),
+            spool_dir: PathBuf::from("data/spool"),
             disk_min_free_bytes: 1_073_741_824,
             fsync_on_write: true,
             orphan_sweep_enabled: true,
@@ -461,7 +795,9 @@ impl Default for KeyVaultConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DatabaseConfig {
-    /// SQLite URL, e.g. `sqlite://data/falcon.sqlite?mode=rwc`.
+    /// Database URL; its scheme picks the backend (adr/0006): SQLite for a
+    /// single node, e.g. `sqlite://data/falcon.sqlite?mode=rwc`, or
+    /// PostgreSQL for HA, e.g. `postgres://falcon:secret@db/falcon`.
     #[validate(length(min = 1))]
     pub url: String,
     /// `sqlx` connection pool size.
@@ -509,7 +845,7 @@ impl Default for DatabaseConfig {
 /// These bound how long a camera session may sit in an undetectable-failure
 /// state: without them, a half-open TCP connection or a camera that stops
 /// sending frames would hang the session until the OS gave up.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct IngestConfig {
     /// Budget for *each* RTSP setup phase (DESCRIBE, SETUP, PLAY). On
@@ -537,61 +873,59 @@ impl Default for IngestConfig {
     }
 }
 
-/// `[decode]` — keyframe decode backend selection for CV analysis
-/// ([cv/pipeline](../../docs/cv/pipeline.md) D6). Decode is for *analysis
-/// only* — detection, face recognition, and the luma motion gate; no decoded
-/// pixel is ever re-encoded.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
-#[serde(deny_unknown_fields, default)]
-pub struct DecodeConfig {
-    /// Which production `KeyframeDecoder` the composition root selects.
-    /// Selection happens once at startup and never re-runs per keyframe.
-    pub backend: DecodeBackend,
-}
-
-/// `decode.backend` values ([cv/pipeline](../../docs/cv/pipeline.md) D6):
-///
-/// - `auto` (default): probe for a usable NVDEC device once at startup; on
-///   success use the NVDEC backend, otherwise fall back to the CPU backend
-///   with a loud `WARN` naming the probe-failure reason and a degraded
-///   `cv:decode` health component.
-/// - `nvdec`: require NVDEC — a failed probe is a **startup abort**, never a
-///   silent fallback.
-/// - `cpu`: use the CPU backend unconditionally; no probe is run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecodeBackend {
+/// Which ONNX Runtime execution provider runs the detector
+/// (adr/0012-inference-runtime-models.pkl).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionProvider {
+    /// OpenVINO when the loaded runtime offers it, otherwise the CPU
+    /// provider.
     #[default]
     Auto,
-    Nvdec,
+    /// OpenVINO only: startup fails when the runtime lacks it.
+    Openvino,
+    /// The default CPU provider only.
     Cpu,
 }
 
-impl DecodeBackend {
-    /// The config-file spelling of the variant (`auto` / `nvdec` / `cpu`),
-    /// for logs and health-event details.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Nvdec => "nvdec",
-            Self::Cpu => "cpu",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DetectionConfig {
     /// Master switch.
     pub enabled: bool,
-    /// Run detection at most this often per camera.
-    #[serde(with = "humantime_serde_compat")]
-    pub interval: Duration,
-    /// Path to the YOLO ONNX model.
+    /// Frames per second each camera's analysis stream is sampled at
+    /// (adr/0011-cpu-only-analysis.pkl). Every access unit is still decoded,
+    /// because a P-frame needs its predecessors; only this many frames a
+    /// second reach motion analysis and inference.
+    #[validate(range(min = 0.5, max = 30.0))]
+    pub analysis_fps: f32,
+    /// Path to the detector ONNX model: a YOLO11n or YOLOv8n export. The
+    /// default is the pinned `yolo11n` that `falcon models fetch` installs
+    /// and the image bundles (adr/0055).
     pub model_path: PathBuf,
     /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at startup.
     pub model_sha256: Option<String>,
+    /// Square input side the detector model was exported at, in pixels.
+    /// A multiple of 32, as YOLO's strides require.
+    #[validate(range(min = 160, max = 1280), custom(function = "validate_input_size"))]
+    pub input_size: u32,
+    /// Execution provider selection (adr/0012).
+    pub execution_provider: ExecutionProvider,
+    /// OpenVINO `device_type` when OpenVINO runs: `CPU`, `GPU` (the Intel
+    /// iGPU) or `AUTO`, which lets OpenVINO choose.
+    #[validate(length(min = 1))]
+    pub openvino_device: String,
+    /// Cores the inference pool may use. `0` means every core but one, so
+    /// the async runtime keeps headroom for recording and HTTP (adr/0011).
+    #[validate(range(max = 256))]
+    pub inference_threads: u32,
+    /// Most motion regions, across cameras, run as one inference batch.
+    #[validate(range(min = 1, max = 32))]
+    pub max_batch: u32,
+    /// Most motion regions one analysed frame submits to inference; more
+    /// are merged until this many remain.
+    #[validate(range(min = 1, max = 16))]
+    pub max_regions_per_frame: u32,
     /// Minimum confidence to publish a detection.
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
@@ -599,6 +933,13 @@ pub struct DetectionConfig {
     /// doesn't flood subscribers.
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
+    /// How long a camera's review item stays open with none of its objects
+    /// seen before it closes (adr/0038). Objects seen within it join the
+    /// same item. At least one second, the granularity at which an open
+    /// item is checked for having gone quiet.
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_review_gap"))]
+    pub review_gap: Duration,
     /// Consecutive keyframe-decode failures per camera before the
     /// `cv:camera:{id}` health component degrades (first success recovers).
     /// `0` disables the degradation signal (failures are still counted).
@@ -617,11 +958,18 @@ impl Default for DetectionConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            interval: Duration::from_millis(500),
-            model_path: PathBuf::from("models/yolov8n.onnx"),
+            analysis_fps: 5.0,
+            model_path: PathBuf::from("models/yolo11n.onnx"),
             model_sha256: None,
+            input_size: 320,
+            execution_provider: ExecutionProvider::Auto,
+            openvino_device: "AUTO".to_string(),
+            inference_threads: 0,
+            max_batch: 4,
+            max_regions_per_frame: 3,
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
+            review_gap: Duration::from_secs(30),
             decode_failure_threshold: 10,
             write_retry_capacity: 512,
             write_retry_max_age: Duration::from_secs(300),
@@ -629,14 +977,50 @@ impl Default for DetectionConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+impl DetectionConfig {
+    /// The inference pool's core count: `inference_threads`, or every core
+    /// but one (at least one) when it is `0` (adr/0011).
+    #[must_use]
+    pub fn resolved_inference_threads(&self, available_cores: usize) -> usize {
+        match self.inference_threads {
+            0 => available_cores.saturating_sub(1).max(1),
+            n => n as usize,
+        }
+    }
+}
+
+/// Lower bound on `detection.review_gap`: a gap shorter than the
+/// one-second review tick would close the open item on every analysed frame,
+/// one review item per frame instead of per activity (adr/0038).
+fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
+    if *gap >= Duration::from_secs(1) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("review_gap")
+            .with_message("detection.review_gap must be at least 1s".into()))
+    }
+}
+
+fn validate_input_size(size: u32) -> Result<(), ValidationError> {
+    if size.is_multiple_of(32) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("detection_input_size")
+            .with_message("detection.input_size must be a multiple of 32".into()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct FaceConfig {
     pub enabled: bool,
-    /// Path to the face detector ONNX (e.g. RetinaFace or BlazeFace).
+    /// Path to the face detector ONNX: SCRFD or RetinaFace, told apart by
+    /// the model's output heads. The default is the pinned `scrfd-500m`,
+    /// which the image does not ship (adr/0055).
     pub detector_model_path: PathBuf,
     pub detector_model_sha256: Option<String>,
-    /// Path to the face embedding ONNX (e.g. ArcFace).
+    /// Path to the face embedding ONNX: a 512-d ArcFace. The default is the
+    /// pinned `arcface-mbf`, which the image does not ship (adr/0055).
     pub embedder_model_path: PathBuf,
     pub embedder_model_sha256: Option<String>,
     /// Cosine-similarity threshold above which a face matches an identity.
@@ -651,12 +1035,12 @@ impl Default for FaceConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            detector_model_path: PathBuf::from("models/retinaface.onnx"),
+            detector_model_path: PathBuf::from("models/scrfd-500m.onnx"),
             detector_model_sha256: None,
-            embedder_model_path: PathBuf::from("models/arcface.onnx"),
+            embedder_model_path: PathBuf::from("models/arcface-mbf.onnx"),
             embedder_model_sha256: None,
             match_threshold: 0.55,
-            detector_confidence: 0.7,
+            detector_confidence: 0.5,
         }
     }
 }
@@ -665,7 +1049,7 @@ impl Default for FaceConfig {
 /// [configuration](../../docs/configuration.md)). The whole subsystem is
 /// **off by default** (cv/audio.md D7): with `enabled = false` nothing is
 /// demuxed, no model is loaded, and every other key in this section is inert.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 #[validate(schema(function = "validate_audio_config"))]
 pub struct AudioConfig {
@@ -679,6 +1063,10 @@ pub struct AudioConfig {
     /// Minimum mapped-class score to emit a sound event.
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
+    /// Most 0.96 s analysis windows, across cameras, run as one YAMNet
+    /// batch. The default is one camera's 4.8 s buffer.
+    #[validate(range(min = 1, max = 64))]
+    pub max_batch: u32,
     /// Debounce per (camera, class) — longer than detection's because a
     /// siren is continuous for minutes (cv/audio.md D2).
     #[serde(with = "humantime_serde_compat")]
@@ -702,6 +1090,7 @@ impl Default for AudioConfig {
             model_path: PathBuf::from("models/yamnet.onnx"),
             model_sha256: None,
             confidence_threshold: 0.60,
+            max_batch: 9,
             event_debounce: Duration::from_secs(30),
             trigger_recording: true,
             // `speech` deliberately excluded: far too common to gate
@@ -738,13 +1127,31 @@ fn validate_audio_config(cfg: &AudioConfig) -> Result<(), ValidationError> {
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
     /// Master switch. When `false` (and `dev-noauth` feature is compiled in),
-    /// the server skips JWT verification entirely. Refuses to start in
-    /// release builds.
+    /// every presented credential is the synthetic admin. A build without
+    /// the feature refuses to start.
     pub enabled: bool,
+    /// How long a login session lives from sign-in; it is not extended by
+    /// use (adr/0039). Default 30 days.
+    #[serde(with = "humantime_serde_compat")]
+    pub session_ttl: Duration,
+    /// Failed sign-ins within `login_window` that lock a username or a
+    /// client address out until the window passes. Default 5.
+    #[validate(range(min = 1))]
+    pub login_max_failures: u32,
+    /// The window failed sign-ins are counted over. Default 15 minutes.
+    #[serde(with = "humantime_serde_compat")]
+    pub login_window: Duration,
     /// OIDC issuer URL (the one used in the `iss` claim and for discovery).
+    /// OIDC is optional: unset, only local accounts sign in. Set together
+    /// with `audience`.
     pub issuer: Option<Url>,
-    /// Expected `aud` claim.
+    /// Expected `aud` claim. Set together with `issuer`.
     pub audience: Option<String>,
+    /// The token claim whose values name the Falcon role an OIDC account
+    /// holds (`viewer`, `operator` or `admin`; the highest wins). When the
+    /// claim names none, the account keeps the role it has. Default
+    /// `"roles"`.
+    pub roles_claim: String,
     /// How long to cache the JWKS document before refetching.
     #[serde(with = "humantime_serde_compat")]
     pub jwks_cache_ttl: Duration,
@@ -757,73 +1164,50 @@ pub struct AuthConfig {
     /// Served to the browser as static configuration in the app shell — a
     /// client identifier, never a secret (public clients have none; PKCE
     /// replaces it). Default `"falcon-web"`, matching the dev-stack dex
-    /// client (`deploy/dex.yaml`).
+    /// client (`deploy/dev/dex.yaml`).
     pub browser_client_id: Option<String>,
+}
+
+impl AuthConfig {
+    /// Whether OIDC sign-in is configured.
+    #[must_use]
+    pub fn oidc_enabled(&self) -> bool {
+        self.issuer.is_some()
+    }
+
+    /// The load-time auth rules; `Some(message)` names the first broken one.
+    /// `issuer` and `audience` are set together, and the session and login
+    /// windows are non-zero.
+    #[must_use]
+    pub fn load_time_violation(&self) -> Option<&'static str> {
+        if self.issuer.is_some() != self.audience.is_some() {
+            return Some(
+                "auth.issuer and auth.audience enable OIDC together: set both, or neither \
+                 for local accounts only",
+            );
+        }
+        if self.session_ttl.is_zero() || self.login_window.is_zero() {
+            return Some("auth.session_ttl and auth.login_window must be non-zero durations");
+        }
+        None
+    }
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
+            login_max_failures: 5,
+            login_window: Duration::from_secs(15 * 60),
             issuer: None,
             audience: None,
+            roles_claim: "roles".to_string(),
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
             browser_client_id: Some("falcon-web".to_string()),
         }
     }
-}
-
-/// `[mqtt]` — the optional MQTT publisher ([server/mqtt](../../docs/server/mqtt.md)).
-/// Presence of the section enables it.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
-#[serde(deny_unknown_fields, default)]
-#[validate(schema(function = "validate_mqtt_config"))]
-pub struct MqttConfig {
-    /// Broker address as `host:port` (plain TCP).
-    #[validate(length(min = 3))]
-    pub broker: String,
-    /// MQTT client identifier.
-    #[validate(length(min = 1))]
-    pub client_id: String,
-    /// Topic prefix for everything Falcon publishes.
-    #[validate(length(min = 1))]
-    pub topic_prefix: String,
-    /// Optional credentials; the password is read from the env var named by
-    /// `password_env` (secrets never sit in TOML, D5).
-    pub username: Option<String>,
-    pub password_env: Option<String>,
-    /// Publish Home Assistant MQTT-discovery configs on connect.
-    pub ha_discovery: bool,
-    /// Home Assistant discovery topic prefix.
-    #[validate(length(min = 1))]
-    pub ha_discovery_prefix: String,
-}
-
-impl Default for MqttConfig {
-    fn default() -> Self {
-        Self {
-            broker: "localhost:1883".to_string(),
-            client_id: "falcon".to_string(),
-            topic_prefix: "falcon".to_string(),
-            username: None,
-            password_env: None,
-            ha_discovery: true,
-            ha_discovery_prefix: "homeassistant".to_string(),
-        }
-    }
-}
-
-fn validate_mqtt_config(mqtt: &MqttConfig) -> Result<(), ValidationError> {
-    if mqtt.username.is_some() && mqtt.password_env.is_none() {
-        return Err(ValidationError::new(
-            "mqtt.username requires mqtt.password_env",
-        ));
-    }
-    if !mqtt.broker.contains(':') {
-        return Err(ValidationError::new("mqtt.broker must be host:port"));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -839,17 +1223,30 @@ pub struct CameraConfig {
     /// `?fps=<1..=240>&keyframe_every=<1..=3600>` query parameters. No other
     /// scheme exists.
     pub url: Url,
-    /// Optional basic/digest credentials. The password is read from the env
-    /// var named here so secrets never sit in the TOML.
+    /// The camera's low-resolution substream, analysed instead of the
+    /// recorded `url` (adr/0011-cpu-only-analysis.pkl): motion and object
+    /// detection decode it continuously, so it should be H.264 at about
+    /// 640x360. Same scheme rules and credentials as `url`. Absent, analysis
+    /// falls back to the main stream's keyframes only: one frame per GOP,
+    /// each decoded at full resolution.
+    #[serde(default)]
+    pub substream_url: Option<Url>,
+    /// Optional basic/digest credentials, sealed in the database
+    /// (adr/0046).
     pub username: Option<String>,
+    /// Import only: `falcon config import` reads the password from the env
+    /// var named here and seals it, so it never sits in a file. A camera
+    /// read from the database never carries one.
     pub password_env: Option<String>,
+    /// The camera's password, unsealed from the database (adr/0046). Held
+    /// in memory only: it is never serialized, and its `Debug` is redacted.
+    #[serde(skip)]
+    pub password: Option<CameraPassword>,
     /// Optional ONVIF device-service endpoint for this camera
     /// (conventionally `http://<host>/onvif/device_service`), consumed by
-    /// the PTZ mutation backend ([api/graphql] PTZ, [stream/onvif] D7).
-    /// **PTZ is opt-in per camera**: absent means the camera advertises no
-    /// PTZ capability and the PTZ surface refuses commands with a typed
-    /// error instead of timing out against a host that never spoke ONVIF.
-    /// ONVIF requests authenticate with the same `username`/`password_env`
+    /// the pull-point event subscription (`onvif_events`, [stream/onvif]).
+    /// **ONVIF is opt-in per camera**: absent means Falcon never speaks
+    /// ONVIF to it. ONVIF requests authenticate with the same `username`/`password_env`
     /// pair as RTSP (stream/onvif.md D3).
     #[serde(default)]
     pub onvif_url: Option<Url>,
@@ -858,17 +1255,38 @@ pub struct CameraConfig {
     /// -triggered force-open"). Requires `onvif_url`: capability is declared,
     /// never guessed from the RTSP host ([stream/onvif] D7).
     ///
-    /// With `motion_gating = true` the device's motion reinforces Falcon's
-    /// own visual gate and takes over if that analysis turns out to be
-    /// impossible for the camera's codec; with `motion_gating = false` it
+    /// When the recording settings use `motion` mode the device's motion
+    /// reinforces Falcon's own visual gate and takes over if that analysis
+    /// turns out to be impossible for the camera's codec; otherwise it
     /// becomes the gate outright.
     #[serde(default)]
     pub onvif_events: bool,
+    /// What tells the analysis pipeline where and when to look
+    /// (adr/0035): Falcon's own Y-plane motion (`luma`, the default), the
+    /// camera's ONVIF motion events (`onvif`), or either (`both`). `onvif`
+    /// and `both` require `onvif_events`.
+    #[serde(default)]
+    pub motion_source: MotionSource,
+    /// Seconds analysis continues after the device reports motion ended, so
+    /// a subject that pauses is not lost between two alarms. Used by
+    /// `motion_source = "onvif"` and `"both"`.
+    #[serde(default = "default_onvif_motion_hold_seconds")]
+    #[validate(range(min = 0.0, max = 3600.0))]
+    pub onvif_motion_hold_seconds: f64,
+    /// Seconds after which a device alarm that never reported motion ended
+    /// is treated as over (ZoneMinder's `max_alarm_duration`); `0` never
+    /// expires one. Only a fresh motion-start edge re-arms an expired
+    /// alarm. Used by `motion_source = "onvif"` and `"both"`.
+    #[serde(default = "default_onvif_max_alarm_seconds")]
+    #[validate(range(min = 0.0, max = 86400.0))]
+    pub onvif_max_alarm_seconds: f64,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
     /// Target segment duration in seconds. Real segment length is rounded to
-    /// the nearest keyframe boundary.
+    /// the nearest keyframe boundary. Absent: 2 (adr/0046's defaults, the
+    /// same an API-added camera gets).
+    #[serde(default = "default_segment_duration_seconds")]
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
     /// Serve this camera's live stream as Low-Latency HLS
@@ -897,11 +1315,12 @@ pub struct CameraConfig {
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Keep at most this many days of recordings. 0 = forever.
-    #[validate(range(min = 0, max = 3650))]
-    pub retention_days: u32,
-    /// Run motion gating before recording? Off = always record.
-    pub motion_gating: bool,
+    /// Recording mode, schedule and retention tiers (adr/0044). The recorder
+    /// writes every frame; retention keeps what these settings say. A
+    /// motion gate marking chunks runs whenever the mode, or any schedule
+    /// window's mode, is `motion`.
+    #[serde(default)]
+    pub recording: RecordingSettings,
     /// Fraction of the analysis pixels that must change before the gate
     /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
     /// with motion zones; today this is the whole-frame sensitivity.
@@ -909,7 +1328,8 @@ pub struct CameraConfig {
     #[validate(range(exclusive_min = 0.0, max = 1.0))]
     pub motion_sensitivity: f32,
     /// Per-pixel absolute luma delta (of 0..255) counted as changed; below
-    /// it is sensor noise ([stream/recording] `LumaDeltaGate`).
+    /// it is sensor noise ([stream/recording] `LumaDeltaGate`, and the
+    /// analysis pipeline's motion regions, adr/0011).
     #[serde(default = "default_motion_luma_threshold")]
     #[validate(range(min = 1, max = 255))]
     pub motion_luma_threshold: u8,
@@ -923,17 +1343,50 @@ pub struct CameraConfig {
     /// frame at `motion_sensitivity`; zones are opt-in refinement.
     #[serde(default)]
     pub zones: Vec<ZoneConfig>,
-    /// Run object/face detection on this camera?
+    /// Named polygons analysis never sees (adr/0038): their pixels are
+    /// blanked in every decoded analysis frame before motion detection and
+    /// inference. Recorded footage is passthrough and is not masked.
+    #[serde(default)]
+    pub masks: Vec<MaskConfig>,
+    /// Run object/face detection on this camera? On by default.
+    #[serde(default = "default_true")]
     pub detection_enabled: bool,
-    /// Run face recognition on this camera?
+    /// Run face recognition on this camera? On by default.
+    #[serde(default = "default_true")]
     pub face_enabled: bool,
 }
 
-/// One named motion zone: a polygon in normalized `[0, 1]` frame coordinates
+/// A camera password held in memory: zeroized on drop, redacted in `Debug`
+/// (adr/0046). It reaches RTSP and ONVIF requests and nothing else.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CameraPassword(zeroize::Zeroizing<String>);
+
+impl CameraPassword {
+    #[must_use]
+    pub fn new(password: impl Into<String>) -> Self {
+        Self(zeroize::Zeroizing::new(password.into()))
+    }
+
+    /// The password itself, for the request that authenticates with it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CameraPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CameraPassword(<redacted>)")
+    }
+}
+
+/// One named zone: a polygon in normalized `[0, 1]` frame coordinates
 /// (origin top-left, resolution-independent) with an optional per-zone
-/// sensitivity override ([stream/recording] "Per-camera polygon zones",
-/// [configuration](../../docs/configuration.md) `cameras.<label>.zones`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// motion sensitivity override ([stream/recording] "Per-camera polygon
+/// zones", [configuration](../../docs/configuration.md)
+/// `cameras.<label>.zones`), and the object filters that decide which
+/// tracked objects in it make a review item an alert (adr/0038).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneConfig {
     /// Zone label, used in logs and the `zone` metric label; non-empty and
@@ -944,6 +1397,37 @@ pub struct ZoneConfig {
     /// Per-zone override of the firing fraction, in `(0.0, 1.0]`; inherits
     /// the camera's `motion_sensitivity` when absent.
     pub sensitivity: Option<f32>,
+    /// Object labels the zone counts (`person`, `car`, ...). Empty, the
+    /// default, counts every label.
+    #[serde(default)]
+    pub objects: Vec<String>,
+    /// The smallest object the zone counts, as a fraction of the frame's
+    /// area in `[0.0, 1.0)`. `0`, the default, counts any size.
+    #[serde(default)]
+    pub min_area: f32,
+    /// Seconds an object must stay in the zone before it counts, in
+    /// `[0, 86400]`. `0`, the default, counts it on entry.
+    #[serde(default)]
+    pub loitering_seconds: f64,
+}
+
+impl ZoneConfig {
+    /// Whether the zone counts objects labelled `label`.
+    #[must_use]
+    pub fn counts_label(&self, label: &str) -> bool {
+        self.objects.is_empty() || self.objects.iter().any(|o| o == label)
+    }
+}
+
+/// One named analysis mask: a polygon in normalized `[0, 1]` frame
+/// coordinates whose pixels analysis never sees (adr/0038).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskConfig {
+    /// Non-empty and unique within the camera.
+    pub name: String,
+    /// At least 3 vertices, every coordinate in `[0.0, 1.0]`.
+    pub polygon: Vec<[f64; 2]>,
 }
 
 fn default_part_duration_seconds() -> f32 {
@@ -958,12 +1442,51 @@ fn default_motion_luma_threshold() -> u8 {
     12
 }
 
+pub(crate) const fn default_segment_duration_seconds() -> f32 {
+    2.0
+}
+
+const fn default_true() -> bool {
+    true
+}
+
 fn default_motion_cooldown_seconds() -> f64 {
     10.0
 }
 
+fn default_onvif_motion_hold_seconds() -> f64 {
+    5.0
+}
+
+fn default_onvif_max_alarm_seconds() -> f64 {
+    300.0
+}
+
+/// Which motion signal drives a camera's analysis (adr/0035).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionSource {
+    /// Falcon's Y-plane motion regions on every sampled frame.
+    #[default]
+    Luma,
+    /// The camera's ONVIF motion events: the analysis stream is decoded only
+    /// while the device reports motion, and inference covers the whole
+    /// frame.
+    Onvif,
+    /// Either signal triggers inference; the stream is always decoded.
+    Both,
+}
+
+impl MotionSource {
+    /// Whether this source consumes the device's ONVIF motion events.
+    #[must_use]
+    pub fn uses_onvif(self) -> bool {
+        matches!(self, Self::Onvif | Self::Both)
+    }
+}
+
 fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
-    if camera.username.is_some() && camera.password_env.is_none() {
+    if camera.username.is_some() && camera.password_env.is_none() && camera.password.is_none() {
         return Err(ValidationError::new(
             "camera.username requires camera.password_env",
         ));
@@ -974,9 +1497,16 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
         ));
     }
     validate_camera_zones(&camera.zones)?;
+    validate_camera_masks(&camera.masks)?;
+    validate_recording_settings(&camera.recording)?;
     if camera.onvif_events && camera.onvif_url.is_none() {
         return Err(ValidationError::new(
             "camera.onvif_events requires camera.onvif_url",
+        ));
+    }
+    if camera.motion_source.uses_onvif() && !camera.onvif_events {
+        return Err(ValidationError::new(
+            "camera.motion_source onvif or both requires camera.onvif_events",
         ));
     }
     if let Some(onvif_url) = &camera.onvif_url
@@ -985,6 +1515,17 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
         return Err(ValidationError::new(
             "camera.onvif_url scheme must be http or https",
         ));
+    }
+    if let Some(substream) = &camera.substream_url {
+        match substream.scheme() {
+            "rtsp" => {}
+            "synthetic" => validate_synthetic_url(substream)?,
+            _ => {
+                return Err(ValidationError::new(
+                    "camera.substream_url scheme must be rtsp or synthetic",
+                ));
+            }
+        }
     }
     match camera.url.scheme() {
         "rtsp" => Ok(()),
@@ -1011,70 +1552,141 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
 pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for zone in zones {
-        if zone.name.is_empty() {
-            return Err(ValidationError::new("zone_name_empty")
-                .with_message("zone name must be non-empty".into()));
-        }
-        if !seen.insert(&zone.name) {
-            return Err(ValidationError::new("zone_name_duplicate").with_message(
-                format!(
-                    "zone \"{}\": duplicate zone name within the camera",
-                    zone.name
-                )
-                .into(),
-            ));
-        }
-        if zone.polygon.len() < 3 {
-            return Err(
-                ValidationError::new("zone_polygon_degenerate").with_message(
-                    format!(
-                        "zone \"{}\": polygon must have at least 3 vertices",
-                        zone.name
-                    )
-                    .into(),
-                ),
-            );
-        }
-        if zone
-            .polygon
-            .iter()
-            .flatten()
-            .any(|c| !(0.0..=1.0).contains(c))
-        {
-            return Err(
-                ValidationError::new("zone_polygon_out_of_range").with_message(
-                    format!(
-                        "zone \"{}\": polygon coordinates must be within [0.0, 1.0]",
-                        zone.name
-                    )
-                    .into(),
-                ),
-            );
-        }
+        validate_named_polygon(PolygonKind::Zone, &zone.name, &zone.polygon, &mut seen)?;
+        let invalid = |code: &'static str, what: &str| {
+            Err(ValidationError::new(code)
+                .with_message(format!("zone \"{}\": {what}", zone.name).into()))
+        };
         if zone.sensitivity.is_some_and(|s| !(s > 0.0 && s <= 1.0)) {
-            return Err(
-                ValidationError::new("zone_sensitivity_out_of_range").with_message(
-                    format!("zone \"{}\": sensitivity must be in (0.0, 1.0]", zone.name).into(),
-                ),
+            return invalid(
+                "zone_sensitivity_out_of_range",
+                "sensitivity must be in (0.0, 1.0]",
             );
         }
-        let mask = crate::zones::rasterize_polygon(
-            &zone.polygon,
-            crate::zones::ZONE_ANALYSIS_WIDTH,
-            crate::zones::ZONE_ANALYSIS_HEIGHT,
-        );
-        if mask.is_empty() {
-            return Err(ValidationError::new("zone_mask_empty").with_message(
-                format!(
-                    "zone \"{}\": polygon rasterizes to an empty mask at the {}x{} analysis \
-                     resolution — the zone could never fire",
-                    zone.name,
-                    crate::zones::ZONE_ANALYSIS_WIDTH,
-                    crate::zones::ZONE_ANALYSIS_HEIGHT,
-                )
-                .into(),
-            ));
+        if zone.objects.iter().any(String::is_empty) {
+            return invalid("zone_object_empty", "object labels must be non-empty");
         }
+        if !(0.0..1.0).contains(&zone.min_area) {
+            return invalid(
+                "zone_min_area_out_of_range",
+                "min_area must be in [0.0, 1.0)",
+            );
+        }
+        if !(0.0..=MAX_LOITERING_SECONDS).contains(&zone.loitering_seconds) {
+            return invalid(
+                "zone_loitering_out_of_range",
+                "loitering_seconds must be in [0, 86400]",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The longest loitering time a zone may ask for: one day.
+const MAX_LOITERING_SECONDS: f64 = 86_400.0;
+
+/// Load-time analysis-mask validation (adr/0038): the same polygon rules
+/// zones follow, so a mask that covers no pixel at the analysis resolution
+/// is an error, not a silently inert mask.
+///
+/// Public because the REST mask operations apply exactly this validation
+/// before persisting a camera's masks.
+pub fn validate_camera_masks(masks: &[MaskConfig]) -> Result<(), ValidationError> {
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for mask in masks {
+        validate_named_polygon(PolygonKind::Mask, &mask.name, &mask.polygon, &mut seen)?;
+    }
+    Ok(())
+}
+
+/// What a validated polygon is, which picks its error codes and wording.
+#[derive(Clone, Copy)]
+enum PolygonKind {
+    Zone,
+    Mask,
+}
+
+impl PolygonKind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Zone => "zone",
+            Self::Mask => "mask",
+        }
+    }
+
+    /// The error codes for an empty name, a duplicate name, too few
+    /// vertices, an out-of-range coordinate and an empty raster, in order.
+    fn codes(self) -> [&'static str; 5] {
+        match self {
+            Self::Zone => [
+                "zone_name_empty",
+                "zone_name_duplicate",
+                "zone_polygon_degenerate",
+                "zone_polygon_out_of_range",
+                "zone_mask_empty",
+            ],
+            Self::Mask => [
+                "mask_name_empty",
+                "mask_name_duplicate",
+                "mask_polygon_degenerate",
+                "mask_polygon_out_of_range",
+                "mask_raster_empty",
+            ],
+        }
+    }
+}
+
+/// The rules every named polygon follows: a non-empty name unique among its
+/// kind, at least three vertices, every coordinate in `[0, 1]`, and at least
+/// one pixel covered at the analysis resolution.
+fn validate_named_polygon<'a>(
+    kind: PolygonKind,
+    name: &'a str,
+    polygon: &[[f64; 2]],
+    seen: &mut std::collections::BTreeSet<&'a str>,
+) -> Result<(), ValidationError> {
+    let noun = kind.noun();
+    let [empty, duplicate, degenerate, out_of_range, raster_empty] = kind.codes();
+    if name.is_empty() {
+        return Err(ValidationError::new(empty)
+            .with_message(format!("{noun} name must be non-empty").into()));
+    }
+    let invalid = |code: &'static str, what: String| {
+        Err(ValidationError::new(code).with_message(format!("{noun} \"{name}\": {what}").into()))
+    };
+    if !seen.insert(name) {
+        return invalid(
+            duplicate,
+            format!("duplicate {noun} name within the camera"),
+        );
+    }
+    if polygon.len() < 3 {
+        return invalid(degenerate, "polygon must have at least 3 vertices".into());
+    }
+    if polygon.iter().flatten().any(|c| !(0.0..=1.0).contains(c)) {
+        return invalid(
+            out_of_range,
+            "polygon coordinates must be within [0.0, 1.0]".into(),
+        );
+    }
+    let raster = crate::zones::rasterize_polygon(
+        polygon,
+        crate::zones::ZONE_ANALYSIS_WIDTH,
+        crate::zones::ZONE_ANALYSIS_HEIGHT,
+    );
+    if raster.is_empty() {
+        let consequence = match kind {
+            PolygonKind::Zone => "the zone could never fire",
+            PolygonKind::Mask => "the mask would hide nothing",
+        };
+        return invalid(
+            raster_empty,
+            format!(
+                "polygon rasterizes to an empty mask at the {}x{} analysis resolution — {consequence}",
+                crate::zones::ZONE_ANALYSIS_WIDTH,
+                crate::zones::ZONE_ANALYSIS_HEIGHT,
+            ),
+        );
     }
     Ok(())
 }
@@ -1104,7 +1716,7 @@ fn validate_synthetic_url(url: &Url) -> Result<(), ValidationError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RtspTransport {
     #[default]
@@ -1216,10 +1828,27 @@ mod tests {
             cfg.validate()
                 .map_err(|e| figment::Error::from(e.to_string()))?;
             assert_eq!(cfg.server.bind, "0.0.0.0:3000");
-            assert!(cfg.cameras.is_empty());
+            assert_eq!(cfg.server.ops_bind, "0.0.0.0:9464");
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
         });
+    }
+
+    /// The ops listener is separate (adr/0017): naming the main bind again is
+    /// a load error, while two ephemeral `:0` binds are two fresh ports.
+    #[test]
+    fn ops_bind_must_differ_from_the_main_bind() {
+        let mut server = ServerConfig {
+            ops_bind: "0.0.0.0:3000".to_string(),
+            ..ServerConfig::default()
+        };
+        let err = server.validate().unwrap_err();
+        assert!(err.to_string().contains("server.ops_bind"), "{err}");
+        server.ops_bind = "0.0.0.0:3001".to_string();
+        assert!(server.validate().is_ok());
+        server.bind = "127.0.0.1:0".to_string();
+        server.ops_bind = "127.0.0.1:0".to_string();
+        assert!(server.validate().is_ok());
     }
 
     /// The WAL checkpoint policy is a pinned durability contract
@@ -1259,14 +1888,12 @@ mod tests {
                     id = "11111111-1111-1111-1111-111111111111"
                     name = "front"
                     url = "rtsp://example/stream"
-                    retention_days = 7
-                    motion_gating = false
                     segment_duration_seconds = 2.0
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+            let cfg = ConfigImport::load(Path::new("config.toml"))
                 .map_err(|e| figment::Error::from(e.to_string()))?;
             let camera = &cfg.cameras["front"];
             assert!(!camera.llhls, "llhls must default off");
@@ -1284,20 +1911,25 @@ mod tests {
             id: CameraId::new(),
             name: "x".into(),
             url: Url::parse("rtsp://example/stream").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
+            password: None,
             onvif_url: None,
             onvif_events: false,
+            motion_source: MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,
             zones: Vec::new(),
+            masks: Vec::new(),
             detection_enabled: false,
             face_enabled: false,
         }
@@ -1325,7 +1957,165 @@ mod tests {
             "onvif_events without onvif_url must be refused"
         );
 
+        let mut bad_recording = base.clone();
+        bad_recording.recording.event_days = 3651;
+        assert_eq!(
+            validate_camera_config(&bad_recording)
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "recording_days_out_of_range",
+            "a camera's recording settings are validated with it"
+        );
+
         assert!(validate_camera_config(&base).is_ok());
+    }
+
+    /// A substream follows the main URL's scheme rules: rtsp, or synthetic
+    /// with only the known parameters.
+    #[test]
+    fn substream_url_scheme_is_validated() {
+        let mut camera = sample_camera();
+        camera.substream_url = Some(Url::parse("rtsp://cam.lan/sub").unwrap());
+        assert!(validate_camera_config(&camera).is_ok());
+
+        camera.substream_url = Some(Url::parse("synthetic://sub/stream?fps=5").unwrap());
+        assert!(validate_camera_config(&camera).is_ok());
+
+        camera.substream_url = Some(Url::parse("synthetic://sub/stream?speed=5").unwrap());
+        assert!(
+            validate_camera_config(&camera).is_err(),
+            "an unknown synthetic parameter must be refused on the substream too"
+        );
+
+        camera.substream_url = Some(Url::parse("http://cam.lan/sub").unwrap());
+        assert!(validate_camera_config(&camera).is_err());
+    }
+
+    /// The analysis defaults are the CPU-first ones (adr/0011, adr/0012):
+    /// 5 fps substream sampling, the pinned detector run at 320 pixels
+    /// (adr/0055; INT8 is issue 116), OpenVINO when
+    /// available, every core but one for inference.
+    #[test]
+    fn detection_defaults_are_cpu_first() {
+        let detection = DetectionConfig::default();
+        assert!((detection.analysis_fps - 5.0).abs() < f32::EPSILON);
+        assert_eq!(detection.input_size, 320);
+        assert_eq!(detection.model_path, PathBuf::from("models/yolo11n.onnx"));
+        assert_eq!(detection.execution_provider, ExecutionProvider::Auto);
+        assert_eq!(detection.inference_threads, 0);
+        assert!(detection.validate().is_ok());
+    }
+
+    /// The face defaults are the pinned SCRFD and ArcFace pair (adr/0055)
+    /// at SCRFD's own 0.5 score threshold.
+    #[test]
+    fn face_defaults_are_the_pinned_scrfd_pair() {
+        let face = FaceConfig::default();
+        assert!(face.enabled);
+        assert_eq!(
+            face.detector_model_path,
+            PathBuf::from("models/scrfd-500m.onnx")
+        );
+        assert_eq!(
+            face.embedder_model_path,
+            PathBuf::from("models/arcface-mbf.onnx")
+        );
+        assert!((face.detector_confidence - 0.5).abs() < f32::EPSILON);
+        assert!((face.match_threshold - 0.55).abs() < f32::EPSILON);
+        assert!(face.validate().is_ok());
+    }
+
+    #[test]
+    fn inference_threads_leave_one_core_for_the_runtime() {
+        let auto = DetectionConfig::default();
+        assert_eq!(auto.resolved_inference_threads(4), 3);
+        assert_eq!(auto.resolved_inference_threads(1), 1);
+        assert_eq!(auto.resolved_inference_threads(0), 1);
+        let pinned = DetectionConfig {
+            inference_threads: 2,
+            ..DetectionConfig::default()
+        };
+        assert_eq!(pinned.resolved_inference_threads(16), 2);
+    }
+
+    #[test]
+    fn detection_bounds_are_validated() {
+        for bad in [
+            DetectionConfig {
+                input_size: 330,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                analysis_fps: 0.0,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                max_batch: 0,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                openvino_device: String::new(),
+                ..DetectionConfig::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    /// A review gap below the one-second review tick would close the open
+    /// item on every analysed frame, one item per frame rather than per
+    /// activity, so it is refused at load (adr/0038).
+    #[test]
+    fn review_gap_is_at_least_one_second() {
+        for (gap, ok) in [
+            (Duration::ZERO, false),
+            (Duration::from_millis(999), false),
+            (Duration::from_secs(1), true),
+            (Duration::from_secs(30), true),
+        ] {
+            let cfg = DetectionConfig {
+                review_gap: gap,
+                ..DetectionConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{gap:?}");
+        }
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [detection]
+                    review_gap = "0s"
+                "#,
+            )?;
+            let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
+            assert!(err.to_string().contains("review_gap"), "{err}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn execution_provider_parses_lowercase() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+                    [detection]
+                    execution_provider = "openvino"
+                    openvino_device = "GPU"
+                "#,
+            )?;
+            let cfg = ConfigImport::load(Path::new("config.toml"))
+                .map_err(|e| figment::Error::from(e.to_string()))?;
+            assert_eq!(
+                cfg.detection.as_ref().unwrap().execution_provider,
+                ExecutionProvider::Openvino
+            );
+            assert_eq!(cfg.detection.as_ref().unwrap().openvino_device, "GPU");
+            Ok(())
+        });
     }
 
     /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
@@ -1345,7 +2135,19 @@ mod tests {
             "speech must not trigger recording by default"
         );
         assert_eq!(audio.trigger_cooldown, Duration::from_secs(30));
+        assert_eq!(audio.max_batch, 9, "one camera's 4.8 s buffer per batch");
         assert!(audio.validate().is_ok());
+    }
+
+    #[test]
+    fn audio_batch_bounds_are_validated() {
+        for (max_batch, ok) in [(0, false), (1, true), (64, true), (65, false)] {
+            let audio = AudioConfig {
+                max_batch,
+                ..AudioConfig::default()
+            };
+            assert_eq!(audio.validate().is_ok(), ok, "max_batch = {max_batch}");
+        }
     }
 
     /// S68: a misspelled trigger class is a load error, not a silently dead
@@ -1376,7 +2178,7 @@ mod tests {
                 r#"
                     [server]
                     bind = "127.0.0.1:8081"
-                    enable_playground = false
+                    enable_ui = false
 
                     [auth]
                     enabled = false
@@ -1399,22 +2201,202 @@ mod tests {
                     name = "Front door"
                     url = "rtsp://cam-1.lan:554/h264/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 30
-                    motion_gating = false
+                    recording = { continuous_days = 30 }
                     detection_enabled = true
                     face_enabled = true
                 "#,
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
-            assert_eq!(cfg.server.bind, "127.0.0.1:8081");
-            assert!(!cfg.server.enable_playground);
-            assert_eq!(cfg.storage.fallback_budget, Duration::from_secs(8));
-            assert!(cfg.storage.encryption.enabled);
-            assert_eq!(cfg.cameras.len(), 1);
-            let cam = &cfg.cameras["front_door"];
+            // An old single-file configuration: the bootstrap loader refuses
+            // its camera, naming the import, and the import reads the
+            // camera while ignoring the bootstrap sections (adr/0046).
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::MovedToDatabase { section } if section == "cameras"),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("falcon config import"), "{err}");
+            let import = ConfigImport::load(Path::new("config.toml")).unwrap();
+            assert!(!import.has_settings());
+            assert_eq!(import.cameras.len(), 1);
+            let cam = &import.cameras["front_door"];
             assert_eq!(cam.name, "Front door");
             assert_eq!(cam.url.scheme(), "rtsp");
-            assert_eq!(cam.retention_days, 30);
+            assert_eq!(cam.recording.continuous_days, 30);
+
+            // Without the camera, the same file is a valid bootstrap file.
+            let bootstrap = std::fs::read_to_string("config.toml")
+                .unwrap()
+                .split("[cameras.front_door]")
+                .next()
+                .unwrap()
+                .to_owned();
+            jail.create_file("config.toml", &bootstrap)?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.bind, "127.0.0.1:8081");
+            assert!(!cfg.server.enable_ui);
+            assert_eq!(cfg.storage.fallback_budget, Duration::from_secs(8));
+            assert!(cfg.storage.encryption.enabled);
+            Ok(())
+        });
+    }
+
+    /// Every section that moved into the database is a pointed error in
+    /// the bootstrap file and in the environment (adr/0046).
+    #[test]
+    fn moved_sections_are_refused_with_the_import_named() {
+        for section in MOVED_TO_DATABASE {
+            Jail::expect_with(|jail| {
+                jail.create_file("config.toml", &format!("[{section}]\n"))?;
+                let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+                assert!(
+                    matches!(&err, ConfigError::MovedToDatabase { section: s } if s == section),
+                    "{section}: {err:?}"
+                );
+                Ok(())
+            });
+        }
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_DETECTION__ENABLED", "false");
+            let err = FalconConfig::load(None).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::MovedToDatabase { section } if section == "detection"),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("FALCON_DETECTION__"), "{err}");
+            Ok(())
+        });
+    }
+
+    /// An import replaces the settings sections it carries and keeps the
+    /// rest; a broken section is refused before anything is written.
+    #[test]
+    fn an_import_lays_its_sections_over_the_stored_settings() {
+        let import = ConfigImport::from_toml_str(
+            r#"
+                [detection]
+                enabled = false
+                [ingest]
+                read_timeout = "45s"
+            "#,
+        )
+        .unwrap();
+        assert!(import.has_settings());
+        let mut stored = RuntimeSettings::default();
+        stored.audio.enabled = true;
+        stored.face.match_threshold = 0.7;
+        let merged = import.apply_to(stored.clone());
+        assert!(!merged.detection.enabled);
+        assert_eq!(
+            merged.detection.analysis_fps, 5.0,
+            "a section's own defaults"
+        );
+        assert_eq!(merged.ingest.read_timeout, Duration::from_secs(45));
+        assert_eq!(merged.audio, stored.audio, "an absent section is kept");
+        assert_eq!(merged.face, stored.face);
+
+        assert!(ConfigImport::from_toml_str("[ingest]\nconnect_timeout = \"0s\"\n").is_err());
+        assert!(ConfigImport::from_toml_str("[mqtt]\nhost = \"x\"\n").is_err());
+        assert!(ConfigImport::from_toml_str("").unwrap().cameras.is_empty());
+    }
+
+    /// A camera that names only its identity imports with exactly the
+    /// settings an API-added camera gets (adr/0046).
+    #[test]
+    fn a_bare_imported_camera_takes_the_camera_defaults() {
+        let import = ConfigImport::from_toml_str(
+            r#"
+                [cameras.bare]
+                id = "0192f7b8-7c80-7000-8000-0000000000c1"
+                name = "Bare"
+                url = "rtsp://bare.lan/main"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(import.cameras["bare"].settings(), CameraSettings::default());
+    }
+
+    /// Chunks default to a minute spooled under `data/spool`; a length below
+    /// one 2 s fragment or above five minutes is refused at load.
+    #[test]
+    fn chunk_duration_defaults_to_a_minute_and_is_bounded() {
+        let defaults = StorageConfig::default();
+        assert_eq!(defaults.chunk_duration, Duration::from_secs(60));
+        assert_eq!(defaults.spool_dir, PathBuf::from("data/spool"));
+        for (secs, ok) in [(1, false), (2, true), (300, true), (301, false)] {
+            let cfg = StorageConfig {
+                chunk_duration: Duration::from_secs(secs),
+                ..StorageConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{secs}s");
+        }
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    chunk_duration = "1s"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("chunk_duration"), "{err}");
+            Ok(())
+        });
+    }
+
+    /// A spool directory that equals, contains or sits inside a filesystem
+    /// storage root, or that contains the database or the key file, is
+    /// refused at load; the defaults and a sibling directory are accepted.
+    #[test]
+    fn spool_dir_must_not_overlap_storage_the_database_or_the_key() {
+        let with = |spool: &str, edit: &dyn Fn(&mut FalconConfig)| {
+            let mut cfg = FalconConfig::default();
+            cfg.storage.spool_dir = PathBuf::from(spool);
+            edit(&mut cfg);
+            cfg.check_spool_dir()
+        };
+        let none = |_: &mut FalconConfig| {};
+        assert!(FalconConfig::default().check_spool_dir().is_ok());
+        assert!(with("data/other", &none).is_ok());
+        for spool in [
+            "data/segments",
+            "./data/segments/",
+            "data/segments/spool",
+            "data",
+            "data/x/../segments",
+        ] {
+            let err = with(spool, &none).expect_err(spool);
+            assert!(err.to_string().contains("spool_dir"), "{spool}: {err}");
+        }
+        let replica = |cfg: &mut FalconConfig| {
+            cfg.storage.primary = StorageBackendConfig::Filesystem {
+                root: PathBuf::from("/srv/primary"),
+            };
+            cfg.storage.replicas.push(StorageBackendConfig::Filesystem {
+                root: PathBuf::from("/srv/replica"),
+            });
+            cfg.database.url = "sqlite:///srv/db/falcon.sqlite?mode=rwc".into();
+        };
+        assert!(with("/srv/spool", &replica).is_ok());
+        assert!(with("/srv/replica/open", &replica).is_err());
+        assert!(with("/srv/db", &replica).is_err(), "contains the database");
+        let key_file = |cfg: &mut FalconConfig| {
+            cfg.storage.encryption.key_vault = KeyVaultConfig::File {
+                path: PathBuf::from("data/spool/master.key"),
+            };
+        };
+        assert!(with("data/spool", &key_file).is_err(), "contains the key");
+        let memory = |cfg: &mut FalconConfig| cfg.storage.primary = StorageBackendConfig::Memory;
+        assert!(with("data", &memory).is_ok(), "a memory spool uses no dir");
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    spool_dir = "data"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("spool_dir"), "{err}");
             Ok(())
         });
     }
@@ -1435,6 +2417,216 @@ mod tests {
             jail.set_env("FALCON_SERVER__BIND", "0.0.0.0:9090");
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert_eq!(cfg.server.bind, "0.0.0.0:9090");
+            Ok(())
+        });
+    }
+
+    fn assert_s3_primary(cfg: &FalconConfig, want_bucket: &str) {
+        match &cfg.storage.primary {
+            StorageBackendConfig::S3 { bucket, region, .. } => {
+                assert_eq!(bucket, want_bucket);
+                assert_eq!(region, "us-east-1");
+            }
+            other => panic!("expected an S3 primary, got {other:?}"),
+        }
+    }
+
+    /// Issue #101: a tagged-enum backend from the file replaces the default
+    /// filesystem primary wholesale; the default `root` must not be merged
+    /// into the S3 variant (which `deny_unknown_fields` refuses).
+    #[test]
+    fn toml_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    access_key_id = "falcon"
+                    secret_key_env = "S3_SECRET_KEY"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an S3 primary from TOML must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Issue #101, env layer: `FALCON_STORAGE__PRIMARY__KIND=s3` with no file
+    /// replaces the default filesystem primary wholesale.
+    #[test]
+    fn env_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(None).expect("an S3 primary from env must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// A higher layer that names a different variant replaces the lower
+    /// layer's backend wholesale: env switching the file's filesystem primary
+    /// to S3 must not inherit the file's `root`.
+    #[test]
+    fn env_kind_switch_replaces_the_file_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an env variant switch must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Without a variant switch, layers still merge key by key: env can
+    /// override one field of the file's S3 primary and keep the rest.
+    #[test]
+    fn env_field_override_keeps_the_file_variant_fields() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    prefix = "site-a/"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "other");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_s3_primary(&cfg, "other");
+            match &cfg.storage.primary {
+                StorageBackendConfig::S3 { prefix, .. } => assert_eq!(prefix, "site-a/"),
+                other => panic!("expected an S3 primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// A layer that names no variant still merges into the one below it:
+    /// overriding only the default filesystem primary's `root` keeps it a
+    /// filesystem primary.
+    #[test]
+    fn tagless_env_field_merges_into_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__ROOT", "/srv/segments");
+            let cfg = FalconConfig::load(None).unwrap();
+            match &cfg.storage.primary {
+                StorageBackendConfig::Filesystem { root } => {
+                    assert_eq!(root, Path::new("/srv/segments"));
+                }
+                other => panic!("expected a filesystem primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// The key vault is the other tagged enum with a non-empty default
+    /// (`source = "env"`, `var = "FALCON_MASTER_KEY"`): a file vault from
+    /// TOML must not inherit the default `var`.
+    #[test]
+    fn toml_file_key_vault_replaces_the_default_vault() {
+        Jail::expect_with(|jail| {
+            jail.create_file("master.key", "0123456789abcdef0123456789abcdef")?;
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.encryption]
+                    enabled = true
+                    [storage.encryption.key_vault]
+                    source = "file"
+                    path = "master.key"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("a file key vault from TOML must load");
+            match &cfg.storage.encryption.key_vault {
+                KeyVaultConfig::File { path } => assert_eq!(path, Path::new("master.key")),
+                other => panic!("expected a file key vault, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// The defaults stay a figment layer, pruned only where a higher layer
+    /// switches a tagged enum's variant, so with no file and no env nothing
+    /// is pruned: an empty load equals `FalconConfig::default()`.
+    #[test]
+    fn an_empty_load_equals_the_defaults() {
+        Jail::expect_with(|_jail| {
+            let cfg = FalconConfig::load(None).unwrap();
+            assert_eq!(
+                serde_json::to_value(&cfg).unwrap(),
+                serde_json::to_value(FalconConfig::default()).unwrap()
+            );
+            Ok(())
+        });
+    }
+
+    /// A load error inside a replaced tagged-enum section still names the
+    /// TOML file: the S3 primary from the file is merged over a pruned
+    /// defaults layer, and its unknown field is attributed to the file.
+    #[test]
+    fn unknown_field_in_a_toml_s3_primary_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    buckett = "typo"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("buckett"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
+            Ok(())
+        });
+    }
+
+    /// An error in a layer whose tagged-enum key was pruned still names that
+    /// layer: `Pruned` passes the file's metadata through, so a bad key the
+    /// file sets elsewhere is attributed to the TOML file.
+    #[test]
+    fn error_in_a_pruned_toml_layer_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [server]
+                    bind = ["not", "a", "string"]
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("server.bind"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
             Ok(())
         });
     }
@@ -1475,13 +2667,11 @@ mod tests {
                     name = "x"
                     url = "ftp://nope/"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
             assert!(matches!(err, ConfigError::Validation(_)));
             Ok(())
         });
@@ -1504,19 +2694,83 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
             let cam = cfg.cameras.get("cam").unwrap();
             assert!((cam.motion_sensitivity - 0.02).abs() < f32::EPSILON);
             assert_eq!(cam.motion_luma_threshold, 12);
             assert!((cam.motion_cooldown_seconds - 10.0).abs() < f64::EPSILON);
+            assert_eq!(cam.motion_source, MotionSource::Luma);
+            assert!((cam.onvif_motion_hold_seconds - 5.0).abs() < f64::EPSILON);
+            assert!((cam.onvif_max_alarm_seconds - 300.0).abs() < f64::EPSILON);
             Ok(())
         });
+    }
+
+    /// adr/0035: the device-motion keys parse from TOML, and a device source
+    /// without the event subscription it reads is a load error rather than a
+    /// camera that is silently never analysed.
+    #[test]
+    fn motion_source_parses_and_requires_onvif_events() {
+        Jail::expect_with(|jail| {
+            let camera = |extra: &str| {
+                format!(
+                    r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000012"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    onvif_url = "http://cam.lan/onvif/device_service"
+                    segment_duration_seconds = 2.0
+                    detection_enabled = true
+                    face_enabled = false
+                    {extra}
+                "#
+                )
+            };
+            jail.create_file(
+                "config.toml",
+                &camera(
+                    "onvif_events = true\nmotion_source = \"onvif\"\n\
+                     onvif_motion_hold_seconds = 2.5\nonvif_max_alarm_seconds = 0",
+                ),
+            )?;
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
+            let cam = cfg.cameras.get("cam").unwrap();
+            assert_eq!(cam.motion_source, MotionSource::Onvif);
+            assert!((cam.onvif_motion_hold_seconds - 2.5).abs() < f64::EPSILON);
+            assert!(cam.onvif_max_alarm_seconds.abs() < f64::EPSILON);
+
+            jail.create_file("config.toml", &camera("motion_source = \"both\""))?;
+            assert!(matches!(
+                ConfigImport::load(Path::new("config.toml")).unwrap_err(),
+                ConfigError::Validation(_)
+            ));
+
+            jail.create_file(
+                "config.toml",
+                &camera("onvif_events = true\nonvif_max_alarm_seconds = -1.0"),
+            )?;
+            assert!(matches!(
+                ConfigImport::load(Path::new("config.toml")).unwrap_err(),
+                ConfigError::Validation(_)
+            ));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn only_device_sources_use_onvif() {
+        assert!(!MotionSource::Luma.uses_onvif());
+        assert!(MotionSource::Onvif.uses_onvif());
+        assert!(MotionSource::Both.uses_onvif());
     }
 
     /// S64: out-of-range motion keys are load errors, not silently clamped —
@@ -1536,20 +2790,19 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     motion_sensitivity = 0.0
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
             assert!(matches!(err, ConfigError::Validation(_)));
             Ok(())
         });
     }
 
-    /// A camera used by the zone tests below; `motion_gating = true` with two
+    /// A camera used by the zone tests below; `motion` mode with two
     /// documented-shape zones ([configuration] `cameras.<label>.zones`).
     fn zoned_camera_toml(zones: &str) -> String {
         format!(
@@ -1562,8 +2815,7 @@ mod tests {
                 name = "Driveway"
                 url = "synthetic://test/stream"
                 segment_duration_seconds = 2.0
-                retention_days = 1
-                motion_gating = true
+                recording = {{ mode = "motion" }}
                 detection_enabled = false
                 face_enabled = false
                 {zones}
@@ -1593,7 +2845,7 @@ mod tests {
                     "#,
                 ),
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
             let cam = &cfg.cameras["driveway"];
             assert_eq!(cam.zones.len(), 2);
             assert_eq!(cam.zones[0].name, "driveway");
@@ -1614,7 +2866,7 @@ mod tests {
     fn absent_zones_default_to_empty() {
         Jail::expect_with(|jail| {
             jail.create_file("config.toml", &zoned_camera_toml(""))?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
             assert!(cfg.cameras["driveway"].zones.is_empty());
             Ok(())
         });
@@ -1675,7 +2927,7 @@ mod tests {
         for (zones, expected) in cases {
             Jail::expect_with(|jail| {
                 jail.create_file("config.toml", &zoned_camera_toml(zones))?;
-                let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+                let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
                 assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
                 let msg = err.to_string();
                 assert!(msg.contains(expected), "expected {expected:?} in {msg:?}");
@@ -1705,7 +2957,7 @@ mod tests {
                     "#,
                 ),
             )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
             let msg = err.to_string();
             assert!(
                 msg.contains(
@@ -1734,9 +2986,125 @@ mod tests {
                     "#,
                 ),
             )?;
-            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
+            assert!(ConfigImport::load(Path::new("config.toml")).is_err());
             Ok(())
         });
+    }
+
+    /// adr/0038: a zone's object filters and a camera's masks parse from the
+    /// documented shape, and absent filters count everything.
+    #[test]
+    fn zone_filters_and_masks_parse() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "porch"
+                    polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                    objects = ["person"]
+                    min_area = 0.01
+                    loitering_seconds = 5.0
+
+                    [[cameras.driveway.zones]]
+                    name = "street"
+                    polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+
+                    [[cameras.driveway.masks]]
+                    name = "neighbour"
+                    polygon = [[0.0, 0.0], [0.2, 0.0], [0.2, 0.2]]
+                    "#,
+                ),
+            )?;
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
+            let cam = &cfg.cameras["driveway"];
+            let porch = &cam.zones[0];
+            assert_eq!(porch.objects, vec!["person".to_string()]);
+            assert!((porch.min_area - 0.01).abs() < f32::EPSILON);
+            assert!((porch.loitering_seconds - 5.0).abs() < f64::EPSILON);
+            assert!(porch.counts_label("person") && !porch.counts_label("car"));
+            let street = &cam.zones[1];
+            assert!(street.objects.is_empty() && street.counts_label("car"));
+            assert!(street.min_area == 0.0 && street.loitering_seconds == 0.0);
+            assert_eq!(cam.masks.len(), 1);
+            assert_eq!(cam.masks[0].name, "neighbour");
+            Ok(())
+        });
+    }
+
+    /// adr/0038: out-of-range filters and broken masks are load errors
+    /// naming the zone or mask.
+    #[test]
+    fn invalid_zone_filters_and_masks_are_load_errors() {
+        let tri = "polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]";
+        let cases = [
+            (
+                format!("[[cameras.driveway.zones]]\nname = \"z\"\n{tri}\nmin_area = 1.0"),
+                "zone \"z\": min_area must be in [0.0, 1.0)",
+            ),
+            (
+                format!("[[cameras.driveway.zones]]\nname = \"z\"\n{tri}\nmin_area = -0.1"),
+                "zone \"z\": min_area must be in [0.0, 1.0)",
+            ),
+            (
+                format!(
+                    "[[cameras.driveway.zones]]\nname = \"z\"\n{tri}\nloitering_seconds = -1.0"
+                ),
+                "zone \"z\": loitering_seconds must be in [0, 86400]",
+            ),
+            (
+                format!("[[cameras.driveway.zones]]\nname = \"z\"\n{tri}\nobjects = [\"\"]"),
+                "zone \"z\": object labels must be non-empty",
+            ),
+            (
+                "[[cameras.driveway.masks]]\nname = \"m\"\npolygon = [[0.1, 0.1], [0.9, 0.9]]"
+                    .to_string(),
+                "mask \"m\": polygon must have at least 3 vertices",
+            ),
+            (
+                format!(
+                    "[[cameras.driveway.masks]]\nname = \"m\"\n{tri}\n\
+                     [[cameras.driveway.masks]]\nname = \"m\"\n{tri}"
+                ),
+                "mask \"m\": duplicate mask name within the camera",
+            ),
+            (
+                format!("[[cameras.driveway.masks]]\nname = \"\"\n{tri}"),
+                "mask name must be non-empty",
+            ),
+            (
+                "[[cameras.driveway.masks]]\nname = \"m\"\n\
+                 polygon = [[0.5, 0.5], [0.5005, 0.5], [0.5, 0.5005]]"
+                    .to_string(),
+                "mask \"m\": polygon rasterizes to an empty mask",
+            ),
+        ];
+        for (toml, expected) in cases {
+            Jail::expect_with(|jail| {
+                jail.create_file("config.toml", &zoned_camera_toml(&toml))?;
+                let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
+                assert!(err.to_string().contains(expected), "{expected}: {err}");
+                Ok(())
+            });
+        }
+    }
+
+    /// A zone and a mask may share a name: they are different kinds.
+    #[test]
+    fn zone_and_mask_names_are_independent() {
+        let tri = vec![[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]];
+        let zone = ZoneConfig {
+            name: "a".into(),
+            polygon: tri.clone(),
+            ..ZoneConfig::default()
+        };
+        let mask = MaskConfig {
+            name: "a".into(),
+            polygon: tri,
+        };
+        assert!(validate_camera_zones(&[zone]).is_ok());
+        assert!(validate_camera_masks(&[mask]).is_ok());
     }
 
     /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
@@ -1756,13 +3124,11 @@ mod tests {
                     name = "x"
                     url = "https://cam.example/mjpeg"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let err = ConfigImport::load(Path::new("config.toml")).unwrap_err();
             assert!(matches!(err, ConfigError::Validation(_)));
             assert!(
                 err.to_string()
@@ -1787,13 +3153,11 @@ mod tests {
                     name = "bench"
                     url = "synthetic://cam/stream?fps=12&keyframe_every=24"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
             let cam = &cfg.cameras["bench"];
             assert_eq!(cam.url.scheme(), "synthetic");
             assert_eq!(cam.url.query(), Some("fps=12&keyframe_every=24"));
@@ -1813,20 +3177,25 @@ mod tests {
                 id: CameraId::new(),
                 name: "x".into(),
                 url: Url::parse(url).unwrap(),
+                substream_url: None,
                 username: None,
                 password_env: None,
+                password: None,
                 onvif_url: None,
                 onvif_events: false,
+                motion_source: MotionSource::Luma,
+                onvif_motion_hold_seconds: 5.0,
+                onvif_max_alarm_seconds: 300.0,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
                 llhls: false,
                 part_duration_seconds: 0.5,
-                retention_days: 1,
-                motion_gating: false,
+                recording: RecordingSettings::default(),
                 motion_sensitivity: 0.02,
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,
                 zones: Vec::new(),
+                masks: Vec::new(),
                 detection_enabled: false,
                 face_enabled: false,
             };
@@ -1836,7 +3205,7 @@ mod tests {
 
     /// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
     /// ONVIF device-service endpoint parses from TOML and defaults to
-    /// absent — PTZ is opt-in per camera.
+    /// absent — ONVIF is opt-in per camera.
     #[test]
     fn onvif_url_parses_and_defaults_to_absent() {
         Jail::expect_with(|jail| {
@@ -1852,8 +3221,6 @@ mod tests {
                     url = "rtsp://cam.lan/main"
                     onvif_url = "http://cam.lan/onvif/device_service"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
 
@@ -1862,20 +3229,18 @@ mod tests {
                     name = "Back"
                     url = "rtsp://cam2.lan/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
             )?;
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cfg = ConfigImport::load(Path::new("config.toml")).unwrap();
             assert_eq!(
                 cfg.cameras["front"].onvif_url.as_ref().unwrap().as_str(),
                 "http://cam.lan/onvif/device_service"
             );
             assert!(
                 cfg.cameras["back"].onvif_url.is_none(),
-                "absent onvif_url means no PTZ capability"
+                "absent onvif_url means no ONVIF endpoint"
             );
             Ok(())
         });
@@ -1889,20 +3254,25 @@ mod tests {
             id: CameraId::new(),
             name: "x".into(),
             url: Url::parse("rtsp://cam.lan/main").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
+            password: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
             onvif_events: false,
+            motion_source: MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,
             zones: Vec::new(),
+            masks: Vec::new(),
             detection_enabled: false,
             face_enabled: false,
         };
@@ -1939,89 +3309,10 @@ mod tests {
         });
     }
 
-    /// `decode.backend` defaults to `auto` ([cv/pipeline] D6: the common
-    /// deployment has no GPU and must keep working, while GPU deployments
-    /// should not need opt-in to benefit).
+    /// `[decode]` is gone with hardware decode (adr/0013): a config that
+    /// still carries it is a load error, never a silently ignored section.
     #[test]
-    fn decode_backend_defaults_to_auto() {
-        Jail::expect_with(|_| {
-            let cfg = FalconConfig::default();
-            assert_eq!(cfg.decode.backend, DecodeBackend::Auto);
-            assert_eq!(cfg.decode.backend.as_str(), "auto");
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn decode_backend_parses_all_documented_values() {
-        for (raw, expected) in [
-            ("auto", DecodeBackend::Auto),
-            ("nvdec", DecodeBackend::Nvdec),
-            ("cpu", DecodeBackend::Cpu),
-        ] {
-            Jail::expect_with(|jail| {
-                jail.create_file(
-                    "config.toml",
-                    &format!(
-                        r#"
-                            [auth]
-                            enabled = false
-
-                            [decode]
-                            backend = "{raw}"
-                        "#
-                    ),
-                )?;
-                let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
-                assert_eq!(cfg.decode.backend, expected, "{raw}");
-                assert_eq!(cfg.decode.backend.as_str(), raw);
-                Ok(())
-            });
-        }
-    }
-
-    /// An unknown backend value is a load error, not a silent default — the
-    /// same `deny_unknown_fields` spirit as every other key (D2).
-    #[test]
-    fn decode_backend_rejects_unknown_value() {
-        Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                    [auth]
-                    enabled = false
-
-                    [decode]
-                    backend = "vaapi"
-                "#,
-            )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
-            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
-            Ok(())
-        });
-    }
-
-    /// A typo'd key inside `[decode]` must fail load (`deny_unknown_fields`).
-    #[test]
-    fn decode_section_rejects_unknown_keys() {
-        Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                    [auth]
-                    enabled = false
-
-                    [decode]
-                    backned = "auto"
-                "#,
-            )?;
-            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn decode_backend_env_override_wins() {
+    fn removed_decode_section_is_a_load_error() {
         Jail::expect_with(|jail| {
             jail.create_file(
                 "config.toml",
@@ -2033,9 +3324,51 @@ mod tests {
                     backend = "cpu"
                 "#,
             )?;
-            jail.set_env("FALCON_DECODE__BACKEND", "nvdec");
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
-            assert_eq!(cfg.decode.backend, DecodeBackend::Nvdec);
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// `[mqtt]` is gone with the Home Assistant publisher (adr/0003): a
+    /// config that still carries it is a load error, never ignored.
+    #[test]
+    fn removed_mqtt_section_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [mqtt]
+                    enabled = true
+                    host = "broker.local"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// `server.enable_playground` is gone with the GraphQL Playground: a
+    /// config that still sets it is a load error, never ignored.
+    #[test]
+    fn removed_enable_playground_key_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    enable_playground = true
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
             Ok(())
         });
     }
@@ -2138,11 +3471,11 @@ mod tests {
         });
     }
 
+    /// Half an OIDC configuration is refused at load, naming both keys:
+    /// an issuer without an audience would accept any client's token.
     #[test]
-    fn auth_enabled_without_issuer_errors_at_load() {
+    fn oidc_audience_without_issuer_errors_at_load() {
         Jail::expect_with(|jail| {
-            // `auth.enabled` defaults to true with no issuer/audience; a
-            // from-defaults start must fail at load with an actionable message.
             jail.create_file(
                 "config.toml",
                 r#"
@@ -2159,12 +3492,38 @@ mod tests {
             let msg = err.to_string();
             assert!(
                 msg.contains(
-                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
-                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
-                     skip JWT verification"
+                    "auth.issuer and auth.audience enable OIDC together: set both, or neither \
+                     for local accounts only"
                 ),
-                "auth error must name both keys and the escape hatch, got: {msg}"
+                "auth error must name both keys, got: {msg}"
             );
+            Ok(())
+        });
+    }
+
+    /// Local accounts need no identity provider (adr/0005): a default
+    /// config with auth enabled loads, with OIDC off and the pinned session
+    /// and login-limit defaults.
+    #[test]
+    fn auth_enabled_without_oidc_loads_with_local_defaults() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", "[auth]\nenabled = true\n")?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(cfg.auth.enabled && !cfg.auth.oidc_enabled());
+            assert_eq!(cfg.auth.session_ttl, Duration::from_secs(30 * 86_400));
+            assert_eq!(cfg.auth.login_max_failures, 5);
+            assert_eq!(cfg.auth.login_window, Duration::from_secs(900));
+            assert_eq!(cfg.auth.roles_claim, "roles");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn zero_session_ttl_errors_at_load() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", "[auth]\nsession_ttl = \"0s\"\n")?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("auth.session_ttl"), "{err}");
             Ok(())
         });
     }

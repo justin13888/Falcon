@@ -1,47 +1,20 @@
 <script lang="ts">
-  // Readiness chips: /health/ready every 5 s, one chip per check, failure
+  // Readiness chips: /readyz every 5 s, one chip per check, failure
   // detail in the tooltip (ops-ui.md "Live camera grid"). Unauthenticated by
-  // design (api/http.md A2). The `cv:decode` chip (ops-ui.md V10 discharge)
-  // rides the same 5 s cadence but sources from the `systemHealth` GraphQL
-  // surface — the readiness probe covers database/storage/disk, while decode
-  // health is published to the bus and persisted as system events
-  // (cv/pipeline.md, server/wiring.md) — so it polls only once the auth
-  // store settles and simply stays absent when no row exists yet.
+  // design (api/http.md A2).
   import { onMount } from "svelte";
-
-  import { auth } from "../lib/auth";
-  import { gql } from "../lib/graphql";
-
-  interface HealthRow {
-    component: string;
-    status: "UP" | "DEGRADED" | "DOWN";
-    detail: string | null;
-  }
 
   let checks = $state<[string, string][]>([]);
   let unreachable = $state<string | null>(null);
-  let decode = $state<HealthRow | null>(null);
 
   async function poll() {
     try {
-      const resp = await fetch("/health/ready");
+      const resp = await fetch("/readyz");
       const body = (await resp.json()) as { checks: Record<string, string> };
       checks = Object.entries(body.checks);
       unreachable = null;
     } catch (e) {
       unreachable = String(e);
-    }
-    // Newest-first rows (api/graphql.md `systemHealth`); the latest
-    // `cv:decode` row is the current decode-backend health (S62).
-    if ($auth.phase === "authenticated" || $auth.phase === "disabled") {
-      try {
-        const data = await gql<{ systemHealth: HealthRow[] }>(
-          "{ systemHealth(limit: 100) { component status detail } }",
-        );
-        decode = data.systemHealth.find((r) => r.component === "cv:decode") ?? null;
-      } catch {
-        decode = null;
-      }
     }
   }
 
@@ -50,13 +23,9 @@
     const timer = setInterval(() => void poll(), 5000);
     return () => clearInterval(timer);
   });
-
-  const decodeClass = $derived(
-    decode === null ? "" : decode.status === "UP" ? "ok" : decode.status === "DEGRADED" ? "warn" : "bad",
-  );
 </script>
 
-<div class="checks" title="/health/ready">
+<div class="checks" title="/readyz">
   {#if unreachable !== null}
     <span class="check bad" title={unreachable}>unreachable</span>
   {:else}
@@ -65,9 +34,6 @@
         {name}
       </span>
     {/each}
-    {#if decode !== null}
-      <span class="check {decodeClass}" title={decode.detail ?? "cv:decode"}>cv:decode</span>
-    {/if}
   {/if}
 </div>
 
@@ -86,10 +52,6 @@
   .check.ok {
     border-color: var(--ok);
     color: var(--ok);
-  }
-  .check.warn {
-    border-color: var(--warn);
-    color: var(--warn);
   }
   .check.bad {
     border-color: var(--bad);

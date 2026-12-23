@@ -1,0 +1,93 @@
+amends "Adr.pkl"
+
+id = 53
+title = "Recording decoupled from analysis and storage, retention sized to the fleet"
+status = "accepted"
+date = "2026-12-07"
+supersedes = 44
+context {
+  "Record 44 settles recording modes, schedules and retention tiers; this record restates it whole and changes what #31 found wrong with it."
+  "The recorder polled the RTSP session from the loop that awaits muxing, the database and chunk uploads, so a slow store stopped the session being read, and a camera whose session goes unread drops it."
+  "The motion gate waited up to 250 ms per keyframe for that keyframe's analysis, then held its last verdict, so analysis slower than that lost the onset of motion it reported late."
+  "Record 44's budget of 200 chunks a sweep is 2,400 an hour, while eight cameras at the shortest chunk (2 s) seal 14,400."
+  "Footage is stored as sealed chunks of about a minute (record 8), review items are the events a reviewer sees (record 38), and time is UTC throughout (record 23)."
+}
+decision {
+  "A camera's `recording` settings hold a mode (`continuous`, `motion` or `events`), weekly schedule windows that each name a mode, `continuous_days`, `event_days`, `quota_bytes`, `pre_roll_seconds` and `post_roll_seconds`."
+  "The recorder writes every frame whatever the mode. The motion gate's verdict never drops a frame: it only marks the chunk that holds it as having motion."
+  "Each camera's stream is pulled on a task of its own into a write queue of 2,310 frames, 30 s of 30 fps video with 48 kHz AAC audio, that the recorder reads. A full queue drops frames until a video keyframe finds room, counted per camera; the pull never waits on the recorder."
+  "While its queue drops frames, a camera's `camera:{id}` health is degraded under the cause `write-queue`, recovering when a keyframe finds room or the session ends; its state stays the session's, since the pull never awaits the database."
+  "The motion gate never waits for analysis: it answers each frame with the verdict it holds. Analysis that confirms motion at a frame the gate already answered without it reports that frame's PTS back as late motion."
+  "The recorder marks late motion from that PTS on, mapped to wall time through the frame being recorded: the open chunk and segment in memory, and the camera's sealed chunks still awaiting their tier that end after it in the database."
+  "A schedule window covers some weekdays from `start` to `end` (`HH:MM`, start before end) in the schedule's fixed `utc_offset`. Outside every window the camera's own mode applies; windows on one day may not overlap."
+  "Once a sealed chunk ended 10 minutes ago, or two chunk lengths if longer, retention gives it a tier: `event`, `continuous` or `discard`. A chunk recovered after a crash counts as having motion."
+  "A chunk is `event` when a review item not marked false positive overlaps it, widened by the pre- and post-roll. Otherwise its mode, the most retentive in force at its start or end, decides."
+  "Continuous mode tiers it `continuous`. Motion mode tiers it `continuous` when it or a chunk within the pre- or post-roll has motion, else `discard`. Events mode tiers it `discard`."
+  "A `continuous` chunk is kept `continuous_days`, an `event` chunk the longer of `continuous_days` and `event_days`, and a `discard` chunk is deleted at the next sweep. A window of 0 days keeps footage forever."
+  "Before a non-event chunk is deleted, past its window or over the quota, its event overlap is checked again; a review item reported since its tiering promotes it to `event` instead."
+  "While a camera's tiered chunks exceed `quota_bytes` (0 is no quota), its oldest non-event chunks are deleted first, then its oldest event chunks. The quota overrides the day windows; disk-pressure eviction overrides both."
+  "A chunk awaiting its tier is neither counted nor deleted by the quota."
+  "The settings come from `cameras.<label>.recording` in the config file; `PUT /api/cameras/{camera_id}/recording` (admin) overrides them in `cameras.recording_json` and `DELETE` reverts. `GET` needs `view` and a grant."
+  "Retention reads the effective settings every sweep, so day windows and quotas apply to existing footage at once; a mode or schedule change applies to chunks not yet tiered and rebuilds the camera's chain."
+  "Retention sweeps every 5 minutes, tiering or deleting per sweep at most the larger of 200 chunks and, per camera swept, four sweep intervals' worth of chunks, starting at the first camera the last sweep did not reach."
+  "Chunks recorded before record 44 are tiered `continuous`. A camera added through the API records continuously and keeps its footage forever until its settings are changed."
+}
+consequences {
+  "Neither analysis nor storage latency can stall the pull or drop footage: a slow store costs frames only once 30 s of a 30 fps camera with AAC audio has queued, less at higher rates, and a chunk is judged after the motion and review items around it have been reported."
+  "A store stalled past the queue loses whole GOPs from the moment the queue fills until it drains, which the recording shows as a discontinuity."
+  "Late motion costs one database update per run of frames the gate answered without motion; motion reported after its chunk was tiered, over 10 minutes late, is lost."
+  "Every camera writes all its footage for at least 10 minutes, so an events-mode camera's disk writes match a continuous one's."
+  "Gating is chunk-grained: a kept chunk is kept whole, so motion and events keep up to a chunk of footage either side, which is their pre-roll."
+  "A fixed offset does not follow daylight saving time; a schedule is an hour off for part of the year where clocks change."
+  "Lowering `continuous_days` or `event_days`, or setting a quota, deletes existing footage at the next sweep."
+  "A sweep's database load grows with the fleet and shrinks with longer chunks: at the default minute chunk ten cameras keep the 200-chunk budget."
+  "Changing a camera's recording settings through the API restarts its recording, a recording boundary."
+}
+alternatives {
+  new {
+    option = "Gate writes on analysis results"
+    rejectedBecause = "It couples the record path to inference latency and loses motion onset."
+  }
+  new {
+    option = "Keep the bounded wait for a keyframe's analysis and lengthen it"
+    rejectedBecause =
+      "Any wait stalls the recorder behind the slowest analysis, and any bound still loses the onset past it."
+  }
+  new {
+    option =
+      "Queue muxed segments between the recorder and the store instead of frames before the recorder"
+    rejectedBecause =
+      "A dropped segment leaves a hole in the segment sequence HLS and the chunk index rely on; dropped frames are a discontinuity the recorder already records."
+  }
+  new {
+    option = "Drop the oldest queued frames when the queue is full"
+    rejectedBecause =
+      "It cuts into a GOP already queued, leaving frames that cannot decode, and spreads one stall over many gaps."
+  }
+  new {
+    option = "Remove the per-sweep budget"
+    rejectedBecause =
+      "A wall clock jumped forward, or a long outage, would make one sweep's storage and database load unbounded."
+  }
+  new {
+    option = "Store a keep-until time per chunk instead of a tier"
+    rejectedBecause = "A changed day window would apply only to footage recorded after the change."
+  }
+  new {
+    option = "Judge every retained chunk afresh at each sweep, storing nothing"
+    rejectedBecause =
+      "A camera keeping 30 days holds about 43,000 chunks, every one re-read and re-checked against review items every sweep."
+  }
+  new {
+    option = "Schedules in IANA time zones"
+    rejectedBecause =
+      "It needs a time zone database in the binary or on the host, which record 23 keeps out and minimal container images lack."
+  }
+  new {
+    option = "Stop the recorder outside a schedule window"
+    rejectedBecause =
+      "An event outside the window would have no footage, and the recorder would again depend on a decision about what matters."
+  }
+}
+issues { 31; 43 }
+tags { "recording"; "storage" }

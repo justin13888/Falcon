@@ -1,0 +1,18 @@
+apiVersion: v2
+name: falcon
+description: Falcon, an open surveillance server, on Kubernetes (single-node or HA)
+type: application
+# Both are the workspace version. The release workflow packages the chart
+# with `--version` and `--app-version` set to the release tag, so a
+# published chart always deploys the image of the same release.
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/justin13888/Falcon
+sources:
+  - https://github.com/justin13888/Falcon
+keywords:
+  - surveillance
+  - nvr
+  - rtsp
+annotations:
+  licenses: AGPL-3.0-only

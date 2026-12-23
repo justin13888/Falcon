@@ -12,8 +12,9 @@
 #
 # Slots, keyed on mise tasks the way ci.yml describes:
 #
-#   helm:lint  Helm chart lint (deploy/helm/falcon)
-#   e2e:kind   the chart on a kind cluster, HA values, lease takeover
+#   helm:lint  Helm chart lint and render tests (deploy/helm/falcon)
+#   e2e:kind   the chart on a kind cluster: single-node and HA installs,
+#              probes, pod loss (deploy/helm/falcon/e2e/kind.sh)
 name: master
 
 on:
@@ -152,7 +153,7 @@ jobs:
           trap 'docker rm -f falcon-ci >/dev/null 2>&1 || true' EXIT
           # The WHOLE directory, not the single file: upstream ships
           # libonnxruntime.so as a symlink chain (.so -> .so.1 ->
-          # .so.1.22.0), and `docker cp` copies a symlink as a symlink, so
+          # .so.1.23.2), and `docker cp` copies a symlink as a symlink, so
           # extracting just the name `ORT_DYLIB_PATH` points at yields a
           # dangling link and fails `test -s` against a perfectly good
           # image. Copying the directory brings the targets along, so the
@@ -164,16 +165,12 @@ jobs:
           # The sibling providers LD_LIBRARY_PATH exists to resolve.
           test -s /tmp/ortlib/libonnxruntime_providers_shared.so
 
-  # Slots: the Helm chart lint and its kind e2e, once the chart lands.
+  # The Helm chart lint.
   helm:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        task: ["helm:lint", "e2e:kind"]
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
-      TASK: ${{ matrix.task }}
+      TASK: helm:lint
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -185,7 +182,49 @@ jobs:
         name: Install the task's tools
         run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
       - if: steps.slot.outputs.active == 'true'
-        name: ${{ matrix.task }}
+        name: helm:lint
+        run: mise run "$TASK"
+
+  # The chart's kind e2e, against the image of this commit handed to the
+  # task as FALCON_E2E_IMAGE. It needs `container` so the image build here
+  # starts after that job has written this commit's layers to the gha
+  # cache, and reuses them instead of compiling the release binary again.
+  e2e-kind:
+    needs: container
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: e2e:kind
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: slot
+        run: bash .github/ci/slot.sh "$TASK"
+      - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
+        name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - if: steps.slot.outputs.active == 'true'
+        uses: docker/setup-buildx-action@v3
+      - if: steps.slot.outputs.active == 'true'
+        name: Build the image under test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          build-args: FALCON_GIT_SHA=${{ github.sha }}
+          load: true
+          tags: falcon:e2e
+          cache-from: type=gha
+      - if: steps.slot.outputs.active == 'true'
+        name: e2e:kind
+        env:
+          FALCON_E2E_IMAGE: falcon:e2e
         run: mise run "$TASK"
 
   # `mise run deny` (deny.toml): advisories, licenses, bans and sources.
@@ -207,7 +246,7 @@ jobs:
 
   # The tier's one required check, as in ci.yml.
   master-tier:
-    needs: [pr-tier, features, coverage, container, helm, deny]
+    needs: [pr-tier, features, coverage, container, helm, e2e-kind, deny]
     if: always()
     runs-on: ubuntu-latest
     steps:

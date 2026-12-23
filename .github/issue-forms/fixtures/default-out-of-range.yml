@@ -1,0 +1,9 @@
+name: Default out of range
+description: default indexes past the options
+body:
+  - type: dropdown
+    id: pick
+    attributes:
+      label: Pick
+      options: [a, b]
+      default: 2

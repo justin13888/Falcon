@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
     url: https://github.com/justin13888/Falcon/security/advisories/new
-    about: Report privately — never in a public issue. See SECURITY.md.
+    about: Report privately, never in a public issue. See SECURITY.md.
   - name: Design question or disagreement
-    url: https://github.com/justin13888/Falcon/discussions
-    about: docs/ is the source of truth. Argue against the D-numbers there before proposing a change.
+    url: https://github.com/justin13888/Falcon/tree/master/adr
+    about: Decisions live in adr/. Read the record first; to argue against one, open a feature request naming it.

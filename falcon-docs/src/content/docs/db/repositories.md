@@ -16,15 +16,44 @@ composition root as one value.
 
 ## Design
 
-### `Pool`
+### Backends
 
-`Pool::connect(&DatabaseConfig)` (`pool.rs:27-73`) opens a
-`sqlx::SqlitePool` with, pinned:
+`database.url`'s scheme picks the backend (adr/0006): `sqlite:` for a
+single node, `postgres://` or `postgresql://` for HA; anything else is
+`DbError::UnsupportedUrl`. `Pool::backend()` reports which.
+
+Each `Sqlx*` repository is **one** implementation for both (adr/0037). A
+method writes its SQL once with `$N` placeholders, which both drivers
+accept, and runs it through `on_pool!`, which compiles the body once per
+backend; rows decode through one function generic over `row::DbRow`. Only
+the event journal branches on the backend: its append (PostgreSQL takes an
+advisory lock so appends commit in `seq` order), its prune (PostgreSQL
+raises the high-water mark in the same statement), and its high-water mark
+read. PostgreSQL
+stores every value in SQLite's form (TEXT ids and timestamps, timestamps
+`COLLATE "C"`), so ordering and round-trips match; [schema.md](schema.md)
+has the column mapping.
+
+The repository contract suite runs every repository test on both backends:
+a repository's test module lists its `async fn(Pool)` tests in
+`contract_tests!` (`falcon-db/src/testing.rs`), which runs each as
+`tests::sqlite::name` on a fresh SQLite file and `tests::postgres::name` on
+a fresh PostgreSQL database, one per test. The databases share one server
+per nextest run, which the setup script `.config/nextest/postgres-server.sh`
+starts with the `docker` or `podman` CLI in a container with no network,
+reached through a unix socket in a per-run directory under the target dir:
+no TCP port is published, so concurrent runs and tests cannot race for one.
+The PostgreSQL half fails rather than skips without that server (e.g. under
+`cargo test`). `.config/nextest.toml` runs at most four of its tests at once.
+
+### `Pool` on SQLite
+
+`Pool::connect(&DatabaseConfig)` opens a `sqlx::SqlitePool` with, pinned:
 
 | Setting | Value |
 |---|---|
 | `journal_mode` | `WAL` (`pool.rs:30`) |
-| `synchronous` | `FULL` (`pool.rs:40`) — the WAL is fsynced at every commit, so committed rows survive power loss, not just process crash (D1) |
+| `synchronous` | `NORMAL` (`pool.rs:41`) — a commit does not fsync; the WAL is synced at checkpoints, and boot chunk recovery bounds what a power loss can roll back (D1) |
 | `foreign_keys` | `ON` (`pool.rs:41`) — the cascade map in [schema.md](schema.md) depends on this |
 | `busy_timeout` | 5 s (`pool.rs:42`) |
 | `wal_autocheckpoint` | `database.wal_autocheckpoint_pages`, default **1000** pages (~4 MB) — stated, not inherited from SQLite's implicit default (D9) |
@@ -41,13 +70,25 @@ stays small (segment bytes live in object storage; writes arrive at
 ~0.5 Hz per camera, [../architecture.md](../architecture.md) D3), so the
 check costs milliseconds, and an escape hatch would be an unnecessary knob.
 
-`Pool::migrate` runs migrations **embedded at compile time** via
-`sqlx::migrate!("./migrations")` (`pool.rs:69-76`) — the binary carries its
-schema; no migration files ship alongside it.
-`Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
-pool with `max_connections: 1` (`pool.rs:100-109`). The raw sqlx pool is
-`pub(crate)` only (`pool.rs:78-82`); connect-time tracing sanitizes the URL
-by stripping query params (`pool.rs:112-116`).
+### `Pool` on PostgreSQL
+
+`max_connections` and the 10 s `acquire_timeout` as above, statement
+logging at `Debug`, and nothing else pinned: durability, checkpoints and
+integrity are the server's. TLS follows the URL's `sslmode` (rustls with the
+platform's root certificates). `checkpoint_truncate` and the shutdown
+checkpoint do nothing.
+
+### Both
+
+`Pool::migrate` runs the backend's migrations **embedded at compile time**
+via `sqlx::migrate!("./migrations/sqlite")` or
+`sqlx::migrate!("./migrations/postgres")` — the binary carries its schema;
+no migration files ship alongside it. On PostgreSQL sqlx holds an advisory
+lock while migrating, so replicas booting together apply each migration
+once. `Pool::connect_in_memory_for_tests` builds a migrated
+`sqlite::memory:` pool with `max_connections: 1`. The raw sqlx pool is
+`pub(crate)` only; connect-time tracing sanitizes the URL by stripping the
+query string and the userinfo's password.
 
 ### `DbError` taxonomy
 
@@ -56,11 +97,12 @@ by stripping query params (`pool.rs:112-116`).
 | Variant | Meaning |
 |---|---|
 | `Connect(sqlx::Error)` | Pool open failed. |
+| `UnsupportedUrl { url }` | `database.url` names neither backend; `url` is sanitized. |
 | `Migrate(MigrateError)` | Migration run failed. |
 | `IntegrityCheck { detail }` | Boot-time `quick_check` found corruption; the message points at the backup-restore runbook and notes that object-storage bytes are unaffected. |
 | `NotFound { entity, id }` | A mutation matched zero rows. |
 | `Conflict { entity, key }` | Unique-constraint violation. |
-| `InvalidRow { entity, source }` | Row decoded from SQLite is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
+| `InvalidRow { entity, source }` | Row decoded from the database is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
 | `Sqlx(sqlx::Error)` | Everything else, `#[from]`. |
 
 `DbError::from_sqlx(entity, key, err)` (`error.rs:32-42`) classifies: if the
@@ -106,6 +148,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
 | `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
 | `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
+| `get_masks` / `set_masks` | The `masks_json` analysis-mask override (migration 0011, adr/0038), with `get_zones` / `set_zones`' contract; neither touches the other's column. |
 
 **`RecordingRepo`** (`repositories/recording.rs:16-36`)
 
@@ -118,21 +161,38 @@ error is a database error with `is_unique_violation()` it becomes
 | `list_active` | `WHERE status = 'active'`, no ordering guarantee (`recording.rs:130-138`). |
 | `set_init_key` | Sets `init_storage_key` ([schema.md](schema.md) migration 0004); 0 rows → `NotFound` (`recording.rs:104-117`). |
 
-**`SegmentRepo`** (`repositories/segment.rs:21-49`)
+**`SegmentRepo`** (`repositories/segment.rs`): a row is one fragment of
+a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
+(adr/0036).
 
 | Method | Contract |
 |---|---|
-| `insert` | Duplicate `storage_key` or `(recording_id, sequence)` → `Conflict("segment")` keyed by the storage key (`segment.rs:85`); u64 saturation on write. |
-| `delete`, `delete_by_storage_key` | Idempotent. |
+| `insert` | Duplicate `(storage_key, byte_offset)` or `(recording_id, sequence)` → `Conflict("segment")`; a fragment whose chunk row is missing is refused; u64 saturation on write. |
+| `delete` | Idempotent. |
 | `get` | `Option<Segment>`. |
-| `get_by_storage_key` | `Option<Segment>` by the unique `storage_key` — the orphan sweep's reference check ([stream/retention](../stream/retention.md)). |
+| `list_for_chunk` | A chunk's fragments, `ORDER BY byte_offset` — what crash recovery reconciles against the chunk's surviving bytes. |
+| `delete_for_chunk_from` | Drops a chunk's fragment rows at or after a byte offset — the ones recovery found were never durably written. |
 | `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
-| `list_oldest_ended` | `JOIN recordings … WHERE r.status != 'active' ORDER BY s.started_at ASC LIMIT ?` — the disk-pressure eviction's feed; active recordings excluded structurally ([stream/retention](../stream/retention.md)). |
-| `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
-| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the `playbackTimeline` page feed and the VOD playlist generator's query ([api/graphql](../api/graphql.md), [stream/hls](../stream/hls.md)). |
-| `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
-| `list_expired_for_camera` | `WHERE camera_id = ? AND started_at < ?`, oldest first, `LIMIT ?` — the per-camera retention feed (`segment.rs:232-250`, [stream/retention](../stream/retention.md)). |
-| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |
+| `list_for_recording` | `ORDER BY sequence ASC`. |
+| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the timeline page feed and the VOD playlist generator's query ([stream/hls](../stream/hls.md)). |
+| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window. |
+
+**`ChunkRepo`** (`repositories/chunk.rs`): a row is a chunk object,
+`open` while its recorder appends and `sealed` once uploaded.
+
+| Method | Contract |
+|---|---|
+| `open` | Inserts an `open` row before the chunk's spool entry exists, so recovery can attribute every spooled byte. |
+| `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
+| `get` | `Option<Chunk>`. |
+| `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
+| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). |
+| `set_tier` | Sets a chunk's retention tier. |
+| `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
+| `tiered_bytes` | A camera's tiered sealed bytes, against its quota; a chunk awaiting its tier is not counted. |
+| `list_quota_candidates` | A camera's tiered sealed chunks, non-event before event, oldest first — the quota's feed. |
+| `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open chunk is never evicted. |
+| `delete` | Deletes the chunk and, by cascade, its fragment rows. |
 
 **`DetectionRepo`** (`repositories/detection.rs:23-35`)
 
@@ -140,8 +200,19 @@ error is a database error with `is_unique_violation()` it becomes
 |---|---|
 | `insert` | Plain insert; no conflict classification (fresh `EventId`). |
 | `acknowledge` | Sets `acknowledged_at`; 0 rows → `NotFound` (`detection.rs:83-89`). |
-| `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
+| `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged, review_item_id }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
 | `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
+
+**`ReviewRepo`** (`repositories/review.rs`): review items (migration 0012,
+adr/0038).
+
+| Method | Contract |
+|---|---|
+| `upsert` | Inserts, or rewrites only the columns analysis owns (`severity`, `ended_at`, `labels_json`, `zones_json`); a reviewer's marks survive every upsert. |
+| `close_open` | Ends every open item, of one camera when given, except `keep`, at its latest detection after its start, else at its start; returns how many closed. |
+| `get` | `Option<ReviewItemRow>`. |
+| `list` | `ReviewFilter { camera_id, severity, since (>=), until (<), acknowledged, bookmarked, false_positive }` on `started_at`, `ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`. |
+| `set_mark` | Sets (`Some`) or clears (`None`) one of the three marks; 0 rows → `NotFound`. |
 
 **`FaceRepo`** (`repositories/face.rs:16-52`)
 
@@ -168,45 +239,68 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
 
+**Alerts** (migration 0014, adr/0043, [server/alerts](../server/alerts.md)):
+
+| Repository | Contract |
+|---|---|
+| `AlertRuleRepo` | `create` (unknown user → `NotFound("user")`), `get`, `list_for_user` and `list_enabled` oldest first, `update`, `delete`. |
+| `AlertChannelRepo` | `create`, `get`, `list_for_user` oldest first, `delete` (cascades its deliveries). |
+| `ArmingRepo` | `get` answers away with no schedule until the first `set`, which upserts the one row. |
+| `AlertNotificationRepo` | `record` inserts a notification and its deliveries in one transaction, `ON CONFLICT DO NOTHING` on `(user_id, review_item_id)`, and answers whether it was new; `get`; `list_for_user` newest first; `deliveries`; `last_notified(rule, camera)` for cooldown; `prune_before`. |
+| `AlertOutboxRepo` | `due` (pending, `next_attempt_at <= now`, rules' deliveries before test ones, then earliest due first, with channel and notification); `claim` moves `next_attempt_at` to a lease only if it still holds the value read, so one worker wins; `delivered`; `failed` with a retry time stays pending, without one fails. |
+
+`Repositories` implements the `AlertStore` and `AlertOutbox` ports for
+`falcon-alerts`. Its audience is `None` for a missing or disabled account,
+every camera for an admin or `all_cameras`, else `cameras_for_user`;
+`camera_groups_of` is `CameraGroupRepo::groups_of_camera`, read once per
+review item when a rule is scoped by group.
+
+`DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
+Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005), which
+the API narrows to a camera group's visible members for a `group_id`
+filter (adr/0049): `None` is
+every camera, an empty set matches no row.
+
+**Identity** (migration 0013, adr/0005, adr/0039):
+
+| Repo | Contract |
+|---|---|
+| `UserRepo` | `create` (taken username or linked OIDC subject → `Conflict("user")`), `get`, `get_by_username` (the caller lowercases), `get_by_oidc(issuer, subject)`, `list` (`ORDER BY username`), `update(id, &UserChanges, updated_at)` (only the columns `UserChanges` sets, so a concurrent write to another column survives; returns the written row; 0 rows → `NotFound`), `delete` (cascades grants, sessions and tokens; 0 rows → `NotFound`), `count` (zero means first run), `count_active_admins`, `update_keeping_an_admin` and `delete_keeping_an_admin` (`AdminGuarded::LastAdmin` instead of leaving no active admin, judged on the stored role and state with the changes applied; one statement on SQLite, under a transaction-scoped advisory lock on PostgreSQL). |
+| `GrantRepo` | `list_for_user` (`ORDER BY camera_id`) and `replace(user, cameras)`, one transaction; duplicates collapse, an unknown camera → `NotFound("camera")` and nothing changes. `list_groups_for_user` and `replace_groups(user, groups)` do the same for group grants (unknown group → `NotFound("camera_group")`). `cameras_for_user` is what access checks read: the camera grants `UNION` the current members of the granted groups (adr/0049). |
+| `CameraGroupRepo` | `create` and `update` write the group and its ordered members in one transaction (taken name → `Conflict("camera_group")`, unknown camera → `NotFound("camera")`, nothing written); `get`; `list` by `position`, then name; `delete` (cascades memberships and group grants; 0 rows → `NotFound`); `next_position`; `groups_of_camera`. |
+| `SessionRepo` | `create`, `get_by_token_hash` (expired rows too: the caller judges expiry), `list_for_user` (newest first), `delete` (0 rows → `NotFound`), `delete_for_user`, `delete_expired(now)`. |
+| `ApiTokenRepo` | `create`, `get_by_token_hash`, `get`, `list_for_user` (newest first), `delete` (0 rows → `NotFound`). |
+
 ### The `Repositories` bundle
 
-`Repositories` (`repositories.rs:47-55`) holds one `Arc<dyn …Repo>` per
-aggregate: `cameras`, `recordings`, `segments`, `detections`, `faces`,
-`system_events`, `audit`. `Repositories::from_pool(pool)` wires all seven
-`Sqlx*` impls over clones of one pool (`repositories.rs:60-70`); tests build
-the same struct from mocks.
+`Repositories` (`repositories.rs`) holds one `Arc<dyn …Repo>` per
+aggregate, the identity repositories (`users`, `grants`, `sessions`,
+`api_tokens`) included. `Repositories::from_pool(pool)` wires every
+`Sqlx*` impl over clones of one pool; tests build the same struct from
+mocks.
 
 ## Decisions
 
-- **D1 — WAL + `synchronous=FULL` + 5 s busy timeout.** WAL lets the
-  GraphQL readers proceed under the recorder's steady insert load; `FULL`
-  fsyncs the WAL at every commit, so a transaction the application was
-  told committed survives power loss, not just process crash. This
-  **reverses the original `NORMAL` choice**, whose justification —
-  "metadata that can be reconstructed from storage listing" — was false:
-  nothing reconstructs rows from objects, so a `segments` row lost from
-  the WAL tail leaves fsynced bytes permanently invisible to the API
-  (bytes-without-row), which the orphan sweeper would eventually
-  *delete* ([../stream/retention.md](../stream/retention.md)). The price
-  is one fsync per commit at ~0.5 rows/s per camera (~6/s at 50
-  cameras) — trivial on the SSD the metadata plane belongs on
+- **D1 — WAL + `synchronous=NORMAL` + 5 s busy timeout** (adr/0036,
+  which reverses an earlier `FULL`). WAL lets readers proceed under the
+  recorder's steady insert load. Under `NORMAL` a commit does not fsync,
+  so a power loss can roll back the commits since the last checkpoint.
+  `FULL` protected rows that named already-durable per-segment objects;
+  fragment rows now name bytes in the never-fsynced spool, which boot
+  chunk recovery reconciles against the index anyway, so a rolled-back
+  row or a lost spool tail becomes a shorter sealed chunk, never a row
+  naming missing bytes
   ([../operations/backup-restore.md](../operations/backup-restore.md)
-  A3). Rejected: keeping `NORMAL` and measuring the real loss window
-  under VM-level fault injection (even a measured window still loses
-  committed rows; see backup-restore.md A3); `FULL` only on the
-  segment-row write path with `NORMAL` elsewhere — all seven
-  repositories share this one pool (A1, D3), so a per-path split would
-  need either per-statement pragma flips on pooled connections (racy:
-  the pragma is connection state, not statement state) or a second
-  segments-only pool (a second writer and a second knob for zero gain at
-  this write rate, since segment-row inserts dominate the write load
-  anyway).
+  A3). Rejected: keeping `FULL`, an fsync per fragment commit that
+  protects nothing recovery does not already reconcile.
 - **D2 — Compile-time embedded migrations.** The single binary is the
   deployment unit; a version mismatch between binary and migration files is
   impossible.
 - **D3 — No multi-statement transactions anywhere.** Every repository
   method is one statement; there is no `begin()`/transaction surface on
-  `Pool`. Consequence accepted deliberately: cross-plane sequences are
+  `Pool`. The one exception is internal: a PostgreSQL journal append takes
+  a transaction-scoped advisory lock before its insert, so appends commit in
+  `seq` order (adr/0037). Consequence accepted deliberately: cross-plane sequences are
   non-atomic — retention deletes the storage object **then** the row
   (`falcon-stream/src/retention.rs:126-129`), and a crash in between leaves
   a row pointing at a deleted object until the next sweep retries

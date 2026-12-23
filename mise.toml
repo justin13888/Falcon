@@ -61,13 +61,11 @@ run = "cargo llvm-cov nextest --workspace"
 env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."all-features"]
-# The CI `check` job's `cargo check --workspace --all-features`. Its point is
-# the CUDA-less invariant: the `cuda`/`nvdec` features must stay compilable on
-# a machine with no CUDA SDK, because that integration is runtime-dlopen only
-# and never link-time (docs/cv/pipeline.md D8). Without this task `mise run
-# check` could not predict that CI job, which is the drift ci.yml's header
-# says must not exist.
-description = "Compile the feature union (the CUDA-less dlopen invariant)"
+# The CI `check` job's `cargo check --workspace --all-features`: every
+# feature must compile together. Without this task `mise run check` could not
+# predict that CI job, which is the drift ci.yml's header says must not
+# exist.
+description = "Compile the feature union"
 run = "cargo check --workspace --all-features"
 env = { CARGO_INCREMENTAL = "0" }
 
@@ -86,6 +84,19 @@ run = "cargo deny --locked check"
 description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
+
+# --- API description (falcon-api/openapi.json, adr/0033) -----------------
+# The committed document is generated from the router. `test` enforces it
+# too (falcon-api/tests/openapi.rs), so CI fails on drift without a step of
+# its own; these are the tasks a developer runs.
+
+[tasks.openapi]
+description = "Regenerate falcon-api/openapi.json from the router"
+run = "cargo run --quiet -p falcon-api --example openapi"
+
+[tasks."openapi:check"]
+description = "Fail when falcon-api/openapi.json differs from the router"
+run = "cargo run --quiet -p falcon-api --example openapi -- --check"
 
 # --- Decision records (adr/) ---------------------------------------------
 # A decision changes only through a record here (CLAUDE.md). `adr:check` is
@@ -173,12 +184,28 @@ description = "Print the PR-tier gate groups the changed paths on stdin reach"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation"
+description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, the nextest PostgreSQL setup script"
+# The setup script's test stubs the container CLI, so it runs where the
+# tests' Docker or Podman does not; unfiltered in CI like the rest of this
+# task.
 run = [
     "actionlint",
-    "shellcheck .github/ci/*.sh",
+    "shellcheck .github/ci/*.sh .config/nextest/*.sh",
     "bash .github/ci/changes_test.sh",
     "bash .github/ci/slot_test.sh",
+    "bash .config/nextest/postgres-server_test.sh",
+]
+
+# --- Issue forms (.github/ISSUE_TEMPLATE) ---------------------------------
+# GitHub renders a form it refuses as nothing, so the forms are typed
+# against its schema (.github/issue-forms/IssueForm.pkl) with the pkl the
+# decision records already use. The fixtures are the forms it must refuse.
+
+[tasks."templates:check"]
+description = "Issue forms and config.yml against GitHub's form schema, and the refusal fixtures"
+run = [
+    "pkl eval --no-cache .github/issue-forms/check.pkl",
+    "pkl test --no-cache .github/issue-forms/fixtures_test.pkl",
 ]
 
 [tasks."hooks:install"]
@@ -221,6 +248,26 @@ depends = ["ui:install"]
 # not just modified or deleted ones. Mirrors the CI drift guard.
 run = ["npm run build", "git add -N dist && git diff --exit-code -- dist"]
 
+# The web client's types are generated from the committed OpenAPI document
+# (adr/0002) and committed, so svelte-check and the build see them with no
+# generation step. The check regenerates them and fails when the committed
+# file differs, which is the drift guard the `ui` CI job runs.
+
+[tasks."ui:gen-api"]
+description = "Regenerate the ops UI's API types (src/api/schema.ts) from falcon-api/openapi.json"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = "npm run gen:api"
+
+[tasks."ui:gen-api:check"]
+description = "Fail when the ops UI's API types differ from falcon-api/openapi.json"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = [
+    "npm run gen:api",
+    "git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts",
+]
+
 # --- Docs site (falcon-docs) ---------------------------------------------
 # Mirror the `docs-site` job in .github/workflows/ci.yml. `docs` at the root
 # is a symlink to falcon-docs/src/content/docs, so these build every page.
@@ -250,8 +297,66 @@ dir = "falcon-docs"
 depends = ["site:install"]
 run = "bun run dev"
 
+# --- Helm chart (deploy/helm/falcon, adr/0041) ----------------------------
+# Master-tier gates (adr/0026), keyed by the `helm` slot in master.yml. Not
+# part of `check`: the PR tier carries no chart gate. Each names its own
+# tools, which the slot job installs and nothing else does.
+
+[tasks."helm:lint"]
+description = "Helm chart: strict lint of both value sets, then the hermetic render tests"
+tools = { helm = "4.3.2" }
+run = [
+    "helm lint --strict deploy/helm/falcon --set masterKey.existingSecret=falcon-key",
+    "helm lint --strict deploy/helm/falcon -f deploy/helm/falcon/values-ha.yaml --set masterKey.existingSecret=falcon-key",
+    "bash deploy/helm/falcon/tests/render_test.sh",
+]
+
+[tasks."e2e:kind"]
+description = "The chart on a kind cluster: single-node and HA installs, probes, pod loss (needs Docker)"
+# Builds deploy/Dockerfile unless FALCON_E2E_IMAGE names a built image, and
+# deletes the cluster it creates unless FALCON_E2E_KEEP is set.
+tools = { helm = "4.3.2", kind = "0.33.0", "aqua:kubernetes/kubectl" = "1.37.2" }
+run = "bash deploy/helm/falcon/e2e/kind.sh"
+
+# --- Release gates (.github/workflows/release-pr.yml slots) ---------------
+
+[tasks."bench:cpu-budget"]
+description = "CPU budget (adr/0011): 8 cameras with substreams, 4 pinned cores, no gaps, lag p95 < 2 s, CPU <= 70%"
+# Needs ffmpeg and taskset on PATH and an ONNX Runtime library ort can load.
+# The detector is the pinned default the image ships, installed by the
+# built binary's `falcon models fetch` (adr/0055) unless
+# FALCON_BENCH_YOLO_MODEL names another. It fails, never skips, when one is
+# missing: a skipped gate proves nothing.
+tools = { "github:bluenviron/mediamtx" = "1.22.1" }
+run = [
+    "cargo build --release -p falcon-server --features dev-noauth",
+    "target/release/falcon models fetch --dir target/models",
+    "FALCON_BENCH_YOLO_MODEL=\"${FALCON_BENCH_YOLO_MODEL:-target/models/yolo11n.onnx}\" cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon",
+]
+
+[tasks."e2e:mediamtx"]
+description = "End-to-end against mediamtx: the camera doctor's ffmpeg-published fixtures (adr/0048)"
+# Needs ffmpeg (with libx264 and libx265) on PATH. The cases are #[ignore]d
+# in `mise run test`, which has neither tool; this runs only them.
+tools = { "github:bluenviron/mediamtx" = "1.22.1" }
+run = "cargo nextest run -p falcon-cli --test doctor_fixtures --run-ignored only"
+
+# --- Artefacts ------------------------------------------------------------
+
+[tasks."build:static"]
+description = "Static musl `falcon` for the camera doctor and other CLI uses, as release.yml builds it"
+# zig is the C/C++ toolchain because openh264 is C++ (release.yml). A static
+# binary cannot dlopen ONNX Runtime, so the doctor's inference check fails
+# there when given a model. Needs nasm on PATH.
+tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
+run = [
+    "rustup target add x86_64-unknown-linux-musl",
+    "cargo zigbuild --release --locked --bin falcon --target x86_64-unknown-linux-musl",
+    "file target/x86_64-unknown-linux-musl/release/falcon | grep -Eq 'statically linked|static-pie linked'",
+]
+
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI, docs site"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, issue forms, ops UI, docs site"
 depends = [
     "format:check",
     "lint",
@@ -262,9 +367,11 @@ depends = [
     "adr:test",
     "commits:test",
     "ci:test",
+    "templates:check",
     "ui:check",
     "ui:test",
     "ui:build",
+    "ui:gen-api:check",
     "site:test",
     "site:build",
 ]

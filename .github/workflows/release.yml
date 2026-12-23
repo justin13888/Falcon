@@ -1,9 +1,9 @@
 # Falcon releases (adr/0027-release-model.pkl). A `vX.Y.Z` tag publishes:
 #
 #   - the CPU image for linux/amd64 and linux/arm64 as one multi-arch tag,
-#     plus the amd64-only `-cuda` image, on GHCR;
+#     on GHCR;
 #   - static musl `falcon` binaries for x86_64 and aarch64;
-#   - the Helm chart as an OCI artefact on GHCR, once deploy/helm/falcon exists;
+#   - the Helm chart (deploy/helm/falcon) as an OCI artefact on GHCR;
 #   - the docs site to a per-minor Cloudflare Pages alias, once falcon-docs/
 #     is a site and the Cloudflare secrets exist;
 #   - the GitHub Release, with git-cliff notes, the binaries and SHA256SUMS.
@@ -196,8 +196,6 @@ jobs:
           cat > "$RUNNER_TEMP/smoke.toml" <<'TOML'
           [server]
           bind = "127.0.0.1:38123"
-          [decode]
-          backend = "cpu"
           [database]
           url = "sqlite:///tmp/falcon.sqlite?mode=rwc"
           [storage.primary]
@@ -205,23 +203,34 @@ jobs:
           root = "/tmp/segments"
           [storage]
           disk_min_free_bytes = 0
+          [auth]
+          issuer = "http://127.0.0.1:38124"
+          audience = "falcon"
+          TOML
+          # Runtime settings live in the database (adr/0046): imported into
+          # the running server, which rebuilds its runtime on them.
+          cat > "$RUNNER_TEMP/settings.toml" <<'TOML'
           [detection]
           enabled = true
           model_path = "/models/smoke.onnx"
           [face]
           enabled = false
-          [auth]
-          issuer = "http://127.0.0.1:38124"
-          audience = "falcon"
           TOML
           docker run -d --name falcon-smoke --network host --tmpfs /tmp \
             -v "$RUNNER_TEMP/smoke.toml:/etc/falcon/config.toml:ro" \
+            -v "$RUNNER_TEMP/settings.toml:/etc/falcon/settings.toml:ro" \
             -v "$RUNNER_TEMP/models:/models:ro" falcon:release
           trap 'docker logs falcon-smoke; docker rm -f falcon-smoke >/dev/null; kill "$oidc_pid"' EXIT
           body="$(curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:38123/version)"
           echo "GET /version: $body"
           jq -e --arg v "$VERSION" --arg r "$REVISION" \
             '.version == $v and .revision == $r' <<<"$body"
+          docker exec falcon-smoke falcon config import /etc/falcon/settings.toml
+          # The server polls its stored settings every 10 s.
+          for _ in $(seq 30); do
+            docker logs falcon-smoke 2>&1 | grep -qF "OrtYoloDetector loaded" && break
+            sleep 1
+          done
           docker logs falcon-smoke 2>&1 | grep -F "OrtYoloDetector loaded"
       - id: push
         name: Push the CPU image by digest
@@ -286,38 +295,6 @@ jobs:
           fi
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
           docker buildx imagetools inspect "$REGISTRY/$REPO:$VERSION"
-
-  # amd64 only: its ONNX Runtime and CUDA base exist only for x86_64.
-  image-cuda:
-    needs: meta
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_REF }}
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: CUDA image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          target: runtime-cuda
-          platforms: linux/amd64
-          build-args: FALCON_GIT_SHA=${{ needs.meta.outputs.revision }}
-          push: true
-          tags: ${{ env.REGISTRY }}/${{ needs.meta.outputs.repo }}:${{ needs.meta.outputs.version }}-cuda
-          cache-from: type=gha,scope=release-cuda
-          cache-to: type=gha,scope=release-cuda,mode=max
 
   # Static musl binaries of `falcon`, for its command-line uses (camera
   # testing, discovery, key generation, config validation, healthcheck).
@@ -384,7 +361,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Absent until the chart lands; the release still publishes everything else.
+  # The Helm chart (deploy/helm/falcon) as an OCI artefact on GHCR.
   helm:
     needs: meta
     runs-on: ubuntu-latest
@@ -397,20 +374,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_REF }}
-      - id: present
-        run: |
-          if [ -f "$CHART_DIR/Chart.yaml" ]; then
-            echo "chart=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::$CHART_DIR/Chart.yaml is absent; no chart is published for this release"
-            echo "chart=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.present.outputs.chart == 'true'
-        uses: azure/setup-helm@v4
+      # The version `mise run helm:lint` pins (mise.toml).
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
       # The chart's version and appVersion are the release version, so the
-      # chart a release publishes always deploys that release's image.
-      - if: steps.present.outputs.chart == 'true'
-        name: Package and push the chart
+      # chart a release publishes always deploys that release's image. The
+      # lint names a master key Secret because the chart refuses to render
+      # without one.
+      - name: Package and push the chart
         env:
           VERSION: ${{ needs.meta.outputs.version }}
           OWNER: ${{ needs.meta.outputs.owner }}
@@ -418,7 +390,7 @@ jobs:
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          helm lint "$CHART_DIR"
+          helm lint --strict "$CHART_DIR" --set masterKey.existingSecret=falcon-key
           helm package "$CHART_DIR" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
           printf '%s' "$REGISTRY_PASSWORD" | helm registry login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
           helm push "$RUNNER_TEMP"/chart/*.tgz "oci://$REGISTRY/$OWNER/charts"
@@ -467,7 +439,7 @@ jobs:
           bunx wrangler pages deploy dist --project-name "$PAGES_PROJECT" --branch "$ALIAS"
 
   release:
-    needs: [meta, manifest, image-cuda, binaries, helm, docs]
+    needs: [meta, manifest, binaries, helm, docs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -504,9 +476,6 @@ jobs:
             echo "### Artefacts"
             echo
             echo "- \`ghcr.io/$REPO:$VERSION\`: CPU image, distroless, linux/amd64 and linux/arm64"
-            echo "- \`ghcr.io/$REPO:$VERSION-cuda\`: CUDA runtime image, linux/amd64; hardware"
-            echo "  decode is not functional yet (docs/cv/pipeline.md V4), so prefer the CPU image"
-            echo "  unless you specifically want the CUDA ONNX Runtime execution provider"
             echo "- \`falcon-$TAG-<target>.tar.gz\`: static musl \`falcon\` binaries for its"
             echo "  command-line uses; ONNX Runtime analysis needs the image"
             if [ -f deploy/helm/falcon/Chart.yaml ]; then

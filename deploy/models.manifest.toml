@@ -1,0 +1,51 @@
+# Pinned ONNX models (adr/0055). `falcon models fetch` embeds this file and
+# installs each model as `<dir>/<file>` only once its SHA-256 matches. A
+# model is never installed from bytes that were not verified.
+#
+# - `source.url` is an immutable upstream release asset; `source.sha256` is
+#   the digest of exactly those bytes, checked before anything is read out
+#   of them.
+# - `source.member` names the file inside a zip source, and `source.size`
+#   is that zip's size, which caps its download; `sha256` and `size` are
+#   always of the installed model itself, and cap a direct download.
+# - `bundled = true` models are what `falcon models fetch` installs by
+#   default and what the container image ships. The rest are installed only
+#   by name (`--model NAME`) or with `--all`, because their license does not
+#   allow Falcon to redistribute them to every user.
+#
+# Every digest here was computed from a download of the URL beside it.
+
+schema = 1
+
+[[models]]
+name = "yolo11n"
+file = "yolo11n.onnx"
+sha256 = "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b"
+size = 10930182
+license = "AGPL-3.0 (Ultralytics)"
+bundled = true
+# FP32 with a dynamic batch and input side, so it runs at
+# detection.input_size (320). The INT8 320 export adr/0012 chose is not
+# published upstream; issue 116 produces and pins it.
+description = "YOLO11n COCO object detector, the default detection.model_path"
+source = { url = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.onnx", sha256 = "634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b" }
+
+[[models]]
+name = "scrfd-500m"
+file = "scrfd-500m.onnx"
+sha256 = "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a"
+size = 2524817
+license = "InsightFace pretrained models: non-commercial research use only"
+bundled = false
+description = "SCRFD-500M face detector, the default face.detector_model_path"
+source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "det_500m.onnx", size = 14969382 }
+
+[[models]]
+name = "arcface-mbf"
+file = "arcface-mbf.onnx"
+sha256 = "9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f"
+size = 13616099
+license = "InsightFace pretrained models: non-commercial research use only"
+bundled = false
+description = "ArcFace MobileFaceNet (WebFace600K) 512-d face embedder, the default face.embedder_model_path"
+source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "w600k_mbf.onnx", size = 14969382 }

@@ -4,11 +4,11 @@ status: draft
 ---
 
 **Owns:** operator guidance for sizing and preparing the host (no source files)
-**Related:** [deployment.md](deployment.md) (image variants, GPU passthrough), [backup-restore.md](backup-restore.md) (failure model, reliability targets), [../storage/encryption.md](../storage/encryption.md) (segments are already sealed at rest), [../storage/interface.md](../storage/interface.md) (disk monitor, watermark), [../stream/retention.md](../stream/retention.md) (the delete pattern the filesystem must tolerate), [../cv/pipeline.md](../cv/pipeline.md) (decode backend, sampling throttle), [../server/wiring.md](../server/wiring.md) (camera scale target), [../configuration.md](../configuration.md)
+**Related:** [deployment.md](deployment.md) (the container image), [backup-restore.md](backup-restore.md) (failure model, reliability targets), [../storage/encryption.md](../storage/encryption.md) (segments are already sealed at rest), [../storage/interface.md](../storage/interface.md) (disk monitor, watermark), [../stream/retention.md](../stream/retention.md) (the delete pattern the filesystem must tolerate), [../cv/pipeline.md](../cv/pipeline.md) (decode backend, sampling throttle), [../server/wiring.md](../server/wiring.md) (camera scale target), [../configuration.md](../configuration.md)
 
 ## Purpose
 
-How much disk, CPU, RAM, and GPU a given camera count needs, and how to
+How much disk, CPU, and RAM a given camera count needs, and how to
 prepare the host so Falcon's write pattern does not fight the storage
 underneath it. This page exists so an operator can size an array before
 buying it rather than after filling it.
@@ -32,7 +32,7 @@ GB/day per camera = bitrate_Mbit_s × 10.8
 (1 Mbit/s = 0.125 MB/s = 10 800 MB/day = 10.8 GB/day.)
 
 ```
-raw TB = cameras × bitrate_Mbit_s × 10.8 × retention_days / 1000
+raw TB = cameras × bitrate_Mbit_s × 10.8 × continuous_days / 1000
 ```
 
 **Worked example — 50 cameras, 4 Mbit/s, 30 days:**
@@ -42,7 +42,7 @@ raw TB = cameras × bitrate_Mbit_s × 10.8 × retention_days / 1000
 | Per camera per day | 4 × 10.8 = **43.2 GB** |
 | 50 cameras per day | **2.16 TB/day** |
 | × 30 days retention | **64.8 TB** of footage |
-| + encryption overhead | +40 bytes/segment — **negligible** (≈ 0.00002 %; a 2 s 4 Mbit/s segment is ~1 MB) |
+| + encryption overhead | +57 bytes/segment — **negligible** (≈ 0.00003 %; a 2 s 4 Mbit/s segment is ~1 MB) |
 | + fMP4 container overhead | ~1–2 % |
 | + free-space headroom for `storage.disk_min_free_bytes` and the sweeper's lag | +10 % |
 | **Usable capacity required** | **≈ 73 TB** |
@@ -70,15 +70,14 @@ The split that matters: **recording is nearly free, analysis is not.**
 | Workload | Per camera | Notes |
 |---|---|---|
 | RTSP demux + remux + seal + write | **~2–4 % of one modern core** | no decode, no re-encode; XChaCha20-Poly1305 seals at GB/s ([benchmarks.md](benchmarks.md) `encryption/*`) |
-| CV keyframe decode, CPU backend, 1080p | **~10–20 % of one core** at the default `detection.interval` = 500 ms | dominated by decode, not inference |
-| CV keyframe decode, NVDEC | **~1–2 % of one core** + GPU decode engine time | the CPU only marshals frames |
-| ONNX inference (YOLO-class, CPU EP) | **~15–30 % of one core** at 2 keyframes/s | model- and resolution-dependent |
+| Analysis decode, CPU backend, 640x360 substream | a few % of one core: every access unit decoded, `detection.analysis_fps` = 5 converted | the substream keeps decode cheap; a camera without one decodes 1080p keyframes instead |
+| ONNX inference (YOLO11n 320 INT8, CPU or OpenVINO EP) | on motion regions only, shared across cameras by one batched pool | model- and scene-dependent; a static scene infers nothing |
 | RAM | **~40–80 MB per camera** | segment buffers ([../architecture.md](../architecture.md)), demux state, HLS window |
 | RAM, fixed | **~500 MB–1.5 GB** | process + ONNX Runtime + loaded model |
 
 50 cameras recording-only: roughly **2 cores and 6 GB**. The same 50 with
-CV on CPU decode: **12–20 cores** — which is the whole reason the decode
-backend exists.
+CV on CPU decode: **12–20 cores** — which is why analysis has to get
+cheaper per camera rather than move to a GPU (adr/0011, adr/0013).
 
 These are order-of-magnitude planning figures. Measure your own with
 `falcon-bench --scenario resources` and `--scenario cv`
@@ -86,67 +85,27 @@ These are order-of-magnitude planning figures. Measure your own with
 
 ### Camera scale target
 
-**~50 cameras per node with NVDEC; low tens on CPU-only decode**
-([../server/wiring.md](../server/wiring.md)).
+**8 × 1080p cameras with analysis on a 4-core CPU and no GPU**
+(adr/0011). There is no hardware decode (adr/0013).
 
 The bottleneck is **not** recording. Passthrough remuxing costs a few
 percent of a core per camera, so a modest host records a hundred cameras
 without effort — the tape drive is not the constraint. What limits camera
 count is **decode for CV analysis**: every sampled keyframe must be fully
 decoded to pixels before a detector can look at it, and H.264/H.265
-decode is expensive. Three consequences worth internalizing:
+decode is expensive. Two consequences worth internalizing:
 
-1. **Cameras with CV disabled are almost free.** A node can carry 50
+1. **Cameras with CV disabled are almost free.** A node can carry its
    analyzed cameras and a further tail of record-only cameras.
-2. **`detection.interval` is the throttle with the most leverage**
-   ([../cv/pipeline.md](../cv/pipeline.md) D3). Doubling it from 500 ms to
-   1 s halves decode demand and roughly doubles the camera ceiling.
-3. **NVDEC moves the ceiling by an order of magnitude** by taking decode
-   off the CPU entirely — which is why the 50-camera target is stated
-   *with NVDEC* and drops to low tens without it.
+2. **A substream is the lever with the most leverage.** A 640x360
+   `substream_url` decodes at a small fraction of the 1080p main stream's
+   cost; `detection.analysis_fps` then bounds how many decoded frames are
+   converted and searched for motion, and inference runs only on motion
+   regions (adr/0011). The `cpu-budget` benchmark measures the target
+   ([benchmarks.md](benchmarks.md)).
 
-### GPU: NVDEC session limits
-
-NVDEC concurrency directly bounds the camera count per GPU, so it must be
-checked before committing to a GPU-backed 50-camera node.
-
-**Verify the limit against your deployed driver — do not trust this
-document or folklore.** Two facts that are frequently conflated:
-
-- NVIDIA's well-documented consumer-card session cap has historically
-  applied to **NVENC (encode)** sessions — 2, later 3, later 5, later 8
-  concurrent encodes on GeForce, unrestricted on professional cards. That
-  cap is enforced in the userspace driver.
-- **NVDEC (decode)** has generally *not* carried the same hard cap on
-  GeForce; decode concurrency is bounded by decoder-engine throughput and
-  VRAM instead. Falcon only decodes.
-
-That distinction is exactly why it needs verifying rather than assuming:
-the constraint that bounds the 50-camera target is either a hard session
-count or a throughput budget, and the two size a deployment very
-differently. The check, on the actual driver and card:
-
-- `nvidia-smi -q -d ENCODER_STATS` and `nvidia-smi dmon -s u` show decoder
-  utilization (`dec`) live — the real ceiling is where `dec` approaches
-  100 %.
-- NVIDIA's Video Codec SDK support matrix names decoder engine count and
-  per-generation capabilities per chip; a card with two NVDEC engines has
-  roughly double the throughput of one with a single engine at the same
-  generation.
-- Empirically: run `falcon-bench --scenario cv` with increasing
-  `--cameras` on the target card until `falcon_cv_keyframe_errors_total`
-  rises or keyframe latency degrades. That number, not a spec sheet, is
-  the node's camera ceiling.
-
-Also budget VRAM: each decode session holds reference frames and output
-surfaces, on the order of tens of MB at 1080p. Fifty concurrent 1080p
-sessions plus a loaded detection model wants a card with **≥ 8 GB**.
-
-Codec coverage: NVDEC handles H.264 and H.265, 8-bit and 10-bit, subject
-to GPU generation — with the notable exception of 10-bit H.264 (High10),
-which no NVDEC generation decodes and which falls back to the CPU backend
-([../cv/pipeline.md](../cv/pipeline.md)). A fleet of High10 cameras gets
-no benefit from the GPU at all.
+Analysis decodes H.264 only; an H.265 camera records and streams but is
+not analysed ([../cv/pipeline.md](../cv/pipeline.md) D7).
 
 ### Filesystem choice
 
@@ -236,22 +195,21 @@ erase-block rewrite — is the failure mechanism that ends them. Two of
 Falcon's defaults are worth reading with that in mind:
 
 - `storage.fsync_on_write` (default `true`,
-  [../storage/backends.md](../storage/backends.md) D7) fsyncs each segment
-  file and its parent directory on close. On a 2-second segment that is one
-  fsync pair per camera every two seconds — negligible against the segment
-  bytes themselves on any medium, because the data being flushed is
-  megabytes, not a few hundred bytes. **Leave it on**, and if the segment
-  store genuinely is on flash you care about, the answer is to move the
-  segment store, not to disable the durability guarantee.
-- The metadata plane is the one that writes small and often: one committed
-  row per segment, each fsyncing the WAL (`synchronous=FULL`,
-  [../db/repositories.md](../db/repositories.md) D1). At ~0.5 rows/s per
-  camera that is ~6 commits/s at 50 cameras — small writes at a steady
-  cadence, which is precisely the profile flash wear levelling handles
-  worst. `database.wal_autocheckpoint_pages` and
-  `database.journal_size_limit_bytes` (D9) bound how much the WAL rewrites
-  behind those commits; raising the page threshold trades a longer WAL
-  replay after an unclean stop for fewer checkpoint rewrites.
+  [../storage/backends.md](../storage/backends.md) D7) fsyncs each sealed
+  chunk and its parent directory on upload: one fsync pair per camera per
+  `storage.chunk_duration` (60 s by default), not per 2 s segment
+  (adr/0036). The open chunk accumulates in the never-fsynced spool
+  (`storage.spool_dir`). **Leave it on**, and if the chunk store
+  genuinely is on flash you care about, the answer is to move the chunk
+  store, not to disable the durability guarantee.
+- The metadata plane is the one that writes small and often: one
+  committed fragment-index row per segment, about 0.5 rows/s per camera,
+  ~4 commits/s for eight cameras. SQLite runs `synchronous=NORMAL` in WAL
+  ([../db/repositories.md](../db/repositories.md) D1), so a commit does
+  not fsync; the WAL is synced at checkpoints. `database.wal_autocheckpoint_pages`
+  and `database.journal_size_limit_bytes` (D9) bound how much the WAL
+  rewrites and how often it syncs; raising the page threshold trades a
+  longer WAL replay after an unclean stop for fewer checkpoint rewrites.
 
 The honest summary for an edge box: put SQLite on the best flash in the
 machine — an NVMe or SATA SSD if one exists — and the segments wherever the
@@ -281,8 +239,9 @@ container ([deployment.md](deployment.md) A1).
 
 ### Encryption: LUKS is optional
 
-**Falcon already encrypts segments at rest** with XChaCha20-Poly1305 and
-per-segment HKDF subkeys ([../storage/encryption.md](../storage/encryption.md)).
+**Falcon already encrypts segments at rest** with XChaCha20-Poly1305 under
+per-camera, per-day data keys wrapped by the master key
+([../storage/encryption.md](../storage/encryption.md)).
 Footage on a stolen or RMA'd drive is unreadable without
 `FALCON_MASTER_KEY`. **Full-disk encryption is therefore defense in depth,
 not a requirement.**
@@ -354,15 +313,12 @@ its own storage is trusting the failure domain it is meant to survive.
   viewer holds more.
 - `vm.dirty_ratio` / `vm.dirty_background_ratio` left at defaults unless
   measured — large dirty caches turn segment flushes into latency spikes.
-- For the CUDA variant: NVIDIA driver + NVIDIA Container Toolkit, and the
-  `video` capability in the device reservation
-  ([deployment.md](deployment.md)).
 - Monitor `falcon_storage_disk_available_bytes{root}`
   ([../core/observability.md](../core/observability.md)) and alert *above*
   `storage.disk_min_free_bytes` ([../storage/interface.md](../storage/interface.md)) —
   readiness degrading is already too late to be a warning. A worked
   Prometheus rule (`FalconDiskFreeLow`) ships at
-  `deploy/prometheus-rules.yaml` and is loaded by the compose stack's
+  `deploy/dev/prometheus-rules.yaml` and is loaded by the development stack's
   Prometheus ([deployment.md](deployment.md)); copy it and raise its
   threshold together with the watermark.
 
@@ -410,10 +366,9 @@ its own storage is trusting the failure domain it is meant to survive.
   shape of the pipeline, not committed measurements. The authoritative
   numbers for a given host come from `falcon-bench` baselines
   ([benchmarks.md](benchmarks.md)).
-- **A3** — The 50-camera-per-node target assumes CV enabled on all 50 at
-  the default `detection.interval` (500 ms) with NVDEC decode. Raising the
-  interval, or disabling detection on a subset, raises the ceiling
-  proportionally.
+- **A3** — The camera target assumes analysis on every camera through an
+  H.264 substream at the default `detection.analysis_fps` (5). Lowering
+  the rate, or disabling detection on a subset, raises the ceiling.
 - **A5** — Flash endurance is not modelled. The write-budget section above
   names the mechanism and the cadence; it does not translate them into a
   drive-lifetime figure, because that needs the specific device's erase
@@ -425,22 +380,8 @@ its own storage is trusting the failure domain it is meant to survive.
 
 ## Current deviations
 
-- **V1 (narrowed by S62) — The 50-camera target is unmeasured; measurement
-  is pending GPU hardware.** The target stands as a stated expectation
-  derived from the pipeline's cost structure, not from a run: no committed
-  `falcon-bench` baseline demonstrates 50 concurrent cameras with CV
-  enabled on any hardware, with or without NVDEC. S62 landed the decode
-  backend, the probe, and the CUDA image the measurement needs, but the
-  measurement itself requires an NVDEC-capable GPU (none was available to
-  S62) and, before that, the nvcuvid session engine
-  ([../cv/pipeline.md](../cv/pipeline.md) V4). No measured numbers are
-  claimed here.
-- **V3 (narrowed by S62) — The NVDEC concurrency limit is unverified;
-  verification is pending GPU hardware.** Whether the practical bound on a
-  target GPU is a hard session cap or decoder-engine throughput has not
-  been measured on any card, and it is the single number that determines
-  whether 50 analyzed cameras fit on one GPU. It must be established — on
-  the deployed driver, per the check procedure above — before the target
-  is quoted as a supported figure. Blocked on the same two prerequisites
-  as V1: real NVDEC hardware and the
-  [../cv/pipeline.md](../cv/pipeline.md) V4 session engine.
+- **V1 — The camera target is unmeasured.** No committed `falcon-bench`
+  baseline demonstrates it; the CPU-budget benchmark is the gate that will
+  (adr/0011). No measured numbers are claimed here.
+- *(V3 was withdrawn with NVDEC (adr/0013). Number retired, never
+  reused.)*

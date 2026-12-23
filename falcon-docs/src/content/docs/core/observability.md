@@ -56,8 +56,8 @@ never OTLP — so it stays callable with no runtime at all.
 
 `init_minimal_stderr(filter: &str)` is `init_minimal` with the fmt layer
 writing to **stderr**, for subcommands whose stdout is reserved for
-machine-readable output — `falcon camera-test`'s JSON report
-([../server/runtime.md](../server/runtime.md) A3) pipes cleanly while its
+machine-readable output — `falcon camera doctor`'s JSON report
+([../reference/camera-report-v2.md](../reference/camera-report-v2.md)) pipes cleanly while its
 logs stay visible.
 
 ### `ObservabilityGuard`
@@ -94,22 +94,33 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
-| `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
-| `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
+| `falcon_recorder_frames_without_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (frames the motion gate saw no motion in; every frame is recorded, adr/0044) |
+| `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
+| `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
+| `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
+| `falcon_recorder_late_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (`mark_late_motion` — motion analysis confirmed after the gate had answered without it, marked back to its keyframe, adr/0053) |
+| `falcon_recorder_queue_dropped_frames_total` | counter | `camera` | `falcon-record/src/pull_queue.rs` (frames the pull dropped because the write queue to a stalled recorder was full; dropping lasts to the next keyframe, #31) |
+| `falcon_recovery_chunks_total` | counter | `outcome` ∈ {`sealed`, `deleted`} | `falcon-record/src/recovery.rs` (open chunks reconciled at boot or by the runtime chunk sweep) |
+| `falcon_recovery_fragments_dropped_total` | counter | — | `falcon-record/src/recovery.rs` (index rows whose bytes did not survive a crash) |
+| `falcon_recovery_chunk_failures_total` | counter | — | `falcon-record/src/recovery.rs` (chunks left open for the next pass) |
+| `falcon_chunks_unsealed` | gauge | — | `falcon-record/src/recovery.rs` (open chunks no writer holds that the last pass could not seal) |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_recorder_param_rollovers_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`rollover_recording` — mid-stream SPS/PPS change rolled to a fresh recording, [stream/recording](../stream/recording.md)) |
 | `falcon_motion_state_transitions_total` | counter | `camera`, `to` ∈ {`active`, `idle`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — gate armed / released, [stream/recording](../stream/recording.md) cooldown & hysteresis) |
 | `falcon_motion_changed_fraction` | gauge | `camera`, `zone` (the zone's `name`; `"frame"` for a zoneless camera's implicit whole-frame zone) | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — per-keyframe changed-pixel fraction per zone, [stream/recording](../stream/recording.md)) |
 | `falcon_motion_gate_fail_open_total` | counter | `camera`, `reason` ∈ {`unsupported_codec`, `starvation`, `onvif_feed_lost`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate` fail-open latch — the gate latched permanently open because its analysis feed can never / did never deliver a verdict; the camera records continuously, [stream/recording](../stream/recording.md) D11) and `falcon-stream/src/motion/onvif.rs` (`onvif_feed_lost` — the pull-point subscription a camera gates on stopped delivering; unlike the other two this one **recovers** when the feed returns) |
 | `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
+| `falcon_task_restarts_total` | counter | `task`, `cause` ∈ {`panic`, `error`, `exit`} | `falcon-core/src/supervise.rs` (`supervise` — a supervised worker or camera-chain task restarted after ending before its stop, adr/0054) |
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | `falcon-stream/src/ingest.rs` (invalid-frame gate: every skipped malformed access unit, [stream/ingest](../stream/ingest.md)) |
-| `falcon_retention_deleted_total` | counter | — | `falcon-stream/src/retention.rs:115` |
+| `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
+| `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
+| `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
 | `falcon_orphan_sweep_failures_total` | counter | — | `falcon-stream/src/orphan.rs` (pass-level sweep failure; retried next interval) |
 | `falcon_storage_eviction_active` | gauge | — | `falcon-stream/src/retention.rs` (`evict_if_pressured` — 1 while emergency eviction is active, [stream/retention](../stream/retention.md)) |
-| `falcon_storage_evicted_segments_total` | counter | `camera` | `falcon-stream/src/retention.rs` (segments evicted under disk pressure, overriding `retention_days`) |
+| `falcon_storage_evicted_chunks_total` | counter | `camera` | `falcon-record/src/retention.rs` (sealed chunks evicted under disk pressure, overriding every recording setting) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
 | `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |
 | `falcon_cv_face_matches_total` | counter | — | `falcon-cv/src/scheduler.rs:271` |
@@ -120,24 +131,36 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | `falcon-cv/src/scheduler.rs` (`note_unsupported_codec` — keyframe skipped by the codec gate, backend cannot decode the codec at all; not a decode failure, [cv/pipeline](../cv/pipeline.md) D7) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
-| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder/backend.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_audio_classify_seconds` | histogram | `classifier` | `falcon-cv/src/audio.rs` (one `AudioClassifier::classify` call, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | `falcon-cv/src/audio.rs` (per emitted post-debounce sound event, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_decode_failures_total` | counter | `camera` | `falcon-cv/src/audio.rs` (audio access unit failed to decode to PCM) |
 | `falcon_cv_audio_triggers_total` | counter | `camera` | `falcon-cv/src/audio.rs` (motion gate forced open by a sound event — audio-triggered recording activation) |
+| `falcon_cv_audio_batch_seconds` | histogram | `scorer` | `falcon-vision/src/audio/batch.rs` (one batched YAMNet run across cameras) |
+| `falcon_cv_audio_batch_windows` | histogram | — | `falcon-vision/src/audio/batch.rs` (windows in one batched run) |
+| `falcon_cv_audio_batch_failures_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a batched run failed; its buffers emit nothing) |
+| `falcon_cv_audio_buffers_shed_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a buffer dropped because its camera had too many pending) |
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
+| `falcon_export_jobs_total` | counter | `outcome` ∈ {`ready`, `no_footage`, `failed`, `refused`, `cancelled`} | `falcon-live/src/export/queue.rs` (an export job finished, was refused by a full queue, or was deleted before it finished, adr/0042) |
+| `falcon_export_inline_total` | counter | `outcome` ∈ {`scanned`, `reused`, `refused`} | `falcon-live/src/export/queue.rs` (an inline clip was scanned, served from a recent scan of the same range, or refused at the inline scan limit, adr/0042) |
+| `falcon_export_skipped_total` | counter | `reason` ∈ {`init`, `malformed`, `deleted`} | `falcon-live/src/export.rs` (`Exporter::scan` — a recording with no readable init, or a fragment that did not parse or was deleted, left out of a clip) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
 | `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |
 | `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
-| `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`}, `transport` ∈ {`http`, `websocket`} | `falcon-api/src/auth.rs` (every rejected credential, [api/auth](../api/auth.md)) |
+| `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`, `unknown_token`, `disabled_account`, `missing_csrf`}, `transport` ∈ {`http`, `cookie`} | `falcon-api/src/auth/failure.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
 | `falcon_recorder_parts_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`finalize_segment` — LL-HLS parts muxed into the segments written, [stream/hls](../stream/hls.md) `EXT-X-PART`) |
 | `falcon_onvif_motion_events_total` | counter | `camera`, `state` ∈ {`start`, `end`} | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionGate::motion` — one per delivered pull-point notification, [stream/recording](../stream/recording.md)) |
 | `falcon_onvif_subscription_up` | gauge | `camera` | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionSource::session` — 1 while a pull-point subscription is live, 0 otherwise) |
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
 | `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
+| `falcon_db_journal_undecodable_total` | counter | — | `falcon-db/src/repositories/journal.rs` (`list_after` — a journaled event this release cannot decode, skipped from the replay) |
+| `falcon_alerts_notifications_total` | counter | `source` ∈ {`rule`, `test`} | `falcon-alerts/src/engine.rs` (`raise` — a notification recorded and published, [server/alerts](../server/alerts.md)) |
+| `falcon_alerts_suppressed_total` | counter | `reason` ∈ {`audience`, `cooldown`, `duplicate`} | `falcon-alerts/src/engine.rs` (a matching rule that stayed silent) |
+| `falcon_alerts_evaluation_failures_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — a review item whose rules could not be read or whose notification could not be recorded) |
+| `falcon_alerts_lagged_events_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — bus events the engine fell behind on and never evaluated) |
+| `falcon_alerts_delivery_attempts_total` | counter | `channel` ∈ {`webhook`, `unified_push`}, `result` ∈ {`delivered`, `retry`, `failed`} | `falcon-alerts/src/outbox.rs` (one claimed delivery sent) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt
@@ -164,7 +187,7 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 
 - **D1 — `metrics` facade + Prometheus pull, OTLP for traces only.**
   Metrics macros are dependency-free at call sites; Prometheus scraping
-  needs zero infra (deploy ships `deploy/prometheus.yaml`); traces go OTLP
+  needs zero infra (deploy ships `deploy/dev/prometheus.yaml`); traces go OTLP
   because spans without a collector are useless anyway. Rejected: OTLP
   metrics export (forces a collector into the minimal deployment).
 - **D2 — Log filter comes from config, not `RUST_LOG`.** The filter is

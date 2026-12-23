@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use url::Url;
 
 /// Arguments for `falcon discover` (server/runtime.md, stream/onvif.md).
@@ -40,77 +40,105 @@ pub struct DiscoverArgs {
     pub toml: bool,
 }
 
-/// Arguments for `falcon camera-test` (server/runtime.md).
+/// Arguments for `falcon camera`.
 #[derive(Debug, Args)]
-pub struct CameraTestArgs {
-    /// The RTSP stream to probe. Inline `user:pass@` credentials are
-    /// honored and stripped before the report is assembled. Mutually
-    /// exclusive with `--camera`.
-    #[arg(long, conflicts_with_all = ["camera", "verify"])]
-    pub url: Option<Url>,
+pub struct CameraArgs {
+    #[command(subcommand)]
+    pub command: CameraCommand,
+}
 
-    /// Probe a camera already declared in the config file (by its
-    /// `[cameras.<label>]` label), reusing its URL, credentials, and
-    /// transport.
-    #[arg(long, conflicts_with = "verify")]
-    pub camera: Option<String>,
+/// What `falcon camera` does.
+#[derive(Debug, Subcommand)]
+// `Doctor` carries a full flag struct; the enum is parsed once per process.
+#[allow(clippy::large_enum_variant)]
+pub enum CameraCommand {
+    /// Run a camera through the real ingest, record, analysis and ONVIF
+    /// pipeline and print a redacted `falcon-camera-report/v2` document
+    /// with a pass, warn or fail verdict. Exits 0 on pass, 3 on warn and 2
+    /// on fail (docs/reference/camera-report-v2.md).
+    Doctor(DoctorArgs),
+    /// Check a `falcon-camera-report/v2` document against the schema and
+    /// the rules that span its fields; exits nonzero when it fails.
+    Verify(VerifyArgs),
+}
 
-    /// RTSP lower transport, matching `cameras.*.transport`.
+/// Arguments for `falcon camera doctor`. Nothing is read from a Falcon
+/// configuration file: the doctor runs on a laptop next to the camera.
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// The main (recorded) RTSP stream. Inline `user:pass@` credentials,
+    /// percent-encoded, sign in to RTSP and ONVIF and never reach the
+    /// report; `--user` and `--password-env` win over them.
+    #[arg(long)]
+    pub url: Url,
+
+    /// The analysis substream. Without it the doctor analyses the main
+    /// stream's keyframes, as the server would.
+    #[arg(long)]
+    pub sub_url: Option<Url>,
+
+    /// User name for RTSP and ONVIF, over any inline in `--url`. The
+    /// password comes from `--password-env`, never the command line:
+    /// process listings are world-readable.
+    #[arg(long, requires = "password_env")]
+    pub user: Option<String>,
+
+    /// Name of the environment variable holding the password.
+    #[arg(long, requires = "user")]
+    pub password_env: Option<String>,
+
+    /// RTSP lower transport.
     #[arg(long, value_enum, default_value_t = TransportArg::Tcp)]
     pub transport: TransportArg,
 
-    /// Overall deadline for the whole probe, in seconds.
+    /// Deadline for each stream to answer and characterise itself, in
+    /// seconds.
     #[arg(long, default_value_t = 15)]
     pub timeout: u64,
 
-    /// ONVIF device-service URL for `GetDeviceInformation`; defaults to
-    /// `http://{rtsp host}/onvif/device_service`.
+    /// How long to record the main stream through the recorder, in
+    /// seconds; 0 skips the record stage.
+    #[arg(long, default_value_t = 30)]
+    pub record_seconds: u64,
+
+    /// How long to decode the analysis source, in seconds.
+    #[arg(long, default_value_t = 5)]
+    pub analysis_seconds: u64,
+
+    /// A YOLO ONNX model for the inference pass. Needs a loadable ONNX
+    /// Runtime, which the static binary cannot load. Without a model the
+    /// inference check is skipped.
     #[arg(long)]
+    pub model: Option<PathBuf>,
+
+    /// ONVIF device-service URL; defaults to
+    /// `http://{rtsp host}/onvif/device_service`.
+    #[arg(long, conflicts_with = "no_onvif")]
     pub onvif: Option<Url>,
 
-    /// ONVIF username. The password is env-indirect via
-    /// `--onvif-password-env` — never a CLI argument (process listings are
-    /// world-readable).
-    #[arg(long, requires = "onvif_password_env")]
-    pub onvif_user: Option<String>,
-
-    /// Name of the environment variable holding the ONVIF password.
-    #[arg(long, requires = "onvif_user")]
-    pub onvif_password_env: Option<String>,
-
-    /// Skip the ONVIF half; emit an RTSP-only (incomplete) report and exit 3.
+    /// Skip the ONVIF checks.
     #[arg(long)]
     pub no_onvif: bool,
 
-    /// Redact site-identifying data (the ONVIF host) from the report. On by
-    /// default: the report's purpose is public submission. Serials are
-    /// hashed unconditionally — `--no-redact` never reveals them.
-    #[arg(long, overrides_with = "no_redact")]
-    pub redact: bool,
+    /// How long to pull ONVIF events, in seconds.
+    #[arg(long, default_value_t = 5)]
+    pub events_seconds: u64,
 
-    /// Keep the ONVIF device-service host in the report (local diagnostics
-    /// only — never submit an unredacted report).
-    #[arg(long, overrides_with = "redact")]
-    pub no_redact: bool,
+    /// Write the JPEG still here. It shows the camera's scene, so it is
+    /// never part of the report.
+    #[arg(long)]
+    pub snapshot: Option<PathBuf>,
 
-    /// Write the report to a file instead of stdout.
+    /// Write the report here instead of stdout.
     #[arg(long)]
     pub output: Option<PathBuf>,
-
-    /// Validate an existing report JSON against the
-    /// `falcon-camera-report/v1` schema and the consistency rules
-    /// (camera-compatibility.md anti-fraud rule 4); no probe is run. Exits
-    /// nonzero when the report fails.
-    #[arg(long)]
-    pub verify: Option<PathBuf>,
 }
 
-impl CameraTestArgs {
-    /// Effective redaction: on unless `--no-redact` was passed.
-    #[must_use]
-    pub fn redact_effective(&self) -> bool {
-        !self.no_redact
-    }
+/// Arguments for `falcon camera verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// The report to check.
+    pub report: PathBuf,
 }
 
 /// `--transport` values, mirroring `falcon_core::RtspTransport`.
@@ -127,4 +155,91 @@ impl From<TransportArg> for falcon_core::RtspTransport {
             TransportArg::Udp => Self::Udp,
         }
     }
+}
+
+/// Arguments for `falcon admin` (adr/0039).
+#[derive(Debug, Args)]
+pub struct AdminArgs {
+    #[command(subcommand)]
+    pub command: AdminCommand,
+}
+
+/// What `falcon admin` does.
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Create a local account, the first admin included, directly in the
+    /// database. Runs pending migrations first.
+    Create(CreateAccountArgs),
+}
+
+/// Arguments for `falcon admin create`.
+#[derive(Debug, Args)]
+pub struct CreateAccountArgs {
+    /// The account's username: lowercased, 1 to 64 of `a-z`, `0-9`, `.`,
+    /// `_`, `-` and `@`.
+    pub username: String,
+
+    /// The account's role.
+    #[arg(long, value_enum, default_value_t = RoleArg::Admin)]
+    pub role: RoleArg,
+
+    /// Name of the environment variable holding the password. Without it
+    /// the password is read from the first line of standard input. Never
+    /// the password itself: process listings are world-readable.
+    #[arg(long)]
+    pub password_env: Option<String>,
+
+    /// Let a viewer or operator see every camera, present and future. An
+    /// admin always does.
+    #[arg(long)]
+    pub all_cameras: bool,
+}
+
+/// Arguments for `falcon models` (adr/0055).
+#[derive(Debug, Args)]
+pub struct ModelsArgs {
+    #[command(subcommand)]
+    pub command: ModelsCommand,
+}
+
+/// What `falcon models` does.
+#[derive(Debug, Subcommand)]
+pub enum ModelsCommand {
+    /// Download the pinned ONNX models and install each once its SHA-256
+    /// matches the manifest. Without `--model` or `--all` it installs the
+    /// bundled models, the ones the container image ships. A file already
+    /// present and verified is left alone; one with other bytes is
+    /// replaced. A mismatch installs nothing and exits nonzero.
+    Fetch(FetchArgs),
+}
+
+/// Arguments for `falcon models fetch`.
+#[derive(Debug, Args)]
+pub struct FetchArgs {
+    /// Directory to install into: the `models/` the default model paths
+    /// resolve against from the server's working directory.
+    #[arg(long, default_value = "models")]
+    pub dir: PathBuf,
+
+    /// Install this model; repeatable. Models whose license keeps them out
+    /// of the image are installed only by name or with `--all`.
+    #[arg(long, conflicts_with = "all")]
+    pub model: Vec<String>,
+
+    /// Install every pinned model, whatever its license.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Read this manifest instead of the one built in, e.g. one that points
+    /// at a local mirror for an air-gapped site.
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
+}
+
+/// `--role` values, mirroring the account roles (adr/0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RoleArg {
+    Viewer,
+    Operator,
+    Admin,
 }

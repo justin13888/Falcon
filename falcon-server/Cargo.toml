@@ -22,7 +22,6 @@ path = "src/main.rs"
 [features]
 default = []
 dev-noauth = ["falcon-api/dev-noauth"]
-cuda = ["falcon-vision/cuda"]
 
 [dependencies]
 falcon-core = { workspace = true }
@@ -32,8 +31,8 @@ falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
 falcon-record = { workspace = true }
 falcon-vision = { workspace = true }
-falcon-live = { workspace = true }
 falcon-alerts = { workspace = true }
+falcon-live = { workspace = true }
 falcon-cli = { workspace = true }
 falcon-api = { workspace = true }
 tokio = { workspace = true }
@@ -52,8 +51,11 @@ figment = { workspace = true }
 axum = { workspace = true }
 include_dir = { workspace = true }
 tower-http = { workspace = true }
+# The main listener hands each request to the current generation's router
+# (adr/0046).
+tower = { workspace = true, features = ["util"] }
+http = { workspace = true }
 serde_json = { workspace = true }
-rumqttc = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }
@@ -71,13 +73,14 @@ image = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 bytes = { workspace = true }
-# ONVIF PTZ backend tests run the SOAP cycle against a mock HTTP server
-# (stream/onvif.md test idiom).
-wiremock = { workspace = true }
-assert_matches = { workspace = true }
-tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
+# The key provisioner's tests run on a paused clock, which a real database's
+# worker thread would let jump ahead (adr/0052).
+falcon-db = { workspace = true, features = ["mocks"] }
+# The end-to-end smoke test calls the REST API through the generated client
+# (adr/0002).
+falcon-client = { workspace = true }
 
 [lints]
 workspace = true

@@ -49,8 +49,8 @@ pub(crate) fn xml_escape(value: &str) -> String {
     out
 }
 
-/// Format a `Duration` as an `xs:duration` (`PT2S`, `PT0.500S`). Shared by
-/// the PTZ deadman timeout and the Events subscription/long-poll budgets.
+/// Format a `Duration` as an `xs:duration` (`PT2S`, `PT0.500S`), as the
+/// Events subscription and long-poll budgets need.
 pub(crate) fn xsd_duration(d: std::time::Duration) -> String {
     let ms = d.as_millis();
     if ms.is_multiple_of(1000) {

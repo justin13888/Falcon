@@ -89,21 +89,29 @@ retention, and the DB consume it. Pinned from the producer:
 
 ```
 cameras/{camera_id}/segments/recording-{recording_id}/init.m4s
-cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s
+cameras/{camera_id}/segments/recording-{recording_id}/chunk-{sequence:08}.chunk
 ```
 
 - Prefix `cameras/{camera_id}/segments` is `RecorderConfig::key_prefix`'s
-  default (`falcon-stream/src/recorder.rs:47`).
-- Init segment key: `recorder.rs:184-188`. Media segment key:
-  `recorder.rs:210-215`.
+  default (`falcon-record/src/recorder.rs`).
+- A **chunk** (adr/0008) is the concatenation of about a minute of
+  fragments, one per segment; `{sequence}` is its first segment's. Its key
+  is built in `falcon-record/src/chunking.rs`. Legacy one-segment objects
+  (`seg-{sequence:08}.m4s`) became one-fragment chunks in migration 0010.
 - `{camera_id}` and `{recording_id}` are UUIDv7s rendered in canonical
   hyphenated lowercase; `{sequence}` is zero-padded to 8 digits so
   lexicographic key order equals numeric sequence order within a recording
   (this is what makes the `list` ordering contract useful).
-- The full key string is also: the `segments.storage_key` column (globally
-  UNIQUE, [../db/schema.md](../db/schema.md)), the AEAD associated data
-  ([encryption.md](encryption.md) D3), and the join key between the SQLite
-  and object planes ([architecture.md](../architecture.md)).
+- The full chunk key is also: the `chunks.storage_key` primary key and every
+  fragment's `segments.storage_key` (each fragment is placed by its
+  `byte_offset`, [../db/schema.md](../db/schema.md)), and the join key
+  between the SQLite and object planes ([architecture.md](../architecture.md)).
+  With encryption on, each fragment is sealed alone with `"{key}#{offset}"`
+  as associated data ([encryption.md](encryption.md)); an init segment with
+  its key.
+- `get_range` reads one fragment of a sealed chunk without reading the
+  chunk; `ChunkStore` (`falcon-storage/src/chunk.rs`) holds open chunks in
+  the local spool (`storage.spool_dir`) and uploads each whole when sealed.
 
 ### Error taxonomy
 
@@ -121,7 +129,12 @@ cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s
 
 `EncryptionError` (`error.rs:45-57`): `KeyVault(String)`,
 `InvalidKeyLength { got }` (expected 32 bytes), `SealFailed`, `OpenFailed`
-(authenticated decryption rejected the input), `PayloadTooShort { got, need }`.
+(authenticated decryption rejected the input), `PayloadTooShort { got, need }`,
+`UnknownFormat(u8)`, `KeyStore(String)`, `UnknownDek(id)`,
+`WrongScope { dek, sealed_for, expected }` (a payload read for another
+camera or scope than its data key's), `ForeignKek { dek, wrapped_under, configured }` (a replaced master key not
+yet rotated to), `SameKek(id)`, and the credential decode errors
+([encryption.md](encryption.md)).
 
 `BackendError` (`error.rs:60-68`): `Io(std::io::Error)`,
 `OpenDal(opendal::Error)`, `KeyVault(String)`.
@@ -156,9 +169,9 @@ created on.
 
 Each sample publishes `falcon_storage_disk_available_bytes{root}` and
 `falcon_storage_disk_used_ratio{root}`
-([../core/observability.md](../core/observability.md)). `check()` answers
-the readiness `disk` check ([../api/http.md](../api/http.md)): `Err` when
-any root is below `storage.disk_min_free_bytes`
+([../core/observability.md](../core/observability.md)); the gauges are the
+alert channel, and `/readyz` never checks disk (adr/0017). `check()` is
+`Err` when any root is below `storage.disk_min_free_bytes`
 ([../configuration.md](../configuration.md), default 1 GiB) or could not be
 sampled.
 

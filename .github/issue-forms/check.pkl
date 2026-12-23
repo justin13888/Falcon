@@ -1,0 +1,8 @@
+// `mise run templates:check`: every committed issue form and the template
+// chooser, typed against IssueForm.pkl. Evaluating this module fails on
+// the first template GitHub would refuse to render.
+import "IssueForm.pkl"
+
+output {
+  text = IssueForm.check(read*("../ISSUE_TEMPLATE/*"))
+}

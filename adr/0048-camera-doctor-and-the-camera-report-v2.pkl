@@ -1,0 +1,63 @@
+amends "Adr.pkl"
+
+id = 48
+title = "Camera doctor runs the real pipeline and emits camera-report v2"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "`falcon camera-test` probes RTSP and ONVIF only, so a camera it accepts can still fail to record, decode or analyse in the server."
+  "Old CPUs analyse an H.264 substream only (record 13); an HEVC substream, a missing substream or B-frames are found today only after deployment."
+  "A report is meant for public submission, so it must not carry credentials, hosts or anything that shows the site."
+  "The configuration surface is moving to the database (#44); a tester that reads it would break with it."
+}
+decision {
+  "`falcon camera doctor` replaces `falcon camera-test`, and `falcon camera verify <report>` replaces `--verify`. The camera-test code is evolved, not kept beside it: its serial hash, redaction and verify rules carry over."
+  "The doctor lives in `falcon-cli` and is dispatched by the one `falcon` binary (record 29). The static musl `falcon` that releases already build is the shipped static binary; `mise run build:static` builds it locally."
+  "It runs the server's own components: `probe_stream` on main and substream, the recorder into a chunk store and SQLite index in a temporary directory, the CPU decoder, motion regions, the inference scheduler and the ONVIF client."
+  "`falcon-cli` gains the `falcon-record`, `falcon-storage`, `falcon-db`, `falcon-vision` and `falcon-live` edges for that; the topology allowlist names them."
+  "Every recorded fragment is read back through the index and parsed with its init segment by the exporter's fMP4 parser (`falcon_live::fragment_samples`); its NAL units must tile each sample, and an H.264 stream's first fragment must decode."
+  "Analysis uses the source the server would: the substream when given, else the main stream's keyframes. A source that is not H.264 is a warning that analysis is impossible."
+  "B-frames are detected from H.264 slice headers and from presentation times that run backwards; either is a warning."
+  "Each of 13 checks is pass, warn, fail or skip. Fail means Falcon cannot record the camera, warn that it records with something degraded; skip never counts. The verdict is the worst check."
+  "The verdict is a pure function of recorded observations. Exit status is 0 on pass, 3 on warn, 2 on fail and 1 on a usage error; the report is written in all three verdicts."
+  "Report URLs keep only scheme and path, with any query replaced; every learnt host, user name, password and query is replaced in free text; serials are hashed as in v1. Redaction cannot be turned off."
+  "Free text also loses what the run never learnt but an error can quote: every endpoint an ONVIF device advertised, the authority and query of any quoted URL and that host anywhere else in the text, and every IPv4 and IPv6 literal, the operator's own address included."
+  "The JPEG still never enters the report, which records only its size; it is written only to `--snapshot`."
+  "The doctor reads no Falcon configuration: stream URLs, credentials and the model come from flags, the password from an environment variable."
+  "Fixture tests run the doctor in process against real H.264 from openh264; the mediamtx and ffmpeg cases are ignored by default and run by `mise run e2e:mediamtx`, the release-PR slot (record 26)."
+}
+consequences {
+  "A passing report means the camera records, reads back and analyses in this Falcon version, not just that it answers RTSP."
+  "A full run holds two camera sessions for about 30 seconds; `--record-seconds` shortens it."
+  "The static binary cannot load ONNX Runtime, so its inference check fails with `inference_runtime_unavailable` when a model is given."
+  "`falcon-camera-report/v1` documents no longer verify; nobody has submitted one."
+  "The mediamtx fixtures do not run on pull requests, only on release PRs and by hand."
+}
+alternatives {
+  new {
+    option = "Keep camera-test and add the doctor beside it"
+    rejectedBecause =
+      "Two testers with two schemas would disagree about the same camera, and v1 judges less."
+  }
+  new {
+    option = "A separate `falcon-doctor` binary in `falcon-cli`"
+    rejectedBecause =
+      "Record 29 keeps one binary until the admin CLI ships, and that binary already builds static."
+  }
+  new {
+    option = "Estimate segments from keyframe times, as v1 did"
+    rejectedBecause = "It cannot catch a muxer, index or chunk fault; writing and reading back can."
+  }
+  new {
+    option = "Include the snapshot in the bundle"
+    rejectedBecause =
+      "It shows the inside of someone's home or business in a document meant for public submission."
+  }
+  new {
+    option = "Require mediamtx for every test run"
+    rejectedBecause =
+      "Pull-request runners and developer machines lack it; tests must stay hermetic."
+  }
+}
+issues { 52 }
+tags { "cli"; "cameras" }

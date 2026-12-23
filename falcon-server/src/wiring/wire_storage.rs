@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
+use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised};
+use falcon_db::Repositories;
 use falcon_storage::{
-    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
-    build_key_vault,
+    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, OpendalStorage,
+    RedundantStorage, Spool, Storage, StorageError,
 };
 use tokio::task::JoinHandle;
 
@@ -19,7 +20,27 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 
 type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
-pub(super) async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, WiringError> {
+/// The storage stack, seen two ways.
+pub(super) struct StorageStack {
+    /// Whole objects (`/readyz`, retention and orphan deletes and
+    /// listings), sealed whole when encryption is on.
+    pub storage: Arc<dyn Storage>,
+    /// Chunks and init segments: what recorders write and HLS reads
+    /// (adr/0008). Over the same backend, sealing per fragment.
+    pub media: Arc<ChunkStore>,
+    /// Seals camera credentials through the envelope (adr/0046, adr/0051),
+    /// whether or not footage is encrypted. Built without reading the key:
+    /// a deployment without one runs anonymous cameras only.
+    pub sealer: CredentialSealer,
+    /// The envelope footage is sealed through, when encryption is on: the
+    /// key provisioner makes its data keys a day ahead.
+    pub envelope: Option<Arc<Envelope>>,
+}
+
+pub(super) async fn build_storage(
+    config: &FalconConfig,
+    repos: &Repositories,
+) -> Result<StorageStack, WiringError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
     let fsync = config.storage.fsync_on_write;
     let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
@@ -49,21 +70,51 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Stora
             config.storage.fallback_budget,
         ))
     };
+    let media = ChunkStore::new(base.clone(), spool(config));
+    // One envelope, so footage and credentials share the master key read
+    // and the data key cache.
+    let envelope = crate::keys::envelope(config, repos);
+    let sealer = CredentialSealer::new(envelope.clone());
     if config.storage.encryption.enabled {
-        let vault = build_key_vault(&config.storage.encryption.key_vault);
-        let enc = Arc::new(ChaCha20Encryption::new(vault));
-        Ok(Arc::new(EncryptedStorage::new(base, enc)) as Arc<dyn Storage>)
+        // Read the master key once at boot, so an unreadable or malformed
+        // key fails startup instead of the first recording, and `/startupz`
+        // can report the key ready (adr/0017). A key that does not wrap
+        // the stored data keys (replaced without `falcon keys rotate`)
+        // fails startup too, rather than every read of old footage.
+        envelope.check_key().await.map_err(StorageError::from)?;
+        envelope.check_store().await.map_err(StorageError::from)?;
+        Ok(StorageStack {
+            storage: Arc::new(EncryptedStorage::new(base, envelope.clone())),
+            media: Arc::new(media.with_encryption(envelope.clone())),
+            sealer,
+            envelope: Some(envelope),
+        })
     } else {
-        Ok(base)
+        Ok(StorageStack {
+            storage: base,
+            media: Arc::new(media),
+            sealer,
+            envelope: None,
+        })
+    }
+}
+
+/// Where open chunks accumulate: `storage.spool_dir`, or memory when the
+/// primary backend is memory too (nothing of it survives a restart, so
+/// neither need the spool).
+fn spool(config: &FalconConfig) -> Spool {
+    match config.storage.primary {
+        StorageBackendConfig::Memory => Spool::memory(),
+        _ => Spool::dir(config.storage.spool_dir.clone()),
     }
 }
 
 /// The disk monitor over every filesystem backend root, if any exists.
 pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     // Disk monitor over every filesystem backend root ([storage/interface]):
-    // publishes the disk gauges, feeds the readiness `disk` check against
-    // `storage.disk_min_free_bytes`, and (as `DiskPressure`) drives the
-    // retention sweeper's emergency eviction. Only built when a filesystem
+    // publishes the disk gauges and (as `DiskPressure`) drives the retention
+    // sweeper's emergency eviction below `storage.disk_min_free_bytes`. It
+    // never feeds `/readyz` (adr/0017). Only built when a filesystem
     // backend exists — S3/memory have no local medium to watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
         .chain(config.storage.fallbacks.iter())
@@ -89,19 +140,22 @@ pub(super) fn spawn_disk_monitor(
     // The sampling task for the disk monitor built above.
     disk_monitor.clone().map(|monitor| {
         let cancel = shutdown.child_token();
-        spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {
-            let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
-            // Skip the immediate first tick: construction already sampled.
-            interval.tick().await;
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    _ = interval.tick() => {
-                        // statvfs is a blocking syscall, and a dying disk is
-                        // exactly when it may stall — keep it off the async
-                        // workers.
-                        let monitor = monitor.clone();
-                        let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+        spawn_supervised("disk-monitor", shutdown.clone(), move || {
+            let (monitor, cancel) = (monitor.clone(), cancel.clone());
+            async move {
+                let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
+                // Skip the immediate first tick: construction already sampled.
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        _ = interval.tick() => {
+                            // statvfs is a blocking syscall, and a dying disk
+                            // is exactly when it may stall — keep it off the
+                            // async workers.
+                            let monitor = monitor.clone();
+                            let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+                        }
                     }
                 }
             }

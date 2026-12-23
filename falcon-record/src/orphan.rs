@@ -1,20 +1,20 @@
 //! Orphaned-object reconciliation sweep.
 //!
-//! The recorder's crash-safety order (bytes before row,
-//! [recording](../../docs/stream/recording.md) D1) means a crash between
-//! `storage.put` and `SegmentRepo::insert` leaves an object no row
-//! references — garbage, never corruption. This sweep walks the `cameras/`
-//! prefix on the primary backend and deletes objects older than a grace
-//! window that no DB row (segment by storage key, init segment by recording
-//! id) still references. One pass runs shortly after boot, then on a slow
-//! interval. Design: [stream/retention](../../docs/stream/retention.md).
+//! An object no row references is garbage, never corruption: a chunk
+//! retention deleted the row of but not the object, an init segment whose
+//! recording row is gone, or an object written before a crash whose row a
+//! power loss rolled back. This sweep walks the `cameras/` prefix on the
+//! primary backend and deletes objects older than a grace window that no DB
+//! row (chunk by storage key, init segment by recording id) still
+//! references. One pass runs shortly after boot, then on a slow interval.
+//! Design: [stream/retention](../../docs/stream/retention.md).
 
 use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::RecordingId;
-use falcon_db::{RecordingRepo, SegmentRepo};
+use falcon_db::{ChunkRepo, RecordingRepo};
 use falcon_storage::{ObjectMetadata, Storage};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
@@ -46,7 +46,7 @@ pub struct OrphanConfig {
 pub struct OrphanSweeper {
     config: OrphanConfig,
     storage: Arc<dyn Storage>,
-    segments: Arc<dyn SegmentRepo>,
+    chunks: Arc<dyn ChunkRepo>,
     recordings: Arc<dyn RecordingRepo>,
 }
 
@@ -64,13 +64,13 @@ impl OrphanSweeper {
     pub fn new(
         config: OrphanConfig,
         storage: Arc<dyn Storage>,
-        segments: Arc<dyn SegmentRepo>,
+        chunks: Arc<dyn ChunkRepo>,
         recordings: Arc<dyn RecordingRepo>,
     ) -> Self {
         Self {
             config,
             storage,
-            segments,
+            chunks,
             recordings,
         }
     }
@@ -165,9 +165,10 @@ impl OrphanSweeper {
 
     /// Is this object still referenced by the database? Init segments are
     /// resolved through their recording row (`recording-{rid}` path
-    /// component, migration 0004); everything else through the segment row's
-    /// unique `storage_key`. Unparseable keys are treated as referenced —
-    /// the sweep only ever deletes what it positively identifies as ours.
+    /// component, migration 0004); everything else through the chunk row
+    /// keyed by it (migration 0010). Unparseable keys are treated as
+    /// referenced — the sweep only ever deletes what it positively
+    /// identifies as ours.
     async fn is_referenced(&self, meta: &ObjectMetadata) -> Result<bool, RecordError> {
         let key = meta.key.as_str();
         if key.ends_with("/init.m4s") {
@@ -176,7 +177,7 @@ impl OrphanSweeper {
             };
             return Ok(self.recordings.get(rid).await?.is_some());
         }
-        Ok(self.segments.get_by_storage_key(key).await?.is_some())
+        Ok(self.chunks.get(key).await?.is_some())
     }
 }
 
@@ -191,9 +192,9 @@ fn parse_recording_id(key: &str) -> Option<RecordingId> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use bytes::Bytes;
-    use falcon_core::{CameraId, SegmentId};
+    use falcon_core::CameraId;
     use falcon_db::{
-        Pool, RecordingStatus, Segment, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+        Chunk, ChunkState, Pool, RecordingStatus, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo,
     };
     use falcon_storage::{ContentType, OpendalStorage, StorageKey};
 
@@ -203,7 +204,7 @@ mod tests {
     struct Fixture {
         sweeper: OrphanSweeper,
         storage: Arc<dyn Storage>,
-        segments: Arc<dyn SegmentRepo>,
+        chunks: Arc<dyn ChunkRepo>,
         recordings: Arc<dyn RecordingRepo>,
         camera_id: CameraId,
         // Keeps the fs root alive for the fixture's lifetime.
@@ -219,7 +220,7 @@ mod tests {
         insert_camera(&SqlxCameraRepo::new(pool.clone()), camera_id).await;
         let tmp = tempfile::tempdir().unwrap();
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::filesystem(tmp.path()).unwrap());
-        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let chunks: Arc<dyn ChunkRepo> = Arc::new(SqlxChunkRepo::new(pool.clone()));
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool));
         let sweeper = OrphanSweeper::new(
             OrphanConfig {
@@ -231,13 +232,13 @@ mod tests {
                 max_delete_per_sweep: max_delete,
             },
             storage.clone(),
-            segments.clone(),
+            chunks.clone(),
             recordings.clone(),
         );
         Fixture {
             sweeper,
             storage,
-            segments,
+            chunks,
             recordings,
             camera_id,
             _tmp: tmp,
@@ -253,7 +254,7 @@ mod tests {
         k
     }
 
-    /// S51: a row-less segment object is deleted; a rowed one is kept; an
+    /// S51: a row-less chunk object is deleted; a rowed one is kept; an
     /// init of a live recording is kept while a dead recording's init goes.
     #[tokio::test]
     async fn sweep_deletes_only_unreferenced_objects() {
@@ -265,31 +266,35 @@ mod tests {
             .unwrap()
             .id;
 
-        // Referenced segment: row exists.
+        // Referenced chunk: row exists.
         let rowed_key = format!(
-            "cameras/{}/segments/recording-{rid}/seg-00000000.m4s",
+            "cameras/{}/segments/recording-{rid}/chunk-00000000.chunk",
             f.camera_id
         );
         put(f.storage.as_ref(), &rowed_key).await;
-        f.segments
-            .insert(&Segment {
-                id: SegmentId::new(),
+        f.chunks
+            .open(&Chunk {
+                storage_key: rowed_key.clone(),
                 recording_id: rid,
                 camera_id: f.camera_id,
-                sequence: 0,
                 started_at: Timestamp::now(),
-                duration_seconds: 2.0,
-                size_bytes: 1,
-                storage_key: rowed_key.clone(),
-                content_type: "video/mp4".into(),
-                is_keyframe_aligned: true,
+                ended_at: Timestamp::now(),
+                size_bytes: 0,
+                state: ChunkState::Open,
+                motion: false,
+                tier: falcon_db::ChunkTier::Pending,
             })
             .await
             .unwrap();
+        f.chunks
+            .seal(&rowed_key, Timestamp::now(), 1, true)
+            .await
+            .unwrap();
 
-        // Orphan segment: object without a row (crash mid-put shape).
+        // Orphan chunk: object without a row (its row deleted, the object
+        // delete lost).
         let orphan_key = format!(
-            "cameras/{}/segments/recording-{rid}/seg-00000001.m4s",
+            "cameras/{}/segments/recording-{rid}/chunk-00000030.chunk",
             f.camera_id
         );
         put(f.storage.as_ref(), &orphan_key).await;
@@ -307,16 +312,16 @@ mod tests {
         put(f.storage.as_ref(), &dead_init).await;
 
         let deleted = f.sweeper.sweep_once().await.unwrap();
-        assert_eq!(deleted, 2, "orphan segment + dead init");
+        assert_eq!(deleted, 2, "orphan chunk + dead init");
 
         let head = |k: &str| {
             let storage = f.storage.clone();
             let k = StorageKey::new(k).unwrap();
             async move { storage.head(&k).await.unwrap().is_some() }
         };
-        assert!(head(&rowed_key).await, "rowed segment kept");
+        assert!(head(&rowed_key).await, "rowed chunk kept");
         assert!(head(&live_init).await, "live recording init kept");
-        assert!(!head(&orphan_key).await, "orphan segment deleted");
+        assert!(!head(&orphan_key).await, "orphan chunk deleted");
         assert!(!head(&dead_init).await, "dead init deleted");
     }
 

@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use falcon_api::{
-    ApiState, AuthFailureReason, AuthRejection, AuthTransport, OidcVerifier, TokenVerifier, User,
-    api_router, build_schema, record_auth_failure, resolve_client_ip,
+    AuthFailureReason, AuthRejection, AuthTransport, OidcClaims, OidcVerifier, TokenVerifier,
+    record_auth_failure, resolve_client_ip, with_api,
 };
 use falcon_core::AuthConfig;
 use ipnet::IpNet;
@@ -23,6 +23,8 @@ use testkit::{MockIssuer, TokenBuilder};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod support;
 
 // ---------------------------------------------------------------------------
 // Harness: a counter-capturing recorder and a log-capturing writer
@@ -152,7 +154,7 @@ async fn verifier_for(issuer: &str) -> OidcVerifier {
 
 async fn reason_of(verifier: &OidcVerifier, token: &str) -> AuthFailureReason {
     verifier
-        .verify_classified(token)
+        .verify(token)
         .await
         .expect_err("token must be rejected")
         .reason
@@ -188,7 +190,7 @@ async fn unknown_kid_classifies_and_carries_the_kid() {
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(Some("no-such-key".to_string()))
         .sign();
-    let rejection = verifier.verify_classified(&token).await.unwrap_err();
+    let rejection = verifier.verify(&token).await.unwrap_err();
     assert_eq!(rejection.reason, AuthFailureReason::UnknownKid);
     // `kid` is the one header field the telemetry may carry — a public key
     // name, what makes a rotation incident diagnosable.
@@ -358,16 +360,9 @@ fn each_reason_increments_its_own_label_pair() {
                 &AuthRejection::new(reason, None),
                 None,
                 AuthTransport::Http,
-                "/graphql",
+                "/api/me",
             );
         }
-        // The transport label separates HTTP from WebSocket series.
-        record_auth_failure(
-            &AuthRejection::new(AuthFailureReason::Expired, None),
-            None,
-            AuthTransport::Websocket,
-            "/graphql",
-        );
     });
     for reason in reasons {
         let key = format!(
@@ -376,12 +371,8 @@ fn each_reason_increments_its_own_label_pair() {
         );
         assert_eq!(recorder.get(&key), 1, "series {key} must be 1");
     }
-    assert_eq!(
-        recorder.get("falcon_auth_failures_total{reason=expired,transport=websocket}"),
-        1
-    );
-    // Ten HTTP series + one WebSocket series and nothing else.
-    assert_eq!(recorder.counts.lock().unwrap().len(), 11);
+    // Ten series and nothing else.
+    assert_eq!(recorder.counts.lock().unwrap().len(), 10);
 }
 
 // ---------------------------------------------------------------------------
@@ -396,12 +387,7 @@ struct RejectAllVerifier;
 
 #[async_trait::async_trait]
 impl TokenVerifier for RejectAllVerifier {
-    async fn verify(&self, token: &str) -> Result<User, falcon_api::ApiError> {
-        self.verify_classified(token)
-            .await
-            .map_err(falcon_api::ApiError::from)
-    }
-    async fn verify_classified(&self, _token: &str) -> Result<User, AuthRejection> {
+    async fn verify(&self, _token: &str) -> Result<OidcClaims, AuthRejection> {
         Err(AuthRejection::new(
             AuthFailureReason::Expired,
             Some("test-kid".to_string()),
@@ -425,11 +411,11 @@ fn trusted(entries: &[&str]) -> Arc<Vec<IpNet>> {
     )
 }
 
-/// POST an unauthorized GraphQL request through the full router — client-IP
+/// Send a request with a rejected token through the host — client-IP
 /// middleware included — from `peer`, optionally carrying an
 /// `X-Forwarded-For`. Returns (response status, captured WARN logs, counter
 /// snapshot).
-fn post_rejected_graphql(
+fn send_rejected(
     peer: SocketAddr,
     xff: Option<&str>,
     trusted_proxies: Arc<Vec<IpNet>>,
@@ -448,29 +434,23 @@ fn post_rejected_graphql(
                 .build()
                 .unwrap();
             rt.block_on(async {
-                let state = ApiState {
-                    schema: build_schema().finish(),
-                    verifier: Arc::new(RejectAllVerifier),
-                    metrics: None,
-                    enable_playground: false,
-                    dev_noauth: false,
-                    readiness: None,
-                };
-                let app = api_router(state).layer(axum::middleware::from_fn_with_state(
-                    trusted_proxies,
-                    resolve_client_ip,
-                ));
+                let h = support::Harness::with(support::Options {
+                    oidc: Some(Arc::new(RejectAllVerifier)),
+                    ..support::Options::default()
+                })
+                .await;
+                let service = falcon_api::service(h.api.clone()).unwrap();
+                let app = with_api(axum::Router::new(), service).layer(
+                    axum::middleware::from_fn_with_state(trusted_proxies, resolve_client_ip),
+                );
                 let mut builder = axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/graphql")
-                    .header("content-type", "application/json")
+                    .method("GET")
+                    .uri("/api/me")
                     .header("authorization", format!("Bearer {token}"));
                 if let Some(value) = xff {
                     builder = builder.header("x-forwarded-for", value);
                 }
-                let mut req = builder
-                    .body(axum::body::Body::from(r#"{"query":"{ me { sub } }"}"#))
-                    .unwrap();
+                let mut req = builder.body(axum::body::Body::empty()).unwrap();
                 // The connect info axum's serve loop would provide; the
                 // client-IP middleware resolves from it.
                 req.extensions_mut()
@@ -487,7 +467,7 @@ fn spoofed_xff_from_untrusted_peer_logs_the_peer_address() {
     let peer = SocketAddr::from(([203, 0, 113, 7], 50000));
     let token = testkit::signed_token("https://issuer.test", "falcon", "mallory", &[]);
     let (status, logs, recorder) =
-        post_rejected_graphql(peer, Some("10.9.9.9"), trusted(&["127.0.0.1/32"]), &token);
+        send_rejected(peer, Some("10.9.9.9"), trusted(&["127.0.0.1/32"]), &token);
     assert_eq!(status, 401);
     // The spoofed header is ignored: the WARN carries the real peer address,
     // and the forged one appears nowhere.
@@ -506,7 +486,7 @@ fn spoofed_xff_from_untrusted_peer_logs_the_peer_address() {
 fn trusted_peer_logs_the_rightmost_untrusted_hop() {
     let peer = SocketAddr::from(([127, 0, 0, 1], 50000));
     let token = testkit::signed_token("https://issuer.test", "falcon", "mallory", &[]);
-    let (status, logs, _) = post_rejected_graphql(
+    let (status, logs, _) = send_rejected(
         peer,
         // Attacker-prepended spoof, then the real client appended by the
         // trusted proxy: the rightmost untrusted hop wins.
@@ -528,12 +508,12 @@ fn rejected_token_never_reaches_the_logs() {
     // A realistic three-part JWT; the rejection telemetry must carry none of
     // it — not the whole token, not any of its segments.
     let token = testkit::signed_token("https://issuer.test", "falcon", "mallory", &["admin"]);
-    let (status, logs, _) = post_rejected_graphql(peer, None, trusted(&[]), &token);
+    let (status, logs, _) = send_rejected(peer, None, trusted(&[]), &token);
     assert_eq!(status, 401);
-    assert!(logs.contains("rejected bearer token"), "logs: {logs}");
+    assert!(logs.contains("rejected credential"), "logs: {logs}");
     assert!(logs.contains(r#"reason="expired""#), "logs: {logs}");
     assert!(logs.contains(r#"transport="http""#), "logs: {logs}");
-    assert!(logs.contains(r#"route="/graphql""#), "logs: {logs}");
+    assert!(logs.contains(r#"route="/api/me""#), "logs: {logs}");
     assert!(
         logs.contains(r#"kid="test-kid""#),
         "kid is the one exempt field"

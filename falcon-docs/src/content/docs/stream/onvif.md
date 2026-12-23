@@ -4,18 +4,17 @@ status: draft
 ---
 
 **Owns:** `falcon-stream/src/onvif.rs`, `falcon-stream/src/onvif/*.rs`
-**Related:** [../architecture.md](../architecture.md) (D7: the camera-integration boundary), [../philosophy.md](../philosophy.md) (T2: hand-rolled minimal SOAP), [../configuration.md](../configuration.md) (the `username`/`password_env` credential scheme), [../api/graphql.md](../api/graphql.md) (PTZ mutation consumer), [../server/runtime.md](../server/runtime.md) (`falcon camera-test` consumer), [../operations/camera-compatibility.md](../operations/camera-compatibility.md), [ingest.md](ingest.md)
+**Related:** [../architecture.md](../architecture.md) (D7: the camera-integration boundary), [../philosophy.md](../philosophy.md) (T2: hand-rolled minimal SOAP), [../configuration.md](../configuration.md) (the `username`/`password_env` credential scheme), [../api/graphql.md](../api/graphql.md) (`discoverCameras` consumer), [../reference/camera-report-v2.md](../reference/camera-report-v2.md) (`falcon camera doctor` consumer), [../operations/camera-compatibility.md](../operations/camera-compatibility.md), [ingest.md](ingest.md)
 
 ## Purpose
 
 The ONVIF Profile S client is how Falcon talks to cameras about anything
 other than media frames: discovering them, resolving stream URIs, reading
-device identity, driving PTZ, and subscribing to the events it publishes.
-Every surface but Events is a typed library with no wiring into the
-recording pipeline — `falcon camera-test` consumes it through the
-compatibility probe ([probe.md](probe.md),
-[../server/runtime.md](../server/runtime.md)); the PTZ mutations
-([../api/graphql.md](../api/graphql.md)) consume it in their own slice.
+device identity, and subscribing to the events it publishes. Camera
+control (PTZ) is not supported (adr/0019). Every surface but Events is a
+typed library with no wiring into the recording pipeline — `falcon camera
+doctor` consumes it through the compatibility probe
+([probe.md](probe.md), [../reference/camera-report-v2.md](../reference/camera-report-v2.md)).
 
 ## Design
 
@@ -29,7 +28,6 @@ compatibility probe ([probe.md](probe.md),
 | `onvif/discovery.rs` | WS-Discovery probe (SOAP-over-UDP), `DiscoveredDevice` |
 | `onvif/device.rs` | Device service: `GetDeviceInformation`, `GetCapabilities`, `GetScopes` |
 | `onvif/media.rs` | Media service: `GetProfiles`, `GetStreamUri` |
-| `onvif/ptz.rs` | PTZ service: moves, stop, presets; `PtzVector`/`PanTilt`/`PtzPreset` |
 | `onvif/events.rs` | Events service: pull-point subscribe/pull/renew/unsubscribe, motion notification parsing; `PullPointSubscription`/`MotionNotification` |
 | `onvif/error.rs` | `OnvifError` |
 
@@ -38,12 +36,12 @@ compatibility probe ([probe.md](probe.md),
 `OnvifClient::new(device_service_url)` is I/O-free construction
 (conventional URL: `http://<host>/onvif/device_service`). Builder setters:
 `with_credentials(username, password_env)`, `with_media_url`,
-`with_ptz_url`, `with_events_url`, `with_timeout` (default **10 s** per
-request). Media, PTZ and Events requests default to the device-service URL;
-`resolve_service_endpoints()` fetches `GetCapabilities` and retargets all
-three at the advertised XAddrs (each screened first — D9), returning the
-capabilities so a caller can see `ptz_xaddr: None` (no PTZ service) without
-a second round trip. The client follows no HTTP redirects (D9).
+`with_events_url`, `with_timeout` (default **10 s** per request). Media
+and Events requests default to the device-service URL;
+`resolve_service_endpoints()` fetches `GetCapabilities` and retargets both
+at the advertised XAddrs (each screened first — D9), returning the
+capabilities so a caller can see `events_xaddr: None` (no Events service)
+without a second round trip. The client follows no HTTP redirects (D9).
 
 Credentials are the camera-config scheme ([../configuration.md](../configuration.md)
 D5): a username plus the *name* of the env var holding the password. The
@@ -60,20 +58,11 @@ Operations, all SOAP 1.2 POSTs with
 | `get_device_information` | `tds:GetDeviceInformation` (`…/ver10/device/wsdl`) |
 | `get_capabilities` | `tds:GetCapabilities` category `All` |
 | `get_scopes` | `tds:GetScopes` — the device's scope URIs; the `Profile/…` scopes feed the compatibility report's `onvif.profiles` ([probe.md](probe.md)) |
-| `get_profiles` | `trt:GetProfiles` (`…/ver10/media/wsdl`); each `MediaProfile` carries its token, name, PTZ-configuration token, and `AudioEncoderConfiguration/Encoding` when the profile has audio |
+| `get_profiles` | `trt:GetProfiles` (`…/ver10/media/wsdl`); each `MediaProfile` carries its token, name, and `AudioEncoderConfiguration/Encoding` when the profile has audio |
 | `get_stream_uri` | `trt:GetStreamUri`, pinned `RTP-Unicast`/`RTSP` — Profile S delivers media over RTSP (ingest.md D7); TCP-vs-UDP RTP is then the RTSP session's business (`cameras.*.transport`) |
-| `continuous_move` | `tptz:ContinuousMove` (`…/ver20/ptz/wsdl`), optional `xs:duration` deadman timeout |
-| `stop` | `tptz:Stop` with pan/tilt and zoom booleans |
-| `absolute_move` / `relative_move` | `tptz:AbsoluteMove` / `tptz:RelativeMove`, optional `tptz:Speed` |
-| `goto_preset` / `get_presets` | `tptz:GotoPreset` / `tptz:GetPresets` |
-
-`PtzVector` mirrors ONVIF's `PTZVector`/`PTZSpeed` exactly — an optional
-`PanTilt {x, y}` and an optional zoom, where an omitted element means
-"leave that axis alone" — so the GraphQL layer stays a translation, not a
-reinterpretation ([../api/graphql.md](../api/graphql.md) D9). Preset tokens
-are opaque device handles; Falcon stores no preset state. Move/stop calls
-require the device's `<XxxResponse>` element in the reply — a fault-free
-but shapeless answer is a parse error, not silent success.
+Calls that return nothing but an acknowledgement (`Unsubscribe`) require
+the device's `<XxxResponse>` element in the reply — a fault-free but
+shapeless answer is a parse error, not silent success.
 
 ### SOAP mechanics and hostile-input bounds
 
@@ -175,8 +164,7 @@ The client is a typed library; every consumer lives outside this module.
 
 | Surface | Uses |
 |---|---|
-| `falcon camera-test` ([../operations/camera-compatibility.md](../operations/camera-compatibility.md)) | `GetDeviceInformation`, `GetProfiles` |
-| PTZ mutations ([../api/graphql.md](../api/graphql.md)) | the PTZ service |
+| `falcon camera doctor` ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)) | `GetDeviceInformation`, `GetCapabilities`, `GetScopes`, `GetProfiles`, then `CreatePullPointSubscription`, `PullMessages`, `Unsubscribe` |
 | **`falcon discover`** ([../server/runtime.md](../server/runtime.md)) | `discovery::discover`/`probe`, then `GetDeviceInformation`, `GetProfiles`, `GetStreamUri` |
 | **`discoverCameras` query** ([../api/graphql.md](../api/graphql.md)) | `discovery::discover` only |
 
@@ -234,11 +222,9 @@ keep secrets.
   ingest.md D5's "one error enum for the crate" is scoped to the media
   pipeline, whose only error consumer (the supervisor) distinguishes
   `Shutdown` from everything else — coarseness is a feature there. The
-  ONVIF client's consumers need the opposite: the PTZ mutations map
-  no-PTZ-service to `NOT_FOUND` and device rejection to a 500-class error
-  ([../api/graphql.md](../api/graphql.md)), and `camera-test` maps
-  ONVIF-unreachable to its own exit code
-  ([../server/runtime.md](../server/runtime.md)). ingest.md D5 carries the
+  ONVIF client's consumers need the opposite: `camera doctor` maps
+  ONVIF-unreachable to its own check code
+  ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)). ingest.md D5 carries the
   matching scope note. Rejected: growing `StreamError` with control-plane
   variants no pipeline consumer handles.
 - **D5 — The discovery probe speaks WS-Discovery April 2005, and the
@@ -339,31 +325,18 @@ keep secrets.
     address family the kernel does not translate on `connect`.
 
 - **D7 — The client has no configuration surface of its own; consumers own
-  their parameter sources.** `camera-test` takes `--onvif*` CLI flags
-  ([../server/runtime.md](../server/runtime.md)), with RTSP-host derivation
-  as its convenience default. The PTZ wiring (S75) pinned its endpoint
-  source as the **explicit, per-camera `cameras.<label>.onvif_url` config
-  key** ([../configuration.md](../configuration.md)), consumed by
-  `OnvifPtzBackend` (`falcon-server/src/ptz.rs`) — *not* silent derivation
-  from the RTSP host, because a derived endpoint on a non-ONVIF camera
-  would turn "no PTZ" into a 10-second SOAP timeout, and the PTZ contract
-  requires a typed refusal ([../api/graphql.md](../api/graphql.md) PTZ).
-  Capability/profile resolution in `OnvifPtzBackend` is **lazy and cached
-  per camera**: each configured endpoint owns a `tokio::sync::OnceCell`,
-  so concurrent first commands on one camera share a single discovery
-  while distinct cameras resolve independently — one slow or unreachable
-  device never serializes another camera's commands. A **definitive**
-  `NotSupported` outcome (the device answered and reported no PTZ service,
-  or no PTZ-capable media profile) is cached for the process lifetime
-  exactly like a successful resolution — subsequent commands refuse typed
-  with no further network I/O — while **transient transport failures are
-  not cached**: the cell stays empty and the next command retries
-  discovery (the device may simply be rebooting).
-  Credentials stay the camera's own `username`/`password_env` pair (D3).
-  Rejected: a config key with no consumer (forbidden by configuration.md's
-  "every key consumed or deleted" rule — the key landed together with its
-  consumer), and RTSP-host derivation as a PTZ default (capability must be
-  declared, not guessed).
+  their parameter sources.** `camera doctor` takes `--onvif` and the
+  credentials it shares with RTSP (`--user`/`--password-env`, else
+  `--url`'s inline `user:pass@`)
+  ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)), with RTSP-host derivation
+  as its convenience default. The recording path's endpoint source is the
+  **explicit, per-camera `cameras.<label>.onvif_url` config key**
+  ([../configuration.md](../configuration.md)), consumed by the pull-point
+  event subscription (`onvif_events`) — *not* silent derivation from the
+  RTSP host, because a derived endpoint on a non-ONVIF camera would turn
+  "no ONVIF" into a 10-second SOAP timeout. Credentials stay the camera's
+  own `username`/`password_env` pair (D3). Rejected: RTSP-host derivation
+  as a default (capability must be declared, not guessed).
 
 ## Assumptions
 
@@ -379,7 +352,7 @@ keep secrets.
 - **A3** — **Real-hardware verification is outstanding.** S74 was built
   and tested entirely against recorded fixtures, mock HTTP, and local UDP
   sockets (no ONVIF hardware in the development environment). The designed
-  evidence loop now exists end to end — `camera-test` (S76) and the
+  evidence loop now exists end to end — `camera doctor` (ADR 0048) and the
   compatibility program ([../operations/camera-compatibility.md](../operations/camera-compatibility.md))
   are live and accepting submissions — but until reports from real devices
   arrive, camera quirk tolerance (D2, D5's dialect bet, fault-shape

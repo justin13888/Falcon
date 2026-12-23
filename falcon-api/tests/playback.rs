@@ -1,354 +1,341 @@
-//! Integration tests for the `playbackTimeline` query (api/graphql.md
-//! "Historical playback", S69): recording grouping, gap derivation, the
-//! shared pagination policy, and the VOD playlist URL.
+//! Recordings, segments and `GET /api/cameras/{id}/timeline`: footage
+//! grouped by recording, the gaps between it, and paging by segment.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::sync::Arc;
+mod support;
 
-use async_graphql::{Request, Variables};
-use falcon_api::{FalconSchema, GraphQLContext, build_schema};
+use falcon_api::PROBLEM_BASE;
 use falcon_core::{CameraId, RecordingId, SegmentId};
-use falcon_db::{Camera, Repositories, Segment};
-use falcon_live::HlsRegistry;
+use falcon_db::{Chunk, ChunkState, Segment};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use testkit::TestInfra;
-use url::Url;
-
-async fn setup() -> (FalconSchema, Repositories) {
-    let infra = TestInfra::new().await.unwrap();
-    let gctx = GraphQLContext {
-        repositories: infra.repos.clone(),
-        event_bus: infra.bus.clone(),
-        hls_registry: HlsRegistry::new(),
-        public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
-            Arc::new(infra.repos.clone()),
-            0.9,
-        )),
-        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
-        discovery: Arc::new(falcon_api::NoDiscovery),
-        config_zones: Arc::new(std::collections::HashMap::new()),
-    };
-    let schema = build_schema()
-        .data(gctx)
-        .data(falcon_api::User::dev_admin())
-        .finish();
-    (schema, infra.repos)
-}
-
-async fn seed_camera(repos: &Repositories) -> CameraId {
-    let now = Timestamp::now();
-    let cam = Camera {
-        id: CameraId::new(),
-        name: "playback-cam".into(),
-        url: "rtsp://cam.lan/main".into(),
-        transport: "tcp".into(),
-        state: falcon_core::CameraState::Disabled,
-        state_detail: None,
-        created_at: now,
-        updated_at: now,
-    };
-    repos.cameras.create(&cam).await.unwrap();
-    cam.id
-}
+use support::{Harness, VIEWER};
 
 async fn seed_segment(
-    repos: &Repositories,
+    h: &Harness,
     camera_id: CameraId,
     recording_id: RecordingId,
     sequence: u64,
     started_at: Timestamp,
 ) {
-    let seg = Segment {
-        id: SegmentId::new(),
-        recording_id,
-        camera_id,
-        sequence,
-        started_at,
-        duration_seconds: 2.0,
-        size_bytes: 1_024,
-        storage_key: format!("cameras/{camera_id}/recording-{recording_id}/seg-{sequence:08}.m4s"),
-        content_type: "video/iso.segment".into(),
-        is_keyframe_aligned: true,
-    };
-    repos.segments.insert(&seg).await.unwrap();
+    // One fragment per chunk: the index row needs its chunk's row.
+    let storage_key = format!("cameras/{camera_id}/{recording_id}/{sequence:08}.chunk");
+    h.infra
+        .repos
+        .chunks
+        .open(&Chunk {
+            storage_key: storage_key.clone(),
+            recording_id,
+            camera_id,
+            started_at,
+            ended_at: started_at,
+            size_bytes: 0,
+            state: ChunkState::Open,
+            motion: false,
+            tier: falcon_db::ChunkTier::Pending,
+        })
+        .await
+        .unwrap();
+    h.infra
+        .repos
+        .segments
+        .insert(&Segment {
+            id: SegmentId::new(),
+            recording_id,
+            camera_id,
+            sequence,
+            started_at,
+            duration_seconds: 2.0,
+            size_bytes: 1_024,
+            storage_key,
+            byte_offset: 0,
+            content_type: "video/iso.segment".into(),
+            is_keyframe_aligned: true,
+        })
+        .await
+        .unwrap();
 }
 
-const QUERY: &str = r"
-    query Timeline($cameraId: ID!, $from: DateTime!, $to: DateTime!,
-                   $limit: Int, $offset: Int) {
-        playbackTimeline(cameraId: $cameraId, from: $from, to: $to,
-                         limit: $limit, offset: $offset) {
-            cameraId
-            from
-            to
-            segmentCount
-            hasMore
-            vodPlaylistUrl
-            recordings {
-                recordingId
-                startedAt
-                endedAt
-                status
-                segments { segmentId sequence startedAt durationSeconds sizeBytes isKeyframeAligned }
-            }
-            gaps { from to durationSeconds }
-        }
-    }
-";
-
-async fn run_timeline(schema: &FalconSchema, vars: Value) -> Value {
-    let resp = schema
-        .execute(Request::new(QUERY).variables(Variables::from_json(vars)))
+async fn timeline(h: &Harness, camera: CameraId, query: &Value) -> Value {
+    let res = h
+        .client
+        .get(&format!(
+            "/api/cameras/{camera}/timeline?{}",
+            query_string(query)
+        ))
+        .bearer(VIEWER)
+        .send()
         .await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    resp.data.into_json().unwrap()["playbackTimeline"].clone()
+    res.assert_status(200);
+    res.json()
 }
 
-fn rfc3339(t: Timestamp) -> String {
-    format!("{:.3}", t)
+/// `{"a": 1, "b": "x"}` as `a=1&b=x`. The values here need no escaping:
+/// `Z`-suffixed RFC 3339 instants and integers.
+fn query_string(query: &Value) -> String {
+    query
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}={s}"),
+            other => format!("{k}={other}"),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
-/// Assert a returned DateTime scalar names the expected instant (comparing
-/// instants, not strings — the scalar's serialization format is not pinned),
-/// with 2 ms slack for millisecond rounding in gap arithmetic.
-fn assert_time_eq(actual: &Value, expected: Timestamp) {
-    let t: Timestamp = actual.as_str().unwrap().parse().unwrap();
+fn at(value: &Value) -> Timestamp {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+/// Within 2 ms, for the millisecond rounding in gap arithmetic.
+fn assert_near(actual: &Value, expected: Timestamp) {
+    let skew = at(actual).duration_since(expected).abs();
     assert!(
-        t.duration_since(expected).as_millis().abs() <= 2,
-        "expected {expected}, got {t}"
+        skew <= SignedDuration::from_millis(2),
+        "{actual} vs {expected}"
     );
 }
 
-/// Two recordings inside the window: grouped in chronological order, each
-/// carrying its recording row's boundaries, segments in sequence order, and
-/// no gaps when footage is contiguous.
+fn sequences(recording: &Value) -> Vec<u64> {
+    recording["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["sequence"].as_u64().unwrap())
+        .collect()
+}
+
+/// One group per recording in chronological order, each carrying its
+/// recording's boundaries and its segments in sequence order; contiguous
+/// footage has no gaps.
 #[tokio::test]
 async fn timeline_groups_recordings_and_exposes_boundaries() {
-    let (schema, repos) = setup().await;
-    let cid = seed_camera(&repos).await;
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
     let base = Timestamp::now();
-
-    let rec_a = repos.recordings.start(cid, base).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-    let rec_b = repos
+    let rec_a = h.infra.repos.recordings.start(cid, base).await.unwrap();
+    let rec_b = h
+        .infra
+        .repos
         .recordings
         .start(cid, base + SignedDuration::from_secs(4))
         .await
         .unwrap();
-    // rec_a: 0..2 at base+0s/+2s; rec_b: 0..2 at base+4s/+6s — contiguous.
-    seed_segment(&repos, cid, rec_a.id, 0, base).await;
-    seed_segment(
-        &repos,
-        cid,
-        rec_a.id,
-        1,
-        base + SignedDuration::from_secs(2),
-    )
-    .await;
-    seed_segment(
-        &repos,
-        cid,
-        rec_b.id,
-        0,
-        base + SignedDuration::from_secs(4),
-    )
-    .await;
-    seed_segment(
-        &repos,
-        cid,
-        rec_b.id,
-        1,
-        base + SignedDuration::from_secs(6),
-    )
-    .await;
-
-    let data = run_timeline(
-        &schema,
-        json!({
-            "cameraId": cid.to_string(),
-            "from": rfc3339(base),
-            "to": rfc3339(base + SignedDuration::from_secs(8)),
-        }),
-    )
-    .await;
-
-    assert_eq!(data["cameraId"], cid.to_string());
-    assert_eq!(data["segmentCount"], 4);
-    assert_eq!(data["hasMore"], false);
-    let recordings = data["recordings"].as_array().unwrap();
-    assert_eq!(recordings.len(), 2, "one group per recording");
-    assert_eq!(recordings[0]["recordingId"], rec_a.id.to_string());
-    assert_eq!(recordings[1]["recordingId"], rec_b.id.to_string());
-    assert_eq!(recordings[0]["status"], "ACTIVE");
-    for rec in recordings {
-        let seqs: Vec<u64> = rec["segments"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s["sequence"].as_u64().unwrap())
-            .collect();
-        assert_eq!(seqs, vec![0, 1], "segments in sequence order");
+    for (rec, seq, offset) in [
+        (rec_a.id, 0, 0),
+        (rec_a.id, 1, 2),
+        (rec_b.id, 0, 4),
+        (rec_b.id, 1, 6),
+    ] {
+        seed_segment(&h, cid, rec, seq, base + SignedDuration::from_secs(offset)).await;
     }
-    assert_eq!(
-        data["gaps"].as_array().unwrap().len(),
-        0,
-        "contiguous footage has no gaps"
-    );
-    let url = data["vodPlaylistUrl"].as_str().unwrap();
+
+    let data = timeline(
+        &h,
+        cid,
+        &json!({ "from": base, "to": base + SignedDuration::from_secs(8) }),
+    )
+    .await;
+    assert_eq!(data["camera_id"], cid.to_string());
+    assert_eq!(data["segment_count"], 4);
+    assert_eq!(data["has_more"], false);
+    let recordings = data["recordings"].as_array().unwrap();
+    assert_eq!(recordings.len(), 2);
+    assert_eq!(recordings[0]["recording_id"], rec_a.id.to_string());
+    assert_eq!(recordings[1]["recording_id"], rec_b.id.to_string());
+    assert_eq!(recordings[0]["status"], "active");
+    for rec in recordings {
+        assert_eq!(sequences(rec), [0, 1]);
+    }
+    assert_eq!(data["gaps"], json!([]));
+    let url = data["vod_playlist_url"].as_str().unwrap();
     assert!(url.starts_with(&format!(
-        "http://localhost:3000/streams/{cid}/vod.m3u8?start="
+        "https://nvr.example/streams/{cid}/vod.m3u8?start="
     )));
     assert!(url.contains("&end="));
     assert!(!url.contains('+'), "Z-suffixed RFC 3339, no + in the query");
+    h.client.assert_conformance();
 }
 
-/// A retention-deleted middle plus a window extending past the last segment:
-/// the missing time surfaces as untyped gaps with wall-clock bounds.
+/// Deleted or never-recorded time inside and after the footage surfaces as
+/// gaps with wall-clock bounds.
 #[tokio::test]
-async fn timeline_reports_gaps_for_deleted_and_unrecorded_ranges() {
-    let (schema, repos) = setup().await;
-    let cid = seed_camera(&repos).await;
+async fn timeline_reports_gaps_for_missing_ranges() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
     let base = Timestamp::now();
-    let rec = repos.recordings.start(cid, base).await.unwrap();
-    // Footage at +0s..2s and +10s..12s; [2s,10s) was deleted / never
-    // recorded, and the window runs to +20s (trailing gap).
-    seed_segment(&repos, cid, rec.id, 0, base).await;
-    seed_segment(&repos, cid, rec.id, 5, base + SignedDuration::from_secs(10)).await;
+    let rec = h.infra.repos.recordings.start(cid, base).await.unwrap();
+    seed_segment(&h, cid, rec.id, 0, base).await;
+    seed_segment(&h, cid, rec.id, 5, base + SignedDuration::from_secs(10)).await;
 
-    let data = run_timeline(
-        &schema,
-        json!({
-            "cameraId": cid.to_string(),
-            "from": rfc3339(base),
-            "to": rfc3339(base + SignedDuration::from_secs(20)),
-        }),
+    let data = timeline(
+        &h,
+        cid,
+        &json!({ "from": base, "to": base + SignedDuration::from_secs(20) }),
     )
     .await;
-
     let gaps = data["gaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 2, "one mid-window gap, one trailing gap");
-    assert_time_eq(&gaps[0]["from"], base + SignedDuration::from_secs(2));
-    assert_time_eq(&gaps[0]["to"], base + SignedDuration::from_secs(10));
-    assert!((gaps[0]["durationSeconds"].as_f64().unwrap() - 8.0).abs() < 0.01);
-    assert_time_eq(&gaps[1]["from"], base + SignedDuration::from_secs(12));
-    assert_time_eq(&gaps[1]["to"], base + SignedDuration::from_secs(20));
+    assert_near(&gaps[0]["from"], base + SignedDuration::from_secs(2));
+    assert_near(&gaps[0]["to"], base + SignedDuration::from_secs(10));
+    assert!((gaps[0]["duration_seconds"].as_f64().unwrap() - 8.0).abs() < 0.01);
+    assert_near(&gaps[1]["from"], base + SignedDuration::from_secs(12));
+    assert_near(&gaps[1]["to"], base + SignedDuration::from_secs(20));
+    h.client.assert_conformance();
 }
 
-/// A window with zero segments is a valid answer: no recordings and a single
-/// gap spanning the entire window — never an error.
+/// An empty window is an answer, not an error: one gap spanning it.
 #[tokio::test]
-async fn timeline_over_empty_window_is_one_full_gap() {
-    let (schema, repos) = setup().await;
-    let cid = seed_camera(&repos).await;
+async fn timeline_over_an_empty_window_is_one_full_gap() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
     let from = Timestamp::now() - SignedDuration::from_hours(24 * 30);
     let to = from + SignedDuration::from_hours(1);
-
-    let data = run_timeline(
-        &schema,
-        json!({
-            "cameraId": cid.to_string(),
-            "from": rfc3339(from),
-            "to": rfc3339(to),
-        }),
-    )
-    .await;
-
-    assert_eq!(data["segmentCount"], 0);
-    assert_eq!(data["recordings"].as_array().unwrap().len(), 0);
+    let data = timeline(&h, cid, &json!({ "from": from, "to": to })).await;
+    assert_eq!(data["segment_count"], 0);
+    assert_eq!(data["recordings"], json!([]));
     let gaps = data["gaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 1);
-    assert_time_eq(&gaps[0]["from"], from);
-    assert_time_eq(&gaps[0]["to"], to);
+    assert_near(&gaps[0]["from"], from);
+    assert_near(&gaps[0]["to"], to);
+    h.client.assert_conformance();
 }
 
-/// `from >= to` is refused with the pinned message.
 #[tokio::test]
-async fn timeline_rejects_inverted_range() {
-    let (schema, repos) = setup().await;
-    let cid = seed_camera(&repos).await;
+async fn timeline_rejects_an_inverted_or_missing_range() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
     let t = Timestamp::now();
-    let resp = schema
-        .execute(Request::new(QUERY).variables(Variables::from_json(json!({
-            "cameraId": cid.to_string(),
-            "from": rfc3339(t),
-            "to": rfc3339(t),
-        }))))
+    let res = h
+        .client
+        .get(&format!(
+            "/api/cameras/{cid}/timeline?{}",
+            query_string(&json!({ "from": t, "to": t }))
+        ))
+        .bearer(VIEWER)
+        .send()
         .await;
-    assert_eq!(resp.errors.len(), 1);
-    // Machine-classifiable (api/graphql.md error contract): `BAD_REQUEST`
-    // code, pinned message verbatim (no `bad request:` prefix).
-    let code = resp.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get("code"))
-        .map(|v| format!("{v}").trim_matches('"').to_string());
-    assert_eq!(code.as_deref(), Some("BAD_REQUEST"), "{:?}", resp.errors[0]);
+    res.assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
     assert_eq!(
-        resp.errors[0].message, "invalid range: from must be before to",
-        "got: {}",
-        resp.errors[0].message
+        res.problem().detail.as_deref(),
+        Some("invalid range: from must be before to")
     );
+    let res = h
+        .client
+        .get(&format!("/api/cameras/{cid}/timeline"))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    assert!(res.status().is_client_error(), "{}", res.status());
+    h.client.assert_conformance();
 }
 
-/// Pagination reuses the shared `clamp_limit`/`resolve_offset` policy over
-/// the window's segment rows: `limit` pages, `offset` advances, `hasMore`
-/// signals a full page — and an empty later page carries no gaps (it proves
+/// `limit` pages the window's segments, `offset` advances, `has_more`
+/// flags a full page, and an empty later page has no gaps (it proves
 /// nothing about the window).
 #[tokio::test]
-async fn timeline_paginates_with_shared_policy() {
-    let (schema, repos) = setup().await;
-    let cid = seed_camera(&repos).await;
+async fn timeline_pages_by_segment() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
     let base = Timestamp::now();
-    let rec = repos.recordings.start(cid, base).await.unwrap();
-    for i in 0..5u64 {
+    let rec = h.infra.repos.recordings.start(cid, base).await.unwrap();
+    for i in 0..5_i64 {
         seed_segment(
-            &repos,
+            &h,
             cid,
             rec.id,
-            i,
-            base + SignedDuration::from_secs(2 * i as i64),
+            i.unsigned_abs(),
+            base + SignedDuration::from_secs(2 * i),
         )
         .await;
     }
-    let vars = |limit: u32, offset: u32| {
-        json!({
-            "cameraId": cid.to_string(),
-            "from": rfc3339(base),
-            "to": rfc3339(base + SignedDuration::from_secs(60)),
-            "limit": limit,
-            "offset": offset,
-        })
-    };
+    let to = base + SignedDuration::from_secs(60);
+    let page = |limit: u32, offset: u32| json!({ "from": base, "to": to, "limit": limit, "offset": offset });
 
-    let page = run_timeline(&schema, vars(2, 0)).await;
-    assert_eq!(page["segmentCount"], 2);
-    assert_eq!(page["hasMore"], true);
-    let seqs: Vec<u64> = page["recordings"][0]["segments"]
-        .as_array()
-        .unwrap()
+    let data = timeline(&h, cid, &page(2, 0)).await;
+    assert_eq!(
+        (data["segment_count"].as_u64(), data["has_more"].as_bool()),
+        (Some(2), Some(true))
+    );
+    assert_eq!(sequences(&data["recordings"][0]), [0, 1]);
+
+    let data = timeline(&h, cid, &page(2, 4)).await;
+    assert_eq!(
+        (data["segment_count"].as_u64(), data["has_more"].as_bool()),
+        (Some(1), Some(false))
+    );
+    assert_eq!(sequences(&data["recordings"][0]), [4]);
+
+    let data = timeline(&h, cid, &page(2, 50)).await;
+    assert_eq!(data["segment_count"], 0);
+    assert_eq!(data["gaps"], json!([]));
+    h.client.assert_conformance();
+}
+
+/// A camera's recordings, one recording, and its segments in sequence
+/// order, paged; storage keys stay server-side.
+#[tokio::test]
+async fn recordings_and_segments_are_listed() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
+    let base = Timestamp::now();
+    let rec = h.infra.repos.recordings.start(cid, base).await.unwrap();
+    for i in 0..3_i64 {
+        seed_segment(
+            &h,
+            cid,
+            rec.id,
+            i.unsigned_abs(),
+            base + SignedDuration::from_secs(2 * i),
+        )
+        .await;
+    }
+
+    let res = h
+        .client
+        .get(&format!("/api/cameras/{cid}/recordings"))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_status(200);
+    let recordings: Vec<Value> = res.json();
+    assert_eq!(recordings.len(), 1);
+    assert_eq!(recordings[0]["id"], rec.id.to_string());
+
+    let res = h
+        .client
+        .get(&format!("/api/recordings/{}", rec.id))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_status(200);
+    assert_eq!(res.json::<Value>()["camera_id"], cid.to_string());
+    h.client
+        .get(&format!("/api/recordings/{}", RecordingId::new()))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+
+    let res = h
+        .client
+        .get(&format!(
+            "/api/recordings/{}/segments?limit=2&offset=1",
+            rec.id
+        ))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_status(200);
+    let segments: Vec<Value> = res.json();
+    let seqs: Vec<_> = segments
         .iter()
         .map(|s| s["sequence"].as_u64().unwrap())
         .collect();
-    assert_eq!(seqs, vec![0, 1]);
-
-    let page = run_timeline(&schema, vars(2, 4)).await;
-    assert_eq!(page["segmentCount"], 1);
-    assert_eq!(page["hasMore"], false);
-    let seqs: Vec<u64> = page["recordings"][0]["segments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["sequence"].as_u64().unwrap())
-        .collect();
-    assert_eq!(seqs, vec![4]);
-
-    // Offset beyond the data: empty page, no fabricated whole-window gap.
-    let page = run_timeline(&schema, vars(2, 50)).await;
-    assert_eq!(page["segmentCount"], 0);
-    assert_eq!(page["hasMore"], false);
-    assert_eq!(page["gaps"].as_array().unwrap().len(), 0);
+    assert_eq!(seqs, [1, 2]);
+    assert!(segments[0].get("storage_key").is_none());
+    h.client.assert_conformance();
 }

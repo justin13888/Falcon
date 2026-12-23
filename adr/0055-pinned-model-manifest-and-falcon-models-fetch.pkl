@@ -1,0 +1,68 @@
+amends "Adr.pkl"
+
+id = 55
+title = "Pinned model manifest, `falcon models fetch`, and bundling by license"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "Record 12 made `falcon models fetch` pull pinned URLs with sha256 checks and the image bundle the models, but nothing fetched a model, so a default install ran with detection inert."
+  "No upstream publishes YOLO11n or YOLOv8n as an INT8 ONNX at 320 pixels at a stable URL; Ultralytics' own release carries an FP32 ONNX with a dynamic batch and input side."
+  "InsightFace publishes SCRFD-500M and ArcFace MobileFaceNet only inside zip packs, under a license for non-commercial research use only; Ultralytics weights are AGPL-3.0, like Falcon."
+  "CI and review cannot reach the network, so the fetch must be testable with no download."
+}
+decision {
+  "`deploy/models.manifest.toml` pins each model: name, installed file, SHA-256 and size of the file, license, whether it is bundled, and a source URL with the SHA-256 of the bytes at it, plus the zip member and the archive's size when the source is an archive."
+  "A download is cut off at the pinned size of what it fetches, the archive's for an archive and the model's for a direct source, so a wrong or hostile endpoint costs no more memory than the pinned bytes would."
+  "The manifest is compiled into the binary; `falcon models fetch --manifest PATH` reads another, for a mirror. Each source URL is an immutable upstream release asset, and every digest was computed from a download of it."
+  "`falcon models fetch` verifies the source digest before reading anything out of it, then the model's size and digest, then writes a hidden staging file, syncs it and renames it into place. A mismatch exits nonzero and leaves the target as it was."
+  "A target already present with the pinned digest is left alone and nothing is downloaded; one with other bytes is replaced. An archive is downloaded once per run for all the models in it."
+  "Sources are `https`, `http` and `file` URLs. A zip member is read by a minimal stored-or-deflate reader over flate2; Zip64, encryption and multi-disk archives are refused."
+  "The pinned detector is Ultralytics' `yolo11n.onnx` from the `ultralytics/assets` v8.3.0 release, run at `detection.input_size` 320 in FP32 until issue 116 pins an INT8 320 export."
+  "The pinned faces are `det_500m.onnx` (SCRFD-500M) and `w600k_mbf.onnx` (ArcFace MobileFaceNet) from InsightFace's v0.7 `buffalo_sc.zip`, installed as `scrfd-500m.onnx` and `arcface-mbf.onnx`."
+  "A model is bundled exactly when its license is AGPL-3.0: `falcon models fetch` installs the bundled models by default and the image ships them; the rest install only by `--model NAME` or `--all`, and every line printed names the license."
+  "The default model paths are the pinned files under `models/`, which the image's working directory `/app` resolves to `/app/models`."
+  "The image build runs the built binary's own `falcon models fetch` into `/app/models`, so the image and the command share one manifest."
+}
+consequences {
+  "A default install, and the image, detect objects with no step by the operator."
+  "Faces stay off in the image until the operator fetches the InsightFace models, accepting their license; the server warns at startup and falls back to its stubs, as for any missing model."
+  "FP32 at 320 costs about two to four times INT8 at 320 on the target CPU until issue 116 lands."
+  "A changed upstream asset fails the fetch and the image build instead of shipping other weights."
+  "The image build needs network access to GitHub release assets."
+  "The manifest's digests are not configured as `*_sha256` defaults, so an operator may point a path at another model; the startup check still verifies any digest that is set."
+}
+alternatives {
+  new {
+    option = "Bundle the InsightFace models in the image too"
+    rejectedBecause =
+      "Their license is non-commercial research use only; shipping them in Falcon's image would hand that restriction to every user of an AGPL product without their choosing it."
+  }
+  new {
+    option =
+      "Pin the whole InsightFace `buffalo_s` pack, or a third-party mirror of the single files"
+    rejectedBecause =
+      "`buffalo_s` is 128 MB for 16 MB of models; `buffalo_sc` holds the same two files byte for byte, and no mirror is more authoritative than the upstream release."
+  }
+  new {
+    option = "Convert and quantise the detector to INT8 320 now and pin our own artifact"
+    rejectedBecause =
+      "It needs a reproducible conversion and an immutable place to publish it, which is issue 116; inventing a digest for an artifact nobody can download would break every fetch."
+  }
+  new {
+    option = "Add the `zip` crate to read the archive"
+    rejectedBecause =
+      "Reading one stored or deflated member is a hundred lines over flate2, already in the dependency graph; record 31 keeps dependencies minimal."
+  }
+  new {
+    option = "Fetch models at server startup"
+    rejectedBecause =
+      "It would put network access and a download on the boot path of every replica; the model store stays a local verifier and fetching is an explicit operator step."
+  }
+  new {
+    option = "Default every `*_sha256` setting to the manifest's digest"
+    rejectedBecause =
+      "Pointing a path at any other model would then fail startup until its digest was also changed, which pushes operators to clear the check entirely."
+  }
+}
+issues { 37; 116 }
+tags { "vision"; "models"; "cli"; "deploy" }

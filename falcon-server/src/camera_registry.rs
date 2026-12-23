@@ -3,39 +3,34 @@
 //! camera's supervised chain (child cancellation token, task join handles,
 //! HLS assembler registration, keyframe broadcaster + CV feed when teed).
 //!
-//! Boot populates it — once per configured camera, then once per DB-only
-//! camera row created through GraphQL in an earlier run — and afterwards it
-//! is the **single mutation point**: the GraphQL camera mutations reach it
-//! through the [`falcon_api::CameraLifecycle`] handle in `GraphQLContext`
-//! and start, rebuild, or tear down chains while the process keeps running.
+//! The reconciler (`crate::reconciler`) is its only driver: it starts,
+//! rebuilds and stops chains to match the cameras stored in the database
+//! (adr/0046), at boot, after each API write, and on its poll.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use falcon_api::{CameraLifecycle, CameraLifecycleError};
 use falcon_core::{
     CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
-    RecordingCursors, RtspTransport, await_with_timeout,
+    RecordingCursors, await_with_timeout,
 };
 use falcon_db::Repositories;
 use falcon_ingest::KeyframeBroadcaster;
 use falcon_live::{HlsAssembler, HlsRegistry};
 use falcon_media::{Mp4SegmentMuxer, VideoCodec};
 use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig};
-use falcon_storage::Storage;
+use falcon_storage::ChunkStore;
 use falcon_vision::{KeyframeCodec, SchedulerKeyframe};
 use futures::StreamExt as _;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument as _, error, info, warn};
-use url::Url;
+use tracing::{Instrument as _, info, warn};
 
-use falcon_ingest::build_camera_ingest;
+use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
 use crate::wiring::{
-    MotionGateDirectory, WiringError, build_onvif_motion_source, select_motion_gate,
+    AnalysisSource, MotionGateDirectory, WiringError, camera_motion, chain_analysis,
 };
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
@@ -52,84 +47,31 @@ const HLS_WINDOW_SEGMENTS: usize = 12;
 /// server/wiring.md runtime lifecycle).
 const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Pinned settings for a camera that exists only as a DB row (created through
-/// `addCamera`, which carries just name/url/transport). Config-declared
-/// cameras never use these — the config file is their source of truth.
-///
-/// - segment duration 2 s (the testkit/dev default),
-/// - `retention_days = 0` (keep forever — a runtime camera is never silently
-///   deleted; declare it in config to opt into retention),
-/// - motion gating off (always record — the safe default),
-/// - detection and face opted **in** (still gated on the global
-///   `detection.enabled` / `face.enabled` switches).
-pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
-
-/// LL-HLS part target for a DB-only camera, matching the config default
-/// (configuration.md `cameras.*.part_duration_seconds`).
-pub(crate) const RUNTIME_CAMERA_PART_DURATION_SECONDS: f32 = 0.5;
-
-/// Build the [`CameraConfig`] a DB-only camera row runs with (see
-/// [`RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS`] for the pinned defaults).
-pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraConfig, WiringError> {
-    let url = Url::parse(&row.url).map_err(|e| WiringError::InvalidCameraUrl {
-        url: row.url.clone(),
-        reason: e.to_string(),
-    })?;
-    Ok(CameraConfig {
-        id: row.id,
-        name: row.name.clone(),
-        url,
-        username: None,
-        password_env: None,
-        // Runtime cameras have no ONVIF endpoint: PTZ and pull-point events
-        // are configured per camera in the config file only
-        // (configuration.md `onvif_url`).
-        onvif_url: None,
-        onvif_events: false,
-        transport: match row.transport.as_str() {
-            "udp" => RtspTransport::Udp,
-            _ => RtspTransport::Tcp,
-        },
-        segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
-        llhls: false,
-        part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
-        retention_days: 0,
-        motion_gating: false,
-        motion_sensitivity: 0.02,
-        motion_luma_threshold: 12,
-        motion_cooldown_seconds: 10.0,
-        // `addCamera` carries no zones: a runtime camera runs zoneless (the
-        // implicit whole-frame zone — moot while `motion_gating` is pinned
-        // off). Declare the camera in config to give it zones.
-        zones: Vec::new(),
-        detection_enabled: true,
-        face_enabled: true,
-    })
-}
-
 /// Everything a camera chain is built from. One instance, owned by the
 /// registry; the composition root fills it in during boot.
 pub(crate) struct CameraRegistryDeps {
     pub repos: Repositories,
-    pub storage: Arc<dyn Storage>,
+    /// Where recorders write chunks and HLS reads fragments (adr/0008).
+    pub media: Arc<ChunkStore>,
+    /// `storage.chunk_duration`, for every recorder.
+    pub chunk_duration: std::time::Duration,
     pub event_bus: Arc<dyn EventBus>,
     pub hls_registry: HlsRegistry,
     pub clock: Arc<dyn Clock>,
     pub ingest: IngestConfig,
     pub shutdown: GracefulShutdown,
-    /// Feed into the CV scheduler's keyframe stream; `None` when neither
-    /// detection nor face recognition is enabled (no scheduler runs).
+    /// Feed into the motion-gate decode pump's keyframe stream; `None`
+    /// when no camera gates recording on motion (no pump runs).
     pub cv_keyframes: Option<mpsc::Sender<SchedulerKeyframe>>,
-    /// Global `detection.enabled` gate for the per-camera tee.
-    pub detection_active: bool,
-    /// Global `face.enabled` gate for the per-camera tee.
-    pub face_active: bool,
+    /// The shared analysis rig (adr/0011); `None` when object detection is
+    /// not running, so no camera is analysed.
+    pub analysis: Option<Arc<crate::wiring::AnalysisRig>>,
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
     /// decoded-keyframe feed to the recorders' gates ([server/wiring]
     /// `MotionGateDirectory`); `start` registers a gate per
-    /// `motion_gating = true` chain, `stop` removes it.
+    /// chain whose recording settings use motion mode, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
-    /// The step-7a decode backend's codec capability, handed to every
+    /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
     /// decode fails open — records continuously — instead of holding `Idle`
     /// forever on a starved analysis feed ([stream/recording] D11,
@@ -140,9 +82,6 @@ pub(crate) struct CameraRegistryDeps {
     /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
     /// and installs the per-camera audio tee.
     pub audio_frames: Option<mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
-    /// Live camera set (id, display name) driving MQTT HA discovery
-    /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
-    pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
     /// CV-side per-camera teardown ([cv/pipeline] camera removal): `stop`
     /// invokes these so the detection scheduler and audio analyzer forget
     /// the camera's throttle/debounce/decode-health state instead of
@@ -155,17 +94,11 @@ pub(crate) struct CameraRegistryDeps {
     pub recording_cursors: RecordingCursors,
 }
 
-/// A running camera's handles: its chain token (a child of the root shutdown
-/// token), every task spawned for it, and the **base** configuration the
-/// chain was requested with — config-file values for declared cameras, the
-/// pinned runtime defaults for DB-only ones, *without* the `zones_json`
-/// override baked in. `rebuild_current` restarts from this base so
-/// [`CameraRegistry::start`] re-reads the override fresh (a cleared override
-/// must fall back to the base zones, not to a stale copy of the old
-/// override).
+/// A running camera's handles: its chain token (a child of the generation's
+/// shutdown token), every task spawned for it, and the stored configuration
+/// revision it was built from.
 struct CameraChain {
-    name: String,
-    base_cfg: CameraConfig,
+    revision: i64,
     token: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -191,18 +124,22 @@ impl CameraRegistry {
     ///
     /// A construction failure (unsupported scheme) returns before anything is
     /// registered or spawned, so the registry is left untouched.
-    pub(crate) async fn start(&self, base_cfg: &CameraConfig) -> Result<(), WiringError> {
-        // Apply the camera's `zones_json` override, when one is set: DB
-        // zones written by `setCameraZones` are authoritative over the
-        // base (config-file) zones (stream/recording.md precedence rule).
-        // Every chain build — boot, addCamera, rebuild — goes through this
-        // one merge point.
-        let cfg = &self.config_with_zone_override(base_cfg).await?;
+    pub(crate) async fn start(&self, cfg: &CameraConfig, revision: i64) -> Result<(), WiringError> {
         // Fallible construction first: nothing is registered until the ingest
         // exists, so an error here leaves no trace. Ingest audio demux is on
         // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames`
         // exists, [stream/ingest] "Audio demux").
         let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
+        let analysed = self.deps.analysis.is_some() && cfg.detection_enabled;
+        let substream = if analysed {
+            build_substream_ingest(cfg, &self.deps.ingest)?
+        } else {
+            None
+        };
+        // The analyzer and the ONVIF event driver share one device motion:
+        // the driver delivers the device's motion, the analyzer reads it
+        // (adr/0035).
+        let motion = camera_motion(cfg, &self.deps.analysis_capability, analysed);
 
         let mut chains = self.chains.lock().await;
         if chains.contains_key(&cfg.id) {
@@ -211,7 +148,7 @@ impl CameraRegistry {
 
         let mut built = HlsAssembler::new(
             cfg.id,
-            self.deps.storage.clone(),
+            self.deps.media.clone(),
             self.deps.repos.segments.clone(),
             self.deps.repos.recordings.clone(),
             cfg.segment_duration_seconds.ceil() as u32,
@@ -237,34 +174,35 @@ impl CameraRegistry {
         let mut tasks = Vec::new();
 
         // SegmentWritten bus listener keeping the assembler's window current.
-        let bus_sub = self.deps.event_bus.subscribe();
+        // The first subscription is taken here, before the chain records,
+        // so no segment is missed; a restart subscribes afresh.
+        let bus = self.deps.event_bus.clone();
+        let mut first_sub = Some(bus.subscribe());
         let bus_cancel = token.clone();
         let bus_assembler = assembler.clone();
-        tasks.push(spawn_chain_unit(
-            "hls-bus-listener",
-            self.deps.shutdown.clone(),
-            token.clone(),
-            async move {
+        tasks.push(spawn_chain("hls-bus-listener", token.clone(), move || {
+            let bus_sub = first_sub.take().unwrap_or_else(|| bus.subscribe());
+            let (cancel, assembler) = (bus_cancel.clone(), bus_assembler.clone());
+            Some(async move {
                 tokio::pin!(bus_sub);
                 loop {
                     tokio::select! {
-                        () = bus_cancel.cancelled() => break,
+                        () = cancel.cancelled() => break,
                         evt = bus_sub.next() => match evt {
                             Some(evt) => {
                                 if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                    bus_assembler.ingest_event(s);
+                                    assembler.ingest_event(s);
                                 }
                             }
                             None => break,
                         },
                     }
                 }
-            },
-        ));
+            })
+        }));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let selected = select_motion_gate(cfg, &self.deps.analysis_capability);
-        if let Some(gate) = selected.luma.clone() {
+        if let Some(gate) = motion.selected.luma.clone() {
             // Wire the gate into the decoded-keyframe feed; the matching
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
             self.deps.motion_gates.insert(cfg.id, gate);
@@ -272,16 +210,12 @@ impl CameraRegistry {
         // The pull-point driver rides the camera's own shutdown token, so a
         // runtime rebuild or removal tears the subscription down with the
         // rest of the chain rather than leaking one per rebuild.
-        if let Some(source) = build_onvif_motion_source(cfg, &selected) {
+        if let Some(source) = motion.onvif_source(cfg) {
             let events_cancel = token.clone();
-            tasks.push(spawn_chain_unit(
-                "onvif-events",
-                self.deps.shutdown.clone(),
-                token.clone(),
-                source.run(events_cancel),
-            ));
+            tasks.push(spawn_chain("onvif-events", token.clone(), move || {
+                Some(source.clone().run(events_cancel.clone()))
+            }));
         }
-        let motion = selected.gate;
         let recorder = Arc::new(
             Recorder::new(
                 RecorderConfig {
@@ -296,12 +230,14 @@ impl CameraRegistry {
                     part_duration: cfg
                         .llhls
                         .then(|| std::time::Duration::from_secs_f32(cfg.part_duration_seconds)),
+                    chunk_duration: self.deps.chunk_duration,
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
-                self.deps.storage.clone(),
+                self.deps.media.clone(),
                 muxer,
-                motion,
+                motion.selected.gate.clone(),
                 self.deps.repos.segments.clone(),
+                self.deps.repos.chunks.clone(),
                 self.deps.repos.recordings.clone(),
                 self.deps.event_bus.clone(),
             )
@@ -324,76 +260,96 @@ impl CameraRegistry {
             self.deps.clock.clone(),
         );
 
-        // Per-camera keyframe-tee gate ([server/wiring] keyframe-tee row):
-        // this camera's own broadcaster + a forwarder task feeding the CV
-        // scheduler's channel, when the global switch and the per-camera
-        // opt-in agree — or when the camera gates recording on motion, since
-        // `LumaDeltaGate` consumes the scheduler's decoded keyframes
-        // ([stream/keyframes] "Two consumers") and an unfed gate would skip
-        // everything forever. Backpressure from a busy scheduler surfaces as
-        // lag on this camera's broadcast ring, degrading `cv:keyframes:{id}`
-        // — the same per-camera loss accounting as before.
-        let tee = (self.deps.detection_active && cfg.detection_enabled)
-            || (self.deps.face_active && cfg.face_enabled)
-            || cfg.motion_gating;
-        let supervisor = match (&self.deps.cv_keyframes, tee) {
-            (Some(cv_tx), true) => {
-                let broadcaster = Arc::new(
-                    KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
-                        HealthSignal::new(
-                            format!("cv:keyframes:{}", cfg.id),
-                            self.deps.event_bus.clone(),
-                        ),
+        // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
+        // motion-mode camera's keyframes feed the decode pump, since
+        // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
+        // "Two consumers") and an unfed gate would mark no chunk as motion;
+        // an analysed camera without a substream is analysed on its
+        // main-stream keyframes (adr/0011). Backpressure from a busy pump
+        // surfaces as lag on this camera's broadcast ring, degrading
+        // `cv:keyframes:{id}`.
+        let pump = self
+            .deps
+            .cv_keyframes
+            .as_ref()
+            .filter(|_| cfg.recording.uses_motion());
+        let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
+        let broadcaster = plan.broadcaster.then(|| {
+            Arc::new(
+                KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
+                    HealthSignal::new(
+                        format!("cv:keyframes:{}", cfg.id),
+                        self.deps.event_bus.clone(),
                     ),
-                );
-                let mut sub = broadcaster.subscribe();
-                let tx = cv_tx.clone();
-                let fw_cancel = token.clone();
-                tasks.push(spawn_chain_unit(
+                ),
+            )
+        });
+        if let Some(rig) = &self.deps.analysis {
+            let keyframes = broadcaster
+                .as_ref()
+                .filter(|_| plan.source == AnalysisSource::MainKeyframes)
+                .map(|b| b.subscribe());
+            for (name, factory) in
+                rig.camera_tasks(cfg, substream, keyframes, motion.device.clone(), &token)
+            {
+                tasks.push(spawn_chain(name, token.clone(), factory));
+            }
+        }
+        if let (Some(cv_tx), Some(broadcaster)) = (pump, &broadcaster) {
+            {
+                let broadcaster = broadcaster.clone();
+                let mut first_sub = Some(broadcaster.subscribe());
+                let (cv_tx, cancel) = (cv_tx.clone(), token.clone());
+                tasks.push(spawn_chain(
                     "cv-keyframe-forwarder",
-                    self.deps.shutdown.clone(),
                     token.clone(),
-                    async move {
-                        loop {
-                            tokio::select! {
-                                () = fw_cancel.cancelled() => break,
-                                notice = sub.next() => match notice {
-                                    Some(n) => {
-                                        let kf = SchedulerKeyframe {
-                                            camera_id: n.camera_id,
-                                            // Exhaustive codec mirror
-                                            // (cv/pipeline.md D1): a new
-                                            // stream codec fails to compile
-                                            // here, never silently
-                                            // misroutes past the codec
-                                            // gate (D7).
-                                            codec: match n.codec {
-                                                VideoCodec::H264 => KeyframeCodec::H264,
-                                                VideoCodec::H265 => KeyframeCodec::H265,
-                                            },
-                                            payload: n.payload,
-                                            pts: n.pts,
-                                        };
-                                        tokio::select! {
-                                            () = fw_cancel.cancelled() => break,
-                                            sent = tx.send(kf) => {
-                                                if sent.is_err() {
-                                                    // Scheduler gone: the
-                                                    // process is unwinding.
-                                                    break;
+                    move || {
+                        let mut sub = first_sub.take().unwrap_or_else(|| broadcaster.subscribe());
+                        let (tx, fw_cancel) = (cv_tx.clone(), cancel.clone());
+                        Some(async move {
+                            loop {
+                                tokio::select! {
+                                    () = fw_cancel.cancelled() => break,
+                                    notice = sub.next() => match notice {
+                                        Some(n) => {
+                                            let kf = SchedulerKeyframe {
+                                                camera_id: n.camera_id,
+                                                // Exhaustive codec mirror
+                                                // (cv/pipeline.md D1): a new
+                                                // stream codec fails to compile
+                                                // here, never silently
+                                                // misroutes past the codec
+                                                // gate (D7).
+                                                codec: match n.codec {
+                                                    VideoCodec::H264 => KeyframeCodec::H264,
+                                                    VideoCodec::H265 => KeyframeCodec::H265,
+                                                },
+                                                payload: n.payload,
+                                                pts: n.pts,
+                                            };
+                                            tokio::select! {
+                                                () = fw_cancel.cancelled() => break,
+                                                sent = tx.send(kf) => {
+                                                    if sent.is_err() {
+                                                        // Scheduler gone: the
+                                                        // process is unwinding.
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    None => break,
-                                },
+                                        None => break,
+                                    },
+                                }
                             }
-                        }
+                        })
                     },
                 ));
-                supervisor.with_keyframe_broadcaster(broadcaster)
             }
-            _ => supervisor,
+        }
+        let supervisor = match broadcaster {
+            Some(broadcaster) => supervisor.with_keyframe_broadcaster(broadcaster),
+            None => supervisor,
         };
 
         // Audio tee ([cv/audio], [stream/recording] "Audio track"): when the
@@ -407,93 +363,47 @@ impl CameraRegistry {
         };
 
         let sup_cancel = token.clone();
-        tasks.push(spawn_chain(
-            "camera-supervisor",
-            self.deps.shutdown.clone(),
-            token.clone(),
-            async move { supervisor.run(sup_cancel).await },
-        ));
+        let supervisor = Arc::new(supervisor);
+        tasks.push(spawn_chain("camera-supervisor", token.clone(), move || {
+            let (supervisor, cancel) = (supervisor.clone(), sup_cancel.clone());
+            Some(async move { supervisor.run(cancel).await })
+        }));
 
         chains.insert(
             cfg.id,
             CameraChain {
-                name: cfg.name.clone(),
-                base_cfg: base_cfg.clone(),
+                revision,
                 token,
                 tasks,
             },
         );
         drop(chains);
         info!(camera_id = %cfg.id, camera = %cfg.name, "camera chain started");
-        self.notify_camera_set().await;
         Ok(())
-    }
-
-    /// Resolve the camera's effective configuration: when the `cameras` row
-    /// carries a `zones_json` override (written by `setCameraZones`), it
-    /// replaces the base config's zone list — DB zones are authoritative
-    /// over config zones until cleared (stream/recording.md precedence
-    /// rule). The override is re-validated with the config loader's own
-    /// zone rules: the mutations validate before writing, so a failure here
-    /// means an out-of-band edit, and a zone that could never fire must
-    /// abort the chain build rather than silently never record.
-    async fn config_with_zone_override(
-        &self,
-        base_cfg: &CameraConfig,
-    ) -> Result<CameraConfig, WiringError> {
-        let zones = match self.deps.repos.cameras.get_zones(base_cfg.id).await {
-            Ok(zones) => zones,
-            // No row yet (defensive: boot reconciles rows before starting
-            // chains) — nothing to override.
-            Err(falcon_db::DbError::NotFound { .. }) => None,
-            Err(e) => return Err(WiringError::Database(e)),
-        };
-        match zones {
-            None => Ok(base_cfg.clone()),
-            Some(zones) => {
-                falcon_core::validate_camera_zones(&zones).map_err(|e| {
-                    WiringError::InvalidCameraZones {
-                        camera: base_cfg.id,
-                        reason: e
-                            .message
-                            .as_ref()
-                            .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
-                    }
-                })?;
-                let mut cfg = base_cfg.clone();
-                cfg.zones = zones;
-                Ok(cfg)
-            }
-        }
     }
 
     /// Teardown-then-rebuild — not in-place mutation (server/wiring.md): the
     /// old chain is cancelled and awaited, then a fresh chain is built from
     /// `cfg`. The rebuild is a recording boundary, not a data loss.
-    pub(crate) async fn rebuild(&self, cfg: &CameraConfig) -> Result<(), WiringError> {
+    pub(crate) async fn rebuild(
+        &self,
+        cfg: &CameraConfig,
+        revision: i64,
+    ) -> Result<(), WiringError> {
         self.stop(cfg.id).await;
-        self.start(cfg).await
+        self.start(cfg, revision).await
     }
 
-    /// Rebuild a running camera from its stored **base** config — the zone
-    /// mutations' hook: `start` re-reads `zones_json`, so the fresh chain
-    /// picks up the new (or cleared) override. Returns whether a chain was
-    /// running; a stopped camera is a no-op and the persisted zones apply at
-    /// its next start.
-    pub(crate) async fn rebuild_current(&self, id: CameraId) -> Result<bool, WiringError> {
-        let base_cfg = self
-            .chains
+    /// The configuration revision each running chain was built from
+    /// (adr/0046): the reconciler rebuilds a chain whose stored revision
+    /// moved on.
+    pub(crate) async fn running_revisions(&self) -> HashMap<CameraId, i64> {
+        self.chains
             .lock()
             .await
-            .get(&id)
-            .map(|chain| chain.base_cfg.clone());
-        match base_cfg {
-            Some(cfg) => {
-                self.rebuild(&cfg).await?;
-                Ok(true)
-            }
-            None => Ok(false),
-        }
+            .iter()
+            .map(|(id, chain)| (*id, chain.revision))
+            .collect()
     }
 
     /// Cancel the camera's child token, await its chain with the bounded
@@ -522,14 +432,28 @@ impl CameraRegistry {
         // from the fresh chain's first frames.
         self.deps.cv_cleanup.camera_removed(id);
         info!(camera_id = %id, "camera chain stopped");
-        self.notify_camera_set().await;
         true
+    }
+
+    /// How many cameras have a running chain: the cameras this process owns
+    /// (`/readyz`, adr/0017).
+    pub(crate) async fn running_count(&self) -> usize {
+        self.chains.lock().await.len()
     }
 
     /// Whether `id` currently has a running chain.
     #[cfg(test)]
     pub(crate) async fn is_running(&self, id: CameraId) -> bool {
         self.chains.lock().await.contains_key(&id)
+    }
+
+    /// Stop every chain, releasing what each holds in the process-wide HLS
+    /// registry: the end of a runtime generation (adr/0046).
+    pub(crate) async fn stop_all(&self) {
+        let ids: Vec<CameraId> = self.chains.lock().await.keys().copied().collect();
+        for id in ids {
+            self.stop(id).await;
+        }
     }
 
     /// Hand every remaining chain's join handles to the process-wide drain.
@@ -539,129 +463,58 @@ impl CameraRegistry {
         let mut chains = self.chains.lock().await;
         chains.drain().flat_map(|(_, chain)| chain.tasks).collect()
     }
-
-    /// Publish the live camera set to the MQTT discovery watch (no-op when
-    /// `[mqtt]` is absent). Sorted by id so the set is deterministic.
-    async fn notify_camera_set(&self) {
-        let Some(tx) = &self.deps.camera_set else {
-            return;
-        };
-        let mut set: Vec<(CameraId, String)> = self
-            .chains
-            .lock()
-            .await
-            .iter()
-            .map(|(id, chain)| (*id, chain.name.clone()))
-            .collect();
-        set.sort_by_key(|(id, _)| id.to_string());
-        let _ = tx.send(set);
-    }
 }
 
-/// Supervision for camera-chain tasks, with one deviation from
-/// [`falcon_core::spawn_supervised`]: an `Ok` exit after the chain's **own**
-/// token was cancelled is a deliberate removal / rebuild, not a process
-/// failure, and must not trip the root ([core/shutdown] D1 still holds for
-/// every other exit — an error or an unexpected `Ok` triggers shutdown).
-fn spawn_chain<F, T, E>(
+/// Supervision for a camera-chain task (adr/0054): [`falcon_core::supervise`]
+/// under the chain's **own** token, so a removal or rebuild ends it and any
+/// other exit restarts it with jittered backoff. Every chain task's factory
+/// can make it again, including the analyzer and its feed, which share the
+/// chain's analysis channel behind locks.
+fn spawn_chain<F, Fut>(
     name: &'static str,
-    shutdown: GracefulShutdown,
     chain_token: CancellationToken,
-    fut: F,
+    factory: F,
 ) -> JoinHandle<()>
 where
-    F: Future<Output = Result<T, E>> + Send + 'static,
-    T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
+    F: FnMut() -> Option<Fut> + Send + 'static,
+    Fut: Future + Send + 'static,
+    Fut::Output: falcon_core::TaskExit,
 {
     let span = tracing::info_span!(parent: tracing::Span::current(), "supervised", task = name);
-    tokio::spawn(
-        async move {
-            match fut.await {
-                Err(e) => {
-                    error!(task = name, error = %e, "supervised task failed; triggering shutdown");
-                    shutdown.trigger();
-                }
-                Ok(_) => {
-                    if !chain_token.is_cancelled() && !shutdown.is_shutting_down() {
-                        warn!(
-                            task = name,
-                            "supervised task exited Ok unexpectedly; triggering shutdown"
-                        );
-                        shutdown.trigger();
-                    }
-                }
-            }
-        }
-        .instrument(span),
-    )
+    let backoff =
+        falcon_core::Backoff::new(falcon_core::RESTART_INITIAL, falcon_core::RESTART_MAX, 2.0);
+    tokio::spawn(falcon_core::supervise(name, chain_token, backoff, factory).instrument(span))
 }
 
-/// [`spawn_chain`] for unit-returning futures (bus listener, CV forwarder).
-fn spawn_chain_unit<F>(
-    name: &'static str,
-    shutdown: GracefulShutdown,
-    chain_token: CancellationToken,
-    fut: F,
-) -> JoinHandle<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    spawn_chain(name, shutdown, chain_token, async move {
-        fut.await;
-        Ok::<(), std::convert::Infallible>(())
+/// A registry over `infra` for tests, analysing with `analysis` when given.
+#[cfg(test)]
+pub(crate) fn test_registry(
+    infra: &testkit::TestInfra,
+    shutdown: &GracefulShutdown,
+    analysis: Option<Arc<crate::wiring::AnalysisRig>>,
+) -> Arc<CameraRegistry> {
+    CameraRegistry::new(CameraRegistryDeps {
+        repos: infra.repos.clone(),
+        media: infra.media.clone(),
+        chunk_duration: std::time::Duration::from_secs(60),
+        event_bus: infra.bus.clone(),
+        hls_registry: HlsRegistry::new(),
+        clock: falcon_core::WallClock::shared(),
+        ingest: IngestConfig::default(),
+        shutdown: shutdown.clone(),
+        cv_keyframes: None,
+        analysis,
+        motion_gates: Arc::new(MotionGateDirectory::default()),
+        // Test chains run synthetic H.264 streams on the CPU backend's
+        // capability, so no gate ever fails open for codec reasons.
+        analysis_capability: falcon_vision::AnalysisCapability {
+            backend: "openh264".to_string(),
+            codecs: vec![VideoCodec::H264],
+        },
+        audio_frames: None,
+        cv_cleanup: Arc::default(),
+        recording_cursors: RecordingCursors::new(),
     })
-}
-
-/// The [`CameraLifecycle`] implementation handed to the GraphQL layer: maps
-/// the committed DB row onto a [`CameraConfig`] (config-declared fields for
-/// runtime cameras come from the pinned defaults) and drives the registry.
-pub(crate) struct RegistryCameraLifecycle {
-    registry: Arc<CameraRegistry>,
-}
-
-impl RegistryCameraLifecycle {
-    pub(crate) fn new(registry: Arc<CameraRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-#[async_trait]
-impl CameraLifecycle for RegistryCameraLifecycle {
-    async fn camera_added(&self, camera: &falcon_db::Camera) -> Result<(), CameraLifecycleError> {
-        let cfg =
-            camera_config_from_row(camera).map_err(|e| CameraLifecycleError(e.to_string()))?;
-        self.registry
-            .start(&cfg)
-            .await
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
-
-    async fn camera_updated(&self, camera: &falcon_db::Camera) -> Result<(), CameraLifecycleError> {
-        let cfg =
-            camera_config_from_row(camera).map_err(|e| CameraLifecycleError(e.to_string()))?;
-        self.registry
-            .rebuild(&cfg)
-            .await
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
-
-    async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        // Removing a camera that never ran (or already stopped) is a no-op.
-        self.registry.stop(camera_id).await;
-        Ok(())
-    }
-
-    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        // Rebuild from the stored base config; `start` re-reads the
-        // committed `zones_json`. A camera with no running chain is a no-op
-        // — the persisted zones apply at its next start.
-        self.registry
-            .rebuild_current(camera_id)
-            .await
-            .map(|_| ())
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
 }
 
 #[cfg(test)]
@@ -669,8 +522,8 @@ impl CameraLifecycle for RegistryCameraLifecycle {
 mod tests {
     use std::time::Duration;
 
-    use falcon_core::WallClock;
     use testkit::{TestInfra, synthetic_camera_config};
+    use url::Url;
 
     use super::*;
 
@@ -684,34 +537,16 @@ mod tests {
         cfg
     }
 
-    async fn registry_over(
+    async fn registry_over(infra: &TestInfra, shutdown: &GracefulShutdown) -> Arc<CameraRegistry> {
+        registry_with(infra, shutdown, None)
+    }
+
+    fn registry_with(
         infra: &TestInfra,
         shutdown: &GracefulShutdown,
-        camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
+        analysis: Option<Arc<crate::wiring::AnalysisRig>>,
     ) -> Arc<CameraRegistry> {
-        CameraRegistry::new(CameraRegistryDeps {
-            repos: infra.repos.clone(),
-            storage: infra.storage.clone(),
-            event_bus: infra.bus.clone(),
-            hls_registry: HlsRegistry::new(),
-            clock: WallClock::shared(),
-            ingest: IngestConfig::default(),
-            shutdown: shutdown.clone(),
-            cv_keyframes: None,
-            detection_active: false,
-            face_active: false,
-            motion_gates: Arc::new(MotionGateDirectory::default()),
-            // Test chains run synthetic H.264 streams on the CPU backend's
-            // capability, so no gate ever fails open for codec reasons.
-            analysis_capability: falcon_vision::AnalysisCapability {
-                backend: "openh264".to_string(),
-                codecs: vec![VideoCodec::H264],
-            },
-            audio_frames: None,
-            camera_set,
-            cv_cleanup: Arc::default(),
-            recording_cursors: RecordingCursors::new(),
-        })
+        test_registry(infra, shutdown, analysis)
     }
 
     async fn segment_count(infra: &TestInfra, id: CameraId) -> usize {
@@ -755,7 +590,7 @@ mod tests {
     async fn runtime_added_camera_begins_recording() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         let cfg = fast_camera(id, "runtime-cam");
@@ -764,7 +599,7 @@ mod tests {
             .await
             .unwrap();
 
-        registry.start(&cfg).await.unwrap();
+        registry.start(&cfg, 1).await.unwrap();
         assert!(registry.is_running(id).await);
         assert!(registry.deps.hls_registry.get(id).is_some());
 
@@ -783,14 +618,14 @@ mod tests {
     async fn removed_camera_stops_cleanly_and_releases_resources() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
             .insert_camera_row(&testkit::camera_row(id, "doomed"))
             .await
             .unwrap();
-        registry.start(&fast_camera(id, "doomed")).await.unwrap();
+        registry.start(&fast_camera(id, "doomed"), 1).await.unwrap();
         wait_for_segments(&infra, id, 2).await;
 
         assert!(registry.stop(id).await, "a running chain was removed");
@@ -822,7 +657,7 @@ mod tests {
     async fn reconfigured_camera_keeps_neighbors_running() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let (a, b) = (CameraId::new(), CameraId::new());
         for (id, name) in [(a, "cam-a"), (b, "cam-b")] {
@@ -831,15 +666,15 @@ mod tests {
                 .await
                 .unwrap();
         }
-        registry.start(&fast_camera(a, "cam-a")).await.unwrap();
-        registry.start(&fast_camera(b, "cam-b")).await.unwrap();
+        registry.start(&fast_camera(a, "cam-a"), 1).await.unwrap();
+        registry.start(&fast_camera(b, "cam-b"), 1).await.unwrap();
         wait_for_segments(&infra, a, 2).await;
         let b_before = wait_for_segments(&infra, b, 2).await;
 
         // Reconfigure A (new name → new chain); B must keep recording.
         let mut new_cfg = fast_camera(a, "cam-a-renamed");
         new_cfg.segment_duration_seconds = 0.5;
-        registry.rebuild(&new_cfg).await.unwrap();
+        registry.rebuild(&new_cfg, 2).await.unwrap();
 
         // A records again after the rebuild, into a *fresh* recording row —
         // the rebuild is a recording boundary, not silent continuation. The
@@ -879,13 +714,13 @@ mod tests {
     async fn failed_start_leaves_registry_untouched() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         let mut cfg = fast_camera(id, "bad");
         cfg.url = Url::parse("http://cam.example/mjpeg").unwrap();
 
-        let err = registry.start(&cfg).await.expect_err("must refuse");
+        let err = registry.start(&cfg, 1).await.expect_err("must refuse");
         assert!(matches!(err, WiringError::UnsupportedCameraScheme(_)));
         assert!(!registry.is_running(id).await);
         assert!(registry.deps.hls_registry.get(id).is_none());
@@ -898,237 +733,109 @@ mod tests {
     async fn second_start_for_the_same_camera_is_refused() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
             .insert_camera_row(&testkit::camera_row(id, "dup"))
             .await
             .unwrap();
-        registry.start(&fast_camera(id, "dup")).await.unwrap();
+        registry.start(&fast_camera(id, "dup"), 1).await.unwrap();
         let err = registry
-            .start(&fast_camera(id, "dup"))
+            .start(&fast_camera(id, "dup"), 1)
             .await
             .expect_err("second start must fail");
         assert!(matches!(err, WiringError::CameraAlreadyRunning(_)));
         registry.stop(id).await;
     }
 
-    /// S70 (MQTT side): every add / rebuild / remove publishes the live
-    /// camera set on the discovery watch, so the publisher re-emits HA
-    /// configs and clears removed cameras' ([server/mqtt] A3).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn camera_set_watch_tracks_lifecycle() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let (tx, mut rx) = watch::channel(Vec::new());
-        let registry = registry_over(&infra, &shutdown, Some(tx)).await;
+    /// Detects nothing: these chains never decode a real picture.
+    struct NoDetector;
 
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "watched"))
-            .await
-            .unwrap();
-        registry.start(&fast_camera(id, "watched")).await.unwrap();
-        rx.changed().await.unwrap();
-        assert_eq!(
-            rx.borrow_and_update().clone(),
-            vec![(id, "watched".to_string())]
-        );
-
-        registry
-            .rebuild(&fast_camera(id, "watched-renamed"))
-            .await
-            .unwrap();
-        // The rebuild publishes twice (stop, then start); the final state
-        // carries the new name.
-        rx.changed().await.unwrap();
-        let final_set = loop {
-            let set = rx.borrow_and_update().clone();
-            if set.first().map(|(_, name)| name.as_str()) == Some("watched-renamed") {
-                break set;
-            }
-            rx.changed().await.unwrap();
-        };
-        assert_eq!(final_set, vec![(id, "watched-renamed".to_string())]);
-
-        registry.stop(id).await;
-        rx.changed().await.unwrap();
-        assert!(rx.borrow_and_update().is_empty());
-    }
-
-    fn zone(name: &str, sensitivity: Option<f32>) -> falcon_core::ZoneConfig {
-        falcon_core::ZoneConfig {
-            name: name.to_string(),
-            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
-            sensitivity,
+    impl falcon_vision::BatchDetector for NoDetector {
+        fn detect_batch(
+            &self,
+            crops: &[image::RgbImage],
+        ) -> Result<Vec<Vec<falcon_vision::Detection>>, falcon_vision::CvError> {
+            Ok(vec![Vec::new(); crops.len()])
+        }
+        fn input_size(&self) -> u32 {
+            320
+        }
+        fn name(&self) -> &'static str {
+            "none"
         }
     }
 
-    /// S77 precedence rule (stream/recording.md): a `zones_json` override
-    /// replaces the base config's zones; clearing it falls back to the base
-    /// — never to a stale copy of the old override.
-    #[tokio::test]
-    async fn db_zone_override_wins_and_clearing_restores_config_zones() {
+    /// Start `cfg` under a registry running an analysis rig, and wait for
+    /// its analyzer to report on `cv:camera:{id}`. Synthetic access units
+    /// are not H.264 pictures, so an analyzer that receives them degrades
+    /// its decode health: the report proves the chain fed it.
+    async fn analyzer_reports(cfg: &CameraConfig, within: Duration) -> bool {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
-
-        let id = CameraId::new();
+        let rig = Arc::new(crate::wiring::test_rig(
+            Arc::new(NoDetector),
+            &infra.repos,
+            &infra.bus,
+        ));
+        let registry = registry_with(&infra, &shutdown, Some(rig));
         infra
-            .insert_camera_row(&testkit::camera_row(id, "zoned"))
+            .insert_camera_row(&testkit::camera_row(cfg.id, &cfg.name))
             .await
             .unwrap();
-        let mut base = fast_camera(id, "zoned");
-        base.zones = vec![zone("config-zone", None)];
-
-        // No override: the base (config) zones stand.
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones.len(), 1);
-        assert_eq!(effective.zones[0].name, "config-zone");
-
-        // Override set: DB zones win.
-        infra
-            .repos
-            .cameras
-            .set_zones(id, Some(vec![zone("db-zone", Some(0.05))]))
-            .await
-            .unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones.len(), 1);
-        assert_eq!(effective.zones[0].name, "db-zone");
-        assert_eq!(effective.zones[0].sensitivity, Some(0.05));
-
-        // Cleared: back to the config zones.
-        infra.repos.cameras.set_zones(id, None).await.unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones[0].name, "config-zone");
-    }
-
-    /// An out-of-band `zones_json` override that fails the config loader's
-    /// zone validation aborts the chain build loudly — a zone that could
-    /// never fire must not silently never record.
-    #[tokio::test]
-    async fn invalid_db_zone_override_refuses_chain_start() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "bad-zones"))
-            .await
-            .unwrap();
-        // A two-vertex "polygon" would be refused at config load; the repo
-        // stores what it is given (validation is the mutations' contract).
-        infra
-            .repos
-            .cameras
-            .set_zones(
-                id,
-                Some(vec![falcon_core::ZoneConfig {
-                    name: "line".into(),
-                    polygon: vec![[0.0, 0.0], [1.0, 1.0]],
-                    sensitivity: None,
-                }]),
-            )
-            .await
-            .unwrap();
-
-        let err = registry
-            .start(&fast_camera(id, "bad-zones"))
-            .await
-            .expect_err("invalid override must refuse the chain");
-        assert!(
-            matches!(err, WiringError::InvalidCameraZones { .. }),
-            "{err}"
-        );
-        assert!(!registry.is_running(id).await);
-        assert!(!shutdown.is_shutting_down());
-    }
-
-    /// S77: `rebuild_current` (the `camera_zones_changed` hook) rebuilds a
-    /// RUNNING camera so a zone write takes effect without a restart — a
-    /// recording boundary, like `updateCamera` — and no-ops for a camera
-    /// with no chain.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn zone_change_rebuilds_the_running_camera() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "live-zoned"))
-            .await
-            .unwrap();
-        registry
-            .start(&fast_camera(id, "live-zoned"))
-            .await
-            .unwrap();
-        wait_for_segments(&infra, id, 2).await;
-
-        // The mutation's write path: persist the override, then the hook.
-        infra
-            .repos
-            .cameras
-            .set_zones(id, Some(vec![zone("driveway", Some(0.03))]))
-            .await
-            .unwrap();
-        assert!(
-            registry.rebuild_current(id).await.unwrap(),
-            "a running camera was rebuilt"
-        );
-        assert!(registry.is_running(id).await);
-
-        // The rebuild is a recording boundary: a fresh recording row opens.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let recordings = infra
-                .repos
-                .recordings
-                .list_for_camera(id, 50, 0)
-                .await
-                .unwrap();
-            if recordings.len() >= 2 {
-                break;
+        let component = format!("cv:camera:{}", cfg.id);
+        let mut events = infra.bus.subscribe();
+        registry.start(cfg, 1).await.unwrap();
+        let reported = tokio::time::timeout(within, async {
+            while let Some(evt) = events.next().await {
+                if let falcon_core::EventPayload::SystemHealth(h) = &evt.payload
+                    && h.component == component
+                {
+                    return true;
+                }
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no new recording opened after the zone rebuild"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        registry.stop(cfg.id).await;
         assert!(!shutdown.is_shutting_down());
-        registry.stop(id).await;
-
-        // No chain: the hook is a no-op (zones apply at the next start).
-        assert!(!registry.rebuild_current(id).await.unwrap());
+        reported
     }
 
-    /// The DB-row → CameraConfig mapping pins the runtime-camera defaults.
-    #[test]
-    fn camera_config_from_row_uses_pinned_defaults() {
-        let row = testkit::camera_row(CameraId::new(), "from-row");
-        let cfg = camera_config_from_row(&row).unwrap();
-        assert_eq!(cfg.id, row.id);
-        assert_eq!(cfg.name, "from-row");
-        assert_eq!(cfg.url.as_str(), row.url);
-        assert_eq!(
-            cfg.segment_duration_seconds,
-            RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS
+    /// A camera without a substream is analysed on its main stream's
+    /// keyframes: the chain creates a keyframe broadcaster for it even
+    /// though no motion-gate pump runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_without_a_substream_is_analysed_on_its_keyframes() {
+        let cfg = fast_camera(CameraId::new(), "keyframes-only");
+        assert!(!cfg.recording.uses_motion());
+        assert!(
+            analyzer_reports(&cfg, Duration::from_secs(10)).await,
+            "the analyzer was never fed"
         );
-        assert_eq!(cfg.retention_days, 0, "runtime cameras keep forever");
-        assert!(!cfg.motion_gating, "always record by default");
-        assert!(cfg.detection_enabled);
-        assert!(cfg.face_enabled);
     }
 
-    #[test]
-    fn camera_config_from_row_refuses_unparsable_urls() {
-        let mut row = testkit::camera_row(CameraId::new(), "bad-url");
-        row.url = "not a url".into();
-        let err = camera_config_from_row(&row).expect_err("must refuse");
-        assert!(matches!(err, WiringError::InvalidCameraUrl { .. }));
+    /// A camera with a substream is analysed on it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_with_a_substream_is_analysed_on_it() {
+        let mut cfg = fast_camera(CameraId::new(), "substream");
+        // One main-stream keyframe at most in the window: fewer than the
+        // decode-failure threshold, so only the substream can trip it.
+        cfg.url = Url::parse("synthetic://test/stream?fps=200&keyframe_every=100000").unwrap();
+        cfg.substream_url = Some(Url::parse("synthetic://test/sub?fps=200").unwrap());
+        assert!(
+            analyzer_reports(&cfg, Duration::from_secs(10)).await,
+            "the analyzer was never fed"
+        );
+    }
+
+    /// A camera that opted out of detection runs no analyzer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_without_detection_is_not_analysed() {
+        let mut cfg = fast_camera(CameraId::new(), "unanalysed");
+        cfg.detection_enabled = false;
+        assert!(!analyzer_reports(&cfg, Duration::from_secs(2)).await);
     }
 }

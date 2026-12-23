@@ -34,6 +34,16 @@ pub enum StorageError {
         elapsed: Duration,
     },
 
+    /// A ranged read asked for bytes past the end of the object: the index
+    /// that named the range disagrees with the bytes stored.
+    #[error("range {offset}+{len} is outside {key} ({size} bytes)")]
+    RangeOutOfBounds {
+        key: String,
+        offset: u64,
+        len: u64,
+        size: u64,
+    },
+
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
 
@@ -54,6 +64,41 @@ pub enum EncryptionError {
     OpenFailed,
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
+    /// A sealed payload in a format this build does not read, such as
+    /// footage or credentials sealed before envelope encryption (adr/0051).
+    #[error("sealed payload has unknown format version {0}")]
+    UnknownFormat(u8),
+    /// A rotation from a master key to itself.
+    #[error("the old and new master keys are the same key ({0})")]
+    SameKek(String),
+    /// The store of wrapped data keys failed.
+    #[error("data key store failed: {0}")]
+    KeyStore(String),
+    /// A sealed payload names a data key the store does not hold.
+    #[error("data key {0} is not in the database")]
+    UnknownDek(String),
+    /// A sealed payload whose data key belongs to another scope than the
+    /// reader's: another camera's footage, or the system's objects.
+    #[error("data key {dek} seals data of {sealed_for}, not of {expected}")]
+    WrongScope {
+        dek: String,
+        sealed_for: String,
+        expected: String,
+    },
+    /// A data key is wrapped under another master key than the configured
+    /// one: the configured key was replaced without `falcon keys rotate`.
+    #[error(
+        "data key {dek} is wrapped under master key {wrapped_under}, but the configured master key is {configured}; run `falcon keys rotate` with the old key"
+    )]
+    ForeignKek {
+        dek: String,
+        wrapped_under: String,
+        configured: String,
+    },
+    /// Camera credentials that authenticated but do not decode: a bug, not
+    /// a wrong key.
+    #[error("sealed camera credentials decode to a malformed record")]
+    MalformedCredentials,
 }
 
 /// Errors at the storage backend level (filesystem / S3 / opendal).

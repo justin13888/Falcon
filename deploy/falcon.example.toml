@@ -1,11 +1,22 @@
-# Example Falcon configuration. Override any field via `FALCON_*` env vars,
-# e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
+# Example Falcon bootstrap configuration: what the server needs before it
+# can read its database (adr/0046). Override any field via `FALCON_*` env
+# vars, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
+#
+# Cameras and the ingest, detection, face and audio settings live in the
+# database: manage them through the API (/api/cameras, /api/settings),
+# or import a file such as deploy/cameras.example.toml with
+# `falcon config import`.
+#
+# ONNX models are files under models/ relative to the working directory
+# (/app/models in the image). The image ships the pinned object detector;
+# `falcon models fetch` installs it and, by name, the face models the image
+# leaves out for their license (deploy/models.manifest.toml, adr/0055).
 
 [server]
 bind = "0.0.0.0:3000"
+ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0017)
 public_origin = "http://localhost:3000"
-enable_playground = true
-enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
+enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]
 log_filter = "info,falcon=debug"
@@ -13,8 +24,6 @@ log_json = false
 service_name = "falcon"
 trace_sample_ratio = 1.0
 # otlp_endpoint = "http://otel-collector:4317"
-# Serve /metrics (+ /health/*) from a second, firewall-separable listener:
-# metrics_bind = "127.0.0.1:9464"
 
 [database]
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -31,6 +40,14 @@ auto_migrate = true
 [storage.primary]
 kind = "filesystem"
 root = "/app/data/segments"
+# Or S3-compatible object storage, e.g. the compose stack's `s3` profile
+# (deploy/compose.yaml). The secret is read from the env var it names.
+# kind = "s3"
+# bucket = "falcon"
+# region = "us-east-1"
+# endpoint = "http://s3:7070"
+# access_key_id = "falcon"
+# secret_key_env = "S3_SECRET_KEY"
 
 [storage]
 fallback_budget = "10s"
@@ -46,7 +63,7 @@ disk_min_free_bytes = 1073741824
 # orphan_max_delete_per_sweep = 100
 # Emergency eviction (docs/stream/retention.md D5): below the
 # disk_min_free_bytes watermark, oldest ended segments are evicted -
-# overriding retention_days - until free space clears the watermark plus
+# overriding every camera's recording settings - until free space clears the watermark plus
 # the hysteresis margin. Loud (storage:disk health component). Defaults:
 # disk_evict_enabled = true
 # disk_evict_hysteresis_bytes = 536870912
@@ -57,112 +74,27 @@ enabled = true
 source = "env"
 var = "FALCON_MASTER_KEY"
 
-# RTSP ingest tuning (docs/stream/ingest.md). Defaults shown; each RTSP
-# setup phase gets connect_timeout, read_timeout bounds inter-frame silence,
-# and up to max_consecutive_invalid_frames corrupt frames are skipped before
-# the session restarts.
-# [ingest]
-# connect_timeout = "10s"
-# read_timeout = "30s"
-# max_consecutive_invalid_frames = 30
-
-# Keyframe decode backend for CV analysis (docs/cv/pipeline.md D6). No
-# decoded pixel is ever re-encoded; recording stays pure passthrough.
-#   auto  = probe NVDEC once at startup; fall back to CPU with a loud WARN
-#           and a standing cv:decode degradation if unusable (default)
-#   nvdec = require NVDEC — a failed probe aborts startup, never falls back
-#   cpu   = CPU decode unconditionally; no probe, no warning
-# NVDEC needs the falcon:*-cuda image plus GPU passthrough with the `video`
-# capability (docs/operations/deployment.md).
-[decode]
-backend = "auto"
-
-[detection]
-enabled = true
-interval = "500ms"
-confidence_threshold = 0.45
-model_path = "/app/models/yolov8n.onnx"
-# decode_failure_threshold = 10  # consecutive decode failures before cv:camera:{id} degrades
-
-[face]
-enabled = true
-match_threshold = 0.55
-detector_confidence = 0.7
-detector_model_path = "/app/models/retinaface.onnx"
-embedder_model_path = "/app/models/arcface.onnx"
-
-# Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
-# cameras have no microphone, and audio recording is legally restricted in
-# many jurisdictions in ways video is not — opting in is a deliberate act.
-# With `enabled = true`, cameras' RTSP audio is demuxed, recorded as a
-# passthrough fMP4 track, and classified (YAMNet) into four pinned classes:
-# sharp_sound, alarm, glass_break, speech.
-[audio]
-enabled = false
-model_path = "/app/models/yamnet.onnx"
-# model_sha256 = "<lowercase hex sha-256, verified at startup>"
-confidence_threshold = 0.60
-event_debounce = "30s"
-trigger_recording = true                              # a qualifying sound forces the motion gate open...
-trigger_classes = ["sharp_sound", "alarm", "glass_break"]  # ...for these classes (never speech by default)
-trigger_cooldown = "30s"
-
-# Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
-# bearer JWTs from YOUR identity provider. Replace the placeholders below.
-# The compose stack overrides these via FALCON_AUTH__ISSUER/__AUDIENCE to
-# point at its bundled dex.
+# Falcon keeps its own accounts (docs/api/auth.md): create the first admin
+# with `falcon admin create`, or with the one-time setup token the server
+# logs on a first start with no accounts. OIDC sign-in is optional: set
+# `issuer` and `audience` together to accept tokens from YOUR identity
+# provider as well. The development stack (deploy/dev/) sets both via
+# FALCON_AUTH__ISSUER/__AUDIENCE to point at its bundled dex.
 #
-# Dev-only escape hatch: `enabled = false` skips JWT verification entirely,
-# but only boots on binaries built with `--features dev-noauth` — the
-# release image is NOT, and refuses to start with auth disabled.
+# Dev-only escape hatch: `enabled = false` makes every credential the
+# synthetic admin, but only boots on binaries built with
+# `--features dev-noauth` — the release image is NOT, and refuses to start
+# with auth disabled.
 [auth]
 enabled = true
-issuer = "https://auth.example.com/realms/falcon"
-audience = "falcon"
+session_ttl = "720h"   # a sign-in lasts 30 days
+login_max_failures = 5 # failed sign-ins per window before a lockout...
+login_window = "15m"   # ...counted per username and per client address
+# issuer = "https://auth.example.com/realms/falcon"
+# audience = "falcon"
+# roles_claim = "roles"     # claim naming viewer / operator / admin
 # Public OIDC client id for the web frontend's browser PKCE login
 # (docs/api/auth.md). Not a secret; register it at the IdP as a public
 # client with PKCE required and {public_origin}/ui/auth/callback as an
 # allowed redirect URI. Default:
 # browser_client_id = "falcon-web"
-
-# MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
-# Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.
-# [mqtt]
-# broker = "mosquitto:1883"
-# topic_prefix = "falcon"
-# ha_discovery = true
-
-# [cameras.front_door]
-# id = "0192f7b8-7c80-7000-8000-000000000001"
-# name = "Front door"
-# url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
-# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables PTZ (docs/configuration.md)
-# Subscribe to the camera's ONVIF pull-point events and gate recording on
-# the motion it reports (docs/stream/recording.md). Requires onvif_url.
-# onvif_events = true
-# transport = "tcp"
-# segment_duration_seconds = 2.0
-# Serve this camera as Low-Latency HLS (docs/stream/hls.md D1). Off by
-# default: turning it on changes the shape of every segment this camera
-# writes, and Falcon has no browser harness, so the format is verified
-# against the RFC and a demuxer rather than a real player. With it off the
-# camera serves a byte-identical plain HLS playlist and stores exactly the
-# segments it did before.
-# llhls = false
-# LL-HLS partial-segment target (docs/stream/hls.md). Lower for less
-# live-edge latency; parts are memory-only, so this never costs disk writes.
-# Has no effect unless `llhls = true`.
-# part_duration_seconds = 0.5
-# retention_days = 30
-# motion_gating = false
-# detection_enabled = true
-# face_enabled = true
-#
-# Named polygon motion zones (docs/stream/recording.md "Per-camera polygon
-# zones"): normalized [0, 1] coordinates, origin top-left; pixels outside
-# every zone are ignored. Omit for the default — one implicit zone covering
-# the whole frame at motion_sensitivity (0.02 unless overridden).
-# [[cameras.front_door.zones]]
-# name = "porch"
-# polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
-# sensitivity = 0.015   # optional; inherits motion_sensitivity when absent

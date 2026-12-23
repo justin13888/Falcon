@@ -5,6 +5,7 @@
 //! Findings leave through the `falcon-core` ports, never the database
 //! (adr/0029-crate-topology.pkl).
 
+mod analysis;
 mod audio;
 mod coco;
 mod decoder;
@@ -17,25 +18,29 @@ mod matcher;
 mod model_store;
 mod motion;
 mod ort_arcface;
+mod ort_face;
 mod ort_retinaface;
 mod ort_runtime;
+mod ort_scrfd;
 mod ort_yamnet;
 mod ort_yolo;
 mod pcm;
 mod scheduler;
 
+pub use analysis::{
+    AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
+    CameraAnalyzer, CameraAnalyzerConfig, DeviceMotion, DeviceMotionConfig, DeviceVerdict,
+    FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
+    InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
+    ReviewFootage, ReviewGrouper, SeenObject, SubstreamDecoder, Track, TrackEvent, Tracker,
+    TrackerConfig, YuvFrame, ZoneEvaluator,
+};
 pub use audio::{
-    AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
-    AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
+    AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,
+    AudioBatchScheduler, AudioClass, AudioClassifier, AudioStreamSpec, BatchAudioScorer,
+    ClassScores, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
-pub use decoder::backend::{
-    DECODE_BACKEND_LABELS, DecodeBackendError, DecodeBackendSelection, record_backend_active,
-    select_decode_backend,
-};
-pub use decoder::nvdec::{
-    NvdecDecoder, NvdecEngine, NvdecProbe, NvdecProbeError, NvdecProbeStage, RuntimeNvdecProbe,
-};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
@@ -51,11 +56,13 @@ pub use motion::onvif::{
 };
 pub use motion::{
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AnalysisCapability, LumaDeltaConfig, LumaDeltaGate,
-    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES, VERDICT_WAIT_TIMEOUT,
+    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
+pub use ort_face::{FaceDetectorFamily, load_face_detector};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
-pub use ort_runtime::{OrtRuntimeProbe, ensure_ort_runtime};
+pub use ort_runtime::{OrtRuntimeProbe, ProviderChoice, SessionTuning, ensure_ort_runtime};
+pub use ort_scrfd::{OrtScrfdDetector, ScrfdConfig};
 pub use ort_yamnet::{
     OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
 };
@@ -67,6 +74,8 @@ pub use pcm::{
 };
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use analysis::MockBatchDetector;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]

@@ -3,15 +3,14 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/helm/falcon/*`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/Caddyfile` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
 
 Everything between `git clone` and a running container: the workspace
 build contract (toolchain, lints, profiles, shared dependency versions),
-the container image, and the local compose stack used for development and
-integration testing.
+the container image, the compose deployment, and the development stack.
 
 ## Design
 
@@ -32,7 +31,7 @@ proxies) for fetches.
 `mise.toml` at the root defines the developer task interface referenced by
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
-(cargo-llvm-cov), `all-features` (the CUDA-less feature-union compile),
+(cargo-llvm-cov), `all-features` (the feature-union compile),
 `features:check` (cargo-hack powerset), `docs:check`
 (rustdoc with `-D warnings`), the ops-UI
 trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
@@ -85,13 +84,14 @@ Test modules opt out locally with `#![allow(clippy::unwrap_used, …)]`
 
 | Profile | Settings |
 |---|---|
-| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`, `debug = false` |
+| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "unwind"`, `strip = "symbols"`, `opt-level = 3`, `debug = false` |
 | `dev` | `opt-level = 0`, incremental, `debug = "line-tables-only"` |
 | `dev.package."*"` | `debug = false` — dependencies only, the glob does not match workspace members; **inherited by `test`** |
 | `test` | `opt-level = 1`, `debug = "line-tables-only"` |
 
-`panic = "abort"` is deliberate: it pairs with the fail-fast/restart-whole
-philosophy ([architecture](../architecture.md) D5) and shrinks the binary.
+`panic = "unwind"` is deliberate (adr/0030): a panic is caught at its
+task's boundary and the task restarts, so one camera's codec bug never
+stops the others ([core/shutdown](../core/shutdown.md)).
 Note `tracing` is compiled with `release_max_level_debug`
 (`Cargo.toml:45`): `trace!` sites vanish from release binaries.
 
@@ -163,9 +163,7 @@ compiler that builds against them:
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
-| 3b `builder-cuda` | `cacher` | `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
-| 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
-| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
+| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
 
 The single lineage is load-bearing, not tidiness. The build stages
 previously ran on a different image from the cook stage, with `target/` and
@@ -193,32 +191,32 @@ distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
 ONNX Runtime itself, and the C++ in the dependency tree need (Dockerfile stage-4 comment).
 Database migrations are embedded in the binary at compile time
 (`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
-migration files — and models are vendored under `/app/models` when CI
-produces them (commented `COPY`).
+migration files. The bundled models (adr/0055) are installed under
+`/app/models` by the built binary's own `falcon models fetch` in the build
+stage, so the image build needs network access to GitHub release assets and
+fails when an upstream asset no longer matches its pin.
 
 ### ONNX Runtime provisioning
 
 `ort` is built with `load-dynamic` (workspace manifest): the binary contains
 no ONNX Runtime and resolves `libonnxruntime` with `dlopen` on first use.
-That load path has **no error return** — `ort` panics, and the release
-profile's `panic = "abort"` turns that into an immediate process death with
-no typed error, no `SystemHealth` transition, and no graceful shutdown. A
-runtime that is merely absent is therefore not a degraded deployment; it is
-a crash the moment any model is configured.
+That load path has **no error return** — `ort` panics, with no typed
+error and no `SystemHealth` transition. The panic is contained to the task
+that loaded the model, which restarts and panics again once a minute
+(adr/0054). A runtime that is merely absent is therefore not a degraded
+deployment; it is analysis that never runs the moment any model is
+configured.
 
-Both images consequently ship the runtime:
+The image consequently ships the runtime:
 
 | | Source | Installed at | `ORT_DYLIB_PATH` |
 |---|---|---|---|
 | `falcon:X.Y.Z` | NuGet `Microsoft.ML.OnnxRuntime` `<v>`, `runtimes/linux-x64/native/` (amd64) or `runtimes/linux-arm64/native/` (arm64), chosen by `TARGETARCH` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
-| `falcon:X.Y.Z-cuda` | GitHub release `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
 
-The CPU image takes the NuGet package because one archive carries the
-native library for both architectures under one checksum; an architecture
-with no entry fails the build. The CUDA image takes the `-gpu` tarball because only it carries
-`libonnxruntime_providers_cuda.so`, which the `cuda` feature's execution
-provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
-those sibling provider libraries resolve by bare name.
+The image takes the NuGet package because one archive carries the native
+library for both architectures under one checksum; an architecture with no
+entry fails the build. `LD_LIBRARY_PATH` points at the same directory so
+sibling provider libraries resolve by bare name.
 
 The version is **pinned and checksum-verified** in the fetch stage, and the
 pin is not a preference: the workspace builds `ort` with its `api-22`
@@ -227,7 +225,7 @@ Runtime minor. Bump `ONNXRUNTIME_VERSION` only together with that feature,
 and re-verify both digests.
 
 **Running outside the image** (bare metal, or any base that is not one of
-these) means providing the runtime yourself: install onnxruntime 1.22.x and
+these) means providing the runtime yourself: install onnxruntime 1.23.x and
 either place `libonnxruntime.so` on the loader path or point `ORT_DYLIB_PATH`
 at it. Falcon preflights this before constructing any ORT-backed component
 (`falcon-cv`'s `ensure_ort_runtime`), so a missing runtime is a startup
@@ -239,10 +237,22 @@ find out (philosophy.md T2).
 
 ### Model provisioning
 
-ONNX models are provisioned out-of-band onto the local filesystem (volume
-mount, image layer, manual copy) and SHA-256-verified at startup
-([cv/models.md](../cv/models.md) D3, A1); the published image ships none by
-default. For the audio model the licensing review is done and recorded in
+ONNX models live on the local filesystem and are SHA-256-verified at
+startup ([cv/models.md](../cv/models.md)). `falcon models fetch` installs the
+pinned ones from `deploy/models.manifest.toml` (adr/0055):
+
+- The image ships the bundled ones: the `yolo11n` detector (AGPL-3.0), so
+  object detection works out of the box.
+- The face models (`scrfd-500m`, `arcface-mbf`) are licensed for
+  non-commercial research use only and are not in the image. Install them
+  into a volume with `falcon models fetch --dir /app/models --model
+  scrfd-500m --model arcface-mbf`. A volume mounted over `/app/models`
+  hides the bundled detector, so fetch it into the volume too (no `--model`
+  installs the bundled set).
+- `--manifest PATH` reads a manifest that points at a local mirror, for
+  air-gapped sites.
+
+For the audio model the licensing review is done and recorded in
 [cv/audio.md](../cv/audio.md): YAMNet's weights are **Apache-2.0**, its
 training data (Google's AudioSet) imposes no pass-through terms on the
 weights, and an ONNX conversion remains Apache-2.0 — clear to download,
@@ -250,9 +260,9 @@ convert, mount, and (with the license text alongside) redistribute next to an
 AGPL-3.0-only service. There is no Google-published ONNX artefact: operators
 convert the canonical TF Hub / Model Garden release with `tf2onnx` and pin
 `audio.model_sha256`, rather than trusting an unverified third-party
-conversion. If the commented models `COPY` is ever enabled for a release
-image, the vendored artefact's license text (Apache-2.0 for YAMNet) ships in
-the image beside it.
+conversion. YAMNet is not in the manifest, since nothing upstream publishes
+it as ONNX; if it is ever pinned and bundled, its license text
+(Apache-2.0) ships in the image beside it.
 
 ### Container health checking
 
@@ -276,17 +286,17 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
 
 Three properties are load-bearing.
 
-**It probes `/health/live`, never `/health/ready` (D5).** This is the
-correctness point of the whole section and it must not be "fixed" later.
-Readiness is an alert channel, not a kill switch
-([api/http](../api/http.md) D5): a full disk fails the `disk` check and
-degrades `/health/ready` to 503 *while recording continues best-effort*.
-A healthcheck pointed at readiness would therefore mark the container
-unhealthy and hand it to the restart policy exactly when a disk is
-filling — converting an operator-actionable warning into a crash loop, and
-destroying the running process the operator needs alive to triage. Disk
-pressure, a flapping S3 endpoint, and a slow database are all conditions
-where the correct action is *keep the server up and page a human*.
+**It probes `/livez`, never `/readyz` (D5).** This is the correctness
+point of the whole section and it must not be "fixed" later. Readiness
+takes a replica out of rotation, it is not a kill switch
+([api/http](../api/http.md) D5, adr/0017): an unreachable bucket fails
+the `storage` check and degrades `/readyz` to 503 *while recording
+continues best-effort*. A healthcheck pointed at readiness would mark the
+container unhealthy and hand it to the restart policy exactly then —
+converting an operator-actionable warning into a crash loop. A flapping
+S3 endpoint, a slow database and a filling disk (which `/readyz` never
+checks) are all conditions where the correct action is *keep the server
+up and page a human*.
 Liveness answers the only question a restart can fix: is this process
 still able to serve HTTP at all.
 
@@ -295,7 +305,7 @@ still able to serve HTTP at all.
 `wget`. The exec-form `CMD` above therefore invokes the one executable in
 the image, so the probe is a **`falcon healthcheck` subcommand**: it reads
 the same config the server does, derives the local probe URL from
-`server.bind`, issues `GET /health/live`, and exits `0` on 200 / non-zero
+`server.ops_bind`, issues `GET /livez`, and exits `0` on 200 / non-zero
 otherwise. It builds no Tokio multi-thread runtime and initializes no
 observability ([server/runtime](../server/runtime.md) D2 class:
 short-lived verb). Rejected alternatives: adding a shell or busybox to the
@@ -310,67 +320,6 @@ same probe is a `livenessProbe` `exec` and the readiness surface maps to a
 without restarting it, which is the exact semantics
 [api/http](../api/http.md) D5 asks for.
 
-### CUDA image variant
-
-The default image is **CPU-only and stays small** — no CUDA runtime, no
-GPU libraries. NVDEC hardware decode and CUDA ONNX Runtime execution need
-a second, larger variant published alongside it:
-
-| | default | CUDA variant |
-|---|---|---|
-| Runtime base | `gcr.io/distroless/cc-debian12` | `nvidia/cuda:12.x-runtime-ubuntu22.04` |
-| Tag | `falcon:X.Y.Z` | `falcon:X.Y.Z-cuda` |
-| Shell / package manager | none | present (the CUDA images are full distros) |
-| Decode | CPU (`decode.backend` resolves to the CPU backend) | NVDEC available; `decode.backend = "auto"` probes and selects it ([cv/pipeline](../cv/pipeline.md)) |
-| Inference | ONNX Runtime CPU EP | CUDA EP available |
-| Approx. size | ~100 MB | multiple GB |
-
-The planner/cacher stages are shared; the variant differs in its build
-features (`--features cuda`, stage 3b) and its runtime base (stage 4b),
-selected with `docker build --target runtime-cuda`. The CUDA runtime version
-(`ARG CUDA_VERSION`, currently 12.6) matches the `cudarc` binding pin in the
-workspace manifest. Host requirements for the variant:
-
-- An NVIDIA driver on the **host** new enough for the image's CUDA
-  runtime (CUDA is forward-compatible with newer drivers, not older ones);
-  the container ships the runtime, never the kernel driver.
-- The **NVIDIA Container Toolkit** installed, so the runtime can inject
-  devices and driver libraries.
-- Device passthrough at run time — compose:
-
-  ```yaml
-      deploy:
-        resources:
-          reservations:
-            devices:
-              - driver: nvidia
-                count: 1
-                capabilities: [gpu, video]
-  ```
-
-  The `video` capability is required in addition to `gpu`: NVDEC lives
-  behind it, and omitting it yields a container that can run CUDA
-  inference but cannot open a decode session. In the dev stack this
-  reservation lives on the **`falcon-cuda` service behind the `cuda`
-  compose profile** (mirroring the `mqtt` profile): an unconditional
-  `driver: nvidia` reservation on the default `falcon` service would make
-  `docker compose up` fail on every GPU-less dev machine, which is most of
-  them.
-- Kubernetes: the NVIDIA device plugin plus a `nvidia.com/gpu` resource
-  request.
-
-The variant is a strictly larger attack surface (full distro, root-capable
-base unless overridden) and is opt-in for exactly that reason: an
-installation that does not need hardware decode should not run it. Verify
-the selection after deploy via `falcon_cv_decode_backend_active{backend="nvdec"} == 1`
-([cv/pipeline](../cv/pipeline.md)) — silent CPU fallback under
-`decode.backend = "auto"` is the failure this metric exists to catch, and
-`decode.backend = "nvdec"` turns it into a startup abort. (Until
-[cv/pipeline](../cv/pipeline.md) V4's nvcuvid session engine lands, the
-probe's final stage fails even in this image and the gauge honestly reports
-`openh264`; the variant already carries the CUDA EP and the full probe
-path.)
-
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
 never read — `EnvFilter::try_new(config)` is used, not `from_env`
@@ -379,31 +328,132 @@ never read — `EnvFilter::try_new(config)` is used, not `from_env`
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.
 
-### Compose stack (`deploy/compose.yaml`)
+### Kubernetes (`deploy/helm/falcon`)
 
-A dev/integration stack, not a production reference (D2):
+The first-class deployment (adr/0041). Releases publish the chart to
+`oci://ghcr.io/justin13888/charts/falcon` at the release version, which
+is also its default image tag.
+
+```bash
+kubectl create secret generic falcon-master-key \
+  --from-literal=master-key="$(docker run --rm ghcr.io/justin13888/falcon generate-key)"
+helm install falcon oci://ghcr.io/justin13888/charts/falcon \
+  --set masterKey.existingSecret=falcon-master-key \
+  --set publicOrigin=https://falcon.example.com --set ingress.enabled=true
+```
+
+| Value set | Replicas | Database | Storage | `/app/data` | Strategy | Extras |
+|---|---|---|---|---|---|---|
+| `values.yaml` (single node) | 1 | SQLite | filesystem | PVC, kept on uninstall | `Recreate` | — |
+| `values-ha.yaml` | 2 | PostgreSQL (`database.existingSecret`) | S3 (`s3.existingSecret`) | `emptyDir` (spool only) | `RollingUpdate`, `maxUnavailable: 0` | PDB, NetworkPolicy, spread across nodes |
+
+- **Configuration** is the `config` value: Falcon's TOML file verbatim,
+  mounted from a ConfigMap at `/etc/falcon/config.toml`; a change rolls
+  the pods (`checksum/config`). The chart sets only what it must agree
+  with, as `FALCON_*` variables that override the file: `server.bind` and
+  `server.ops_bind` (from `service.port`, `service.opsPort`),
+  `server.public_origin` (`publicOrigin`), `server.trusted_proxies`
+  (`trustedProxies`), `database.url` (from `database.existingSecret`)
+  and `FALCON_MASTER_KEY`; the S3 secret goes in `S3_SECRET_KEY`, which
+  the s3 block's `secret_key_env` names. No other variable may start with
+  `FALCON_`: Falcon reads each as a config key and refuses unknown ones.
+- **The master key** comes from `masterKey.existingSecret`, or
+  `masterKey.value`, which renders a Secret that `helm uninstall` keeps.
+  The chart never generates one: a key deleted with a release makes every
+  recording unreadable.
+- **Probes** are all on the ops port: `startupProbe` `/startupz` (5 s ×
+  120, so a long migration is not killed), `readinessProbe` `/readyz`,
+  `livenessProbe` `/livez` (adr/0017). The Service exposes `http` and
+  `ops`; the Ingress or `HTTPRoute` routes only `http`, and the optional
+  `ServiceMonitor` scrapes `ops` at `/metrics`.
+- **The pod** runs as 65532 with a read-only root filesystem, all
+  capabilities dropped, `RuntimeDefault` seccomp and no service-account
+  token; `/tmp` is an `emptyDir`. Models mount through `extraVolumes` and
+  `extraVolumeMounts` at `/app/models`.
+- **Refusals.** Rendering fails for more than one replica without
+  `database.existingSecret` (SQLite serves one replica, adr/0007) or with
+  a `ReadWriteOnce` data volume, for no master key while
+  `masterKey.enabled`, for both `ingress` and `httpRoute`, for an
+  `httpRoute` without `parentRefs`, and for equal main and ops ports.
+- **The NetworkPolicy** (on in HA) admits the main port from
+  `networkPolicy.apiFrom` (default anywhere) and the ops port from
+  `networkPolicy.opsFrom` (default the release's namespace); egress is
+  left open for cameras, the database, storage and an OIDC issuer.
+
+`mise run helm:lint` lints both value sets strictly and runs
+`deploy/helm/falcon/tests/render_test.sh`, which asserts what each value
+set renders and every refusal above with `helm template` alone.
+`mise run e2e:kind` (`deploy/helm/falcon/e2e/kind.sh`, needs Docker)
+installs both value sets on a kind cluster against the image of the
+checkout: single node with a synthetic camera (Recreate on a bound PVC,
+probes on the ops port and `/metrics` nowhere else, frames recorded, and
+after the pod is deleted the replacement is ready, recording, and still
+has the account created before), then HA on in-cluster PostgreSQL and
+the Versity S3 Gateway (`e2e/backing.yaml`: two ready replicas with the
+database and storage checks ok, a PDB allowing one disruption, and the
+Service answering `/readyz` throughout the deletion of a replica). It
+runs on the master tier as `master.yml`'s `e2e-kind` job, which waits
+for `container` so its image build reuses that job's layer cache; the
+lint is the `helm` job. Lease takeover between replicas is not asserted
+until per-camera leases exist (adr/0007, issue #46).
+
+### Compose (`deploy/compose.yaml`)
+
+The single-host alternative to the Helm chart (adr/0041): Falcon behind
+Caddy, which terminates TLS with automatic HTTPS
+([reverse-proxy](reverse-proxy.md)). Settings come from the environment or
+a `.env` beside the file:
+
+```bash
+cd deploy
+echo "FALCON_MASTER_KEY=$(docker run --rm ghcr.io/justin13888/falcon generate-key)" >> .env
+echo "FALCON_DOMAIN=falcon.example.com" >> .env   # default localhost
+docker compose up -d
+```
+
+| Service | Image | Purpose |
+|---|---|---|
+| `falcon` | `${FALCON_IMAGE:-ghcr.io/justin13888/falcon:latest}` | the server; `${FALCON_CONFIG_FILE:-./falcon.example.toml}` mounted read-only at `/etc/falcon/config.toml`, data on the `falcon-data` volume at `/app/data`; the ops listener published on `127.0.0.1:9464` only |
+| `caddy` | `caddy:2.10-alpine` | the edge on 80, 443 and 443/udp; certificates on the `caddy-data` volume |
+| `postgres` (profile `postgres`) | `postgres:17-alpine` | the database; enable with `--profile postgres`, `POSTGRES_PASSWORD`, and `FALCON_DATABASE_URL=postgres://falcon:PASSWORD@postgres/falcon` |
+| `s3` (profile `s3`) | `versity/versitygw:v1.9.0` | S3-compatible object storage on the `s3-data` volume, bucket `falcon` created at start; enable with `--profile s3`, `S3_SECRET_KEY`, and the example config's commented s3 `[storage.primary]` block |
+
+Compose owns four settings as variables, which override the config
+file: `server.public_origin` (`https://${FALCON_DOMAIN}`),
+`server.trusted_proxies` (the pinned `172.29.0.0/16` network Caddy
+connects from), `database.url` (`FALCON_DATABASE_URL`, default SQLite on
+the data volume) and the S3 secret (`S3_SECRET_KEY`, named by the s3
+block's `secret_key_env`; not `FALCON_`-prefixed, because Falcon reads
+every `FALCON_` variable as a config key). `FALCON_MASTER_KEY` is **required**: compose
+refuses to start without it. A profile's service is waited for only when
+the profile is enabled (`depends_on` with `required: false`, Compose
+2.20 or later). The profiles' passwords use `:-`, not `:?`, because
+compose interpolates every service whether or not its profile is on; the
+services refuse an empty one themselves. MinIO is not offered: it no
+longer publishes container images (adr/0041).
+
+The image creates `/app/data` owned by the server's user (65532), so a
+named volume mounted there is writable on first use.
+
+### Development stack (`deploy/dev/compose.yaml`)
+
+A development stack, not a deployment (D2), started from the repository
+root with `docker compose -f deploy/dev/compose.yaml up --build`:
 
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
-| `falcon` | built from `deploy/Dockerfile` | 3000 (direct dev bypass — no rate limiting; the fronted path is the `proxy`) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:8080` so HLS playlists route playback through the proxy; `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` naming the pinned compose subnet so client IPs survive the proxy hop ([reverse-proxy](reverse-proxy.md)); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
-| `falcon-cuda` (compose profile `cuda`) | built from `deploy/Dockerfile`, `target: runtime-cuda` | 3001→3000 | the CUDA variant with the GPU device reservation above (`capabilities: [gpu, video]`) and its own `falcon-cuda-data` volume so the two services never share a SQLite database. Profiled for the same reason `mosquitto` is: the default stack must come up on GPU-less machines. `docker compose --profile cuda up falcon-cuda …` |
-| `proxy` | `nginx:1.27-alpine` | 8080 → 80 | the fronted entry point: the canonical reverse-proxy configuration (`deploy/nginx/falcon.conf`, owned by [reverse-proxy](reverse-proxy.md)) mounted over `/etc/nginx/conf.d/` — split API/HLS rate-limit buckets, health exempt, WebSocket upgrade, unbuffered live playlists, `X-Forwarded-For`; `restart: unless-stopped` because nginx resolves the upstream name at startup |
+| `falcon` | built from `deploy/Dockerfile` | 3000 (plain HTTP, no proxy), 127.0.0.1:9464 (ops) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:3000`; `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics`; loads the worked alerting rules |
 | `otel-collector` | `otel/opentelemetry-collector-contrib:latest` | 4317 (gRPC), 4318 (HTTP) | OTLP sink |
 
-The stack's default network pins its subnet to `172.28.0.0/16` so
-`server.trusted_proxies` can name the network the proxy connects from;
-the two values are kept in sync in `deploy/compose.yaml`.
-
-`FALCON_MASTER_KEY` is **required** — compose refuses to start without it
-(`${FALCON_MASTER_KEY:?…}`, `deploy/compose.yaml`); generate one with
+`FALCON_MASTER_KEY` is **required** here too; generate one with
 `falcon generate-key` ([server/runtime](../server/runtime.md)).
 
-### Auxiliary configs
+### Development stack configs (`deploy/dev/`)
 
-- **dex** (`deploy/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
+- **dex** (`deploy/dev/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
   storage, static password `admin@falcon.local` / `admin`
   (`enablePasswordDB: true` — dex refuses to start with `staticPasswords`
   but without the flag). Client setup: Falcon is a pure resource server
@@ -415,28 +465,21 @@ the two values are kept in sync in `deploy/compose.yaml`.
   token exchange. For browser login from the host, `dex` must resolve to
   `127.0.0.1` (hosts-file entry; port 5556 is published) because the
   issuer URL is `http://dex:5556/dex` inside and outside the token.
-- **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
-  15s`, one job `falcon`, target `falcon:3000`, `metrics_path: /metrics`
+- **prometheus** (`deploy/dev/prometheus.yaml`): global `scrape_interval:
+  15s`, one job `falcon`, target `falcon:9464` (the ops listener,
+  `server.ops_bind`), `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2), and
-  `rule_files` loading `deploy/prometheus-rules.yaml` — the worked
+  `rule_files` loading `deploy/dev/prometheus-rules.yaml` — the worked
   disk-free alerting rule (`FalconDiskFreeLow` on
   `falcon_storage_disk_available_bytes{root}`) that
   [host-setup](host-setup.md) tells operators to copy. Prometheus takes
   rules only from separate files, hence the second YAML; the stack runs
   no Alertmanager, so firing rules surface on the Prometheus `/alerts`
   page.
-- **nginx** (`deploy/nginx/falcon.conf`): the canonical reverse-proxy
-  configuration, **owned by [reverse-proxy](reverse-proxy.md)** and kept
-  byte-identical to that document's listing; mounted by the `proxy`
-  service.
-- **otel-collector** (`deploy/otel-collector.yaml`): OTLP gRPC + HTTP
+- **otel-collector** (`deploy/dev/otel-collector.yaml`): OTLP gRPC + HTTP
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.
-- **mosquitto** (compose profile `mqtt`, port 1883, anonymous — dev only):
-  broker for manually verifying the MQTT publisher and Home Assistant
-  discovery ([../server/mqtt.md](../server/mqtt.md) D4). Start with
-  `docker compose --profile mqtt up`.
 
 ### Continuous integration (`.github/workflows/`)
 
@@ -446,7 +489,7 @@ each ending in one aggregate job that is the check to require:
 | Tier | Workflow | Runs on | Adds | Aggregate |
 |---|---|---|---|---|
 | PR | `ci.yml`, `pr-title.yml` | pull requests | `mise run check`'s gates, path-filtered; PR-title lint; OpenAPI drift slot | `pr-tier` |
-| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, Helm/kind slots | `master-tier` |
+| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, `helm` (`helm:lint`), `e2e-kind` (`e2e:kind`, after `container`) | `master-tier` |
 | Release PR | `release-pr.yml` | same-repository `release-plz-*` pull requests | the master tier, plus amd64/arm64 image builds, CPU-budget and mediamtx e2e slots | `release-pr-tier` |
 | Nightly | `nightly.yml` | schedule, `workflow_dispatch` | the benchmarks ([benchmarks](benchmarks.md)) | none |
 
@@ -464,10 +507,8 @@ actionlint and asserts the path-filter and slot cases.
 --all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
 warnings` — the workspace deliberately keeps hygiene lints at `warn`, root
 `Cargo.toml [workspace.lints]`; clippy's deny-by-default correctness lints
-still fail the build), then `cargo check --workspace --all-features` —
-which proves on a CUDA-less runner that the `cuda`/`nvdec` features stay
-runtime-dlopen-only and never grow a link-time CUDA dependency
-([cv/pipeline](../cv/pipeline.md) D8) — then **`cargo nextest run
+still fail the build), then `cargo check --workspace --all-features`,
+then **`cargo nextest run
 --workspace`** and `cargo doc --workspace --no-deps` under `RUSTDOCFLAGS=-D
 warnings`.
 
@@ -537,12 +578,11 @@ different version than its tag points a user at source that is not what
 they are running.
 
 It publishes to `ghcr.io` the CPU image `:X.Y.Z` for linux/amd64 and
-linux/arm64 (each built natively, joined by digest) and the amd64
-`:X.Y.Z-cuda`; static musl `falcon` binaries for x86_64 and aarch64; the
-Helm chart and a per-minor docs deploy once their sources exist; and a
-GitHub release with git-cliff notes, the binaries and `SHA256SUMS`. The
-notes name the CUDA image's current limitation, since hardware decode does
-not function yet ([cv/pipeline](../cv/pipeline.md) V4).
+linux/arm64 (each built natively, joined by digest); static musl `falcon`
+binaries for x86_64 and aarch64; the Helm chart, versioned as the release,
+to `oci://ghcr.io/OWNER/charts/falcon`; a per-minor docs deploy once its
+secrets exist; and a GitHub release with git-cliff notes, the
+binaries and `SHA256SUMS`.
 
 `:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
 (`v0.2.0-rc1`) publishes its version tag and a GitHub *prerelease*, but
@@ -559,8 +599,7 @@ Images are built with `--build-arg FALCON_GIT_SHA=<tagged commit>`, and
 each architecture's image is smoke-tested to serve that revision from
 `GET /version` before it is pushed. The same smoke test enables object
 detection with a one-node ONNX model, so the image's own ONNX Runtime is
-loaded and commits a session on that architecture; the `-cuda` image has no
-smoke test. A build without the arg reports the
+loaded and commits a session on that architecture. A build without the arg reports the
 revision as unknown; one with a value that is not a 40-hex commit id fails.
 The musl binaries cannot load ONNX Runtime (static musl cannot `dlopen` the
 glibc library), so they serve the command-line uses; analysis needs the
@@ -574,11 +613,12 @@ image.
   runtime with the one C library the binary needs, running nonroot.
   Rejected: alpine/musl (ONNX Runtime and `ort` load-dynamic are
   glibc-oriented), full debian runtime (attack surface).
-- **D2 — Compose is a dev stack.** In-memory dex, static passwords, debug
-  OTLP exporter, `latest` tags for infra images: all acceptable because
-  this stack exists to exercise integration paths locally, not to be
-  copied to production. Production guidance is config + orchestrator
-  restart policy ([configuration](../configuration.md) A3).
+- **D2 — The development stack is not a deployment.** In-memory dex,
+  static passwords, debug OTLP exporter, `latest` tags for infra images:
+  all acceptable in `deploy/dev/` because it exists to exercise
+  integration paths locally. The deployments are `deploy/compose.yaml`
+  and the Helm chart (adr/0041), which pin their infrastructure images to
+  a release line and ship no development services.
 - **D3 — Latest stable toolchain, no pin.** `rust-toolchain.toml` names
   `stable` and the Dockerfile builds on `cargo-chef:latest-rust-1`, so
   every environment compiles with the newest stable release and nothing is
@@ -591,15 +631,15 @@ image.
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
-- **D5 — The container healthcheck probes `/health/live`, and this is not
-  negotiable.** Readiness is an alert channel, not a kill switch
-  ([api/http](../api/http.md) D5). Wiring the healthcheck to
-  `/health/ready` would make a full disk, a briefly unreachable S3
-  endpoint, or a slow database restart the container — a restart that
+- **D5 — The container healthcheck probes `/livez`, and this is not
+  negotiable.** Readiness is not a kill switch
+  ([api/http](../api/http.md) D5, adr/0017). Wiring the healthcheck to
+  `/readyz` would make a briefly unreachable S3 endpoint or a slow
+  database restart the container — a restart that
   fixes none of those conditions, loses the in-flight recording buffers,
   and repeats forever while an operator is trying to triage. Availability
   during degradation is the entire point of a surveillance recorder.
-  Rejected: `/health/ready` as the probe target (crash loop on degraded
+  Rejected: `/readyz` as the probe target (crash loop on degraded
   dependencies), and no healthcheck at all (a wedged process that still
   holds its listener is then invisible to the orchestrator).
 - **D6 — Liveness probe + orchestrator restart policy is the whole
@@ -614,16 +654,8 @@ image.
   namespace, and disk, so every failure that would wedge the server can
   wedge its watchdog. This also keeps the image single-binary, which is
   what makes the distroless runtime possible at all (D1).
-- **D7 — CPU-only default image, CUDA as a separate published variant.**
-  Most installations do not have a GPU, and a multi-gigabyte CUDA runtime
-  in the default image would tax every one of them for a feature they
-  cannot use. Publishing `falcon:X.Y.Z` (distroless, CPU) and
-  `falcon:X.Y.Z-cuda` (CUDA runtime, NVDEC + CUDA EP) from shared builder
-  stages keeps the common path small and makes GPU support an explicit
-  operator choice with explicit host prerequisites
-  ([host-setup](host-setup.md)). Rejected: one fat image with runtime
-  feature detection (pays the size cost universally), and a CUDA image as
-  the only image (breaks CPU-only deployments outright).
+- **D7 — One CPU-only image.** The CUDA variant is deleted with hardware
+  decode (adr/0013); `falcon:X.Y.Z` (distroless, CPU) is the only image.
 
 - **D8 — Debug builds carry line tables; dependencies carry no debug info
   at all.** Measured on this workspace: a debug integration-test binary was
@@ -706,12 +738,12 @@ image.
 - **A3** — Secrets (`FALCON_MASTER_KEY`, S3 keys, camera passwords) enter
   via container environment, never baked into image or config file
   ([configuration](../configuration.md) D5).
-- **A4** — The host running the CUDA variant supplies the NVIDIA kernel
-  driver and the NVIDIA Container Toolkit; the image ships only the
-  userspace CUDA runtime. Driver/runtime version skew is an operator
-  concern and surfaces as a failed NVDEC probe, not as a silent
-  degradation ([cv/pipeline](../cv/pipeline.md) A4).
 
 ## Current deviations
 
-None.
+- **HA replicas each record every camera.** Per-camera leases (adr/0007)
+  are not implemented yet, so with `values-ha.yaml` every replica runs a
+  recording chain for every configured camera. Until they land, run HA
+  with one replica, or with no cameras, and treat the second replica as
+  an API and playback server only. The kind e2e asserts no lease
+  takeover until they land (issue #46).

@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 15s
+
+# Worked alerting-rule example (disk free space, docs/operations/host-setup.md).
+# Prometheus only takes rules from separate files, so the rule lives in
+# deploy/dev/prometheus-rules.yaml; compose mounts it at this path.
+rule_files:
+  - /etc/prometheus/falcon-rules.yaml
+
+scrape_configs:
+  - job_name: falcon
+    static_configs:
+      # The ops listener (server.ops_bind): /metrics is served nowhere else.
+      - targets: ["falcon:9464"]
+    metrics_path: /metrics
