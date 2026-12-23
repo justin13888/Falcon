@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0019_store_identity.sql (adr/0060). Storage
+-- PostgreSQL twin of sqlite/0019_store_identity.sql (adr/0061). Storage
 -- forms: 0001_init.sql.
 CREATE TABLE database_identity (
     id   BIGINT PRIMARY KEY CHECK (id = 1),

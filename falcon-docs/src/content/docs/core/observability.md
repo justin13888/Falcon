@@ -185,6 +185,26 @@ are client-controlled input, and the `/graphql` row of
 `falcon_http_request_seconds` already covers the endpoint's latency.
 Deeper GraphQL introspection belongs to tracing, not metrics.
 
+### Camera meters (adr/0060)
+
+`CameraStats` (`falcon-core/src/camera_stats.rs`) holds one meter per
+running camera for `GET /api/system/camera-health`
+([api/http](../api/http.md)). It is separate from the metrics above:
+Prometheus keeps history on the ops listener, a meter answers "right now"
+on the main one.
+
+| Measurement | Written by | Window |
+|---|---|---|
+| bitrate, fps | `CameraSupervisor`, as frames are pulled | 10 s |
+| gaps, newest footage | `Recorder`, per segment indexed | 24 h |
+| decoder lag | `CameraAnalyzer`: arrival to end of decode, queueing included | 1 min |
+| inference latency | `CameraAnalyzer`: `InferenceOutcome::latency` | 1 min |
+
+A write takes a short lock and never awaits, and nothing reads a meter to
+decide what to record. `CameraRegistry` starts a meter with a camera's
+chain and drops it with the chain, so a settings change resets it and a
+reconnect does not.
+
 ## Decisions
 
 - **D1 — `metrics` facade + Prometheus pull, OTLP for traces only.**

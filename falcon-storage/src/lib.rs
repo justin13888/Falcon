@@ -4,7 +4,7 @@
 //! per-camera, per-day data keys (adr/0051), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
 //! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
-//! is the database's own before it is written to (adr/0060).
+//! is the database's own before it is written to (adr/0061).
 
 mod backend;
 mod chunk;
@@ -24,7 +24,7 @@ pub use chunk::{
     surviving_prefix,
 };
 pub use credentials::{CameraCredentials, CredentialSealer};
-pub use disk::{DiskMonitor, DiskPressure};
+pub use disk::{DiskMonitor, DiskPressure, DiskSpace, DiskUsage};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{
     DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation, WrappedDek,

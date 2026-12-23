@@ -62,7 +62,7 @@ honours cancellation first; a failed pass is logged and the loop goes on.
 
 No sweep, eviction or orphan pass runs unless the primary store is verified
 to match the database at that moment
-([../storage/identity.md](../storage/identity.md), adr/0060).
+([../storage/identity.md](../storage/identity.md), adr/0061).
 
 ### Orphan reconciliation — `OrphanSweeper` (`orphan.rs`)
 

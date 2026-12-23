@@ -99,7 +99,7 @@ Key → config → database → objects → adopt → start → verify:
 The two planes are intentionally not transactionally coupled
 ([../architecture.md](../architecture.md)): a DB snapshot and an object
 backup taken at different moments diverge. Falcon refuses a store that
-does not match the database until an operator adopts it (adr/0060); a
+does not match the database until an operator adopts it (adr/0061); a
 snapshot taken under an hour before the failure can pass unnoticed. After
 that, both directions are tolerated:
 

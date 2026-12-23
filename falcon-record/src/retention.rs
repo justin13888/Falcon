@@ -226,7 +226,7 @@ impl RetentionSweeper {
     }
 
     /// Name the stores behind the storage: no sweep or eviction deletes
-    /// while the primary one is not verified (adr/0060).
+    /// while the primary one is not verified (adr/0061).
     #[must_use]
     pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
         self.identities = identities;

@@ -1,4 +1,4 @@
-//! Store identity (adr/0060) over this process's database: the configured
+//! Store identity (adr/0061) over this process's database: the configured
 //! backends, the ledger their markers are checked against, and
 //! `falcon store`.
 

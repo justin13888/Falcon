@@ -9,15 +9,15 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{Backoff, CameraId, Clock, Event};
+use falcon_core::{Backoff, CameraId, CameraMeter, Clock, Event};
 use falcon_core::{CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal};
 use falcon_db::CameraRepo;
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
-use falcon_media::StreamError;
+use falcon_media::{FrameKind, StreamError};
 
 use crate::error::RecordError;
 use crate::recorder::Recorder;
@@ -92,6 +92,8 @@ pub struct CameraSupervisor {
     /// classification consumer — non-blocking `try_send`, so the analyzer
     /// can never backpressure recording (cv/audio.md D3).
     audio_tee: Option<tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
+    /// Told of every session and frame the camera delivers (adr/0060).
+    meter: Option<Arc<CameraMeter>>,
 }
 
 impl std::fmt::Debug for CameraSupervisor {
@@ -120,7 +122,16 @@ impl CameraSupervisor {
             clock,
             keyframe_broadcaster: None,
             audio_tee: None,
+            meter: None,
         }
+    }
+
+    /// Report what the camera delivers to its meter (adr/0060): every frame
+    /// as it is pulled, before the write queue can drop it.
+    #[must_use]
+    pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
+        self.meter = Some(meter);
+        self
     }
 
     /// Install the keyframe tee: every ingest frame stream is wrapped with
@@ -191,6 +202,18 @@ impl CameraSupervisor {
                     ));
                     consecutive_failures = 0;
                     backoff.reset();
+                    let stream: FrameStream = match self.meter.clone() {
+                        Some(meter) => {
+                            meter.session_started();
+                            Box::pin(stream.inspect(move |frame| {
+                                if let Ok(frame) = frame {
+                                    let video = matches!(frame.kind, FrameKind::Video(_));
+                                    meter.frame(frame.payload.len(), video);
+                                }
+                            }))
+                        }
+                        None => stream,
+                    };
                     // Install the keyframe tee inside the supervised chain:
                     // ingest -> tee_keyframes -> recorder. The tee publishes
                     // every keyframe on the shared broadcaster (feeding the CV
@@ -239,6 +262,9 @@ impl CameraSupervisor {
                             .await;
                     pull_cancel.cancel();
                     let pulled = pull.await;
+                    if let Some(meter) = &self.meter {
+                        meter.session_ended();
+                    }
                     // The session is over, so nothing is being dropped; the
                     // next session's queue starts empty.
                     health.recover_cause(
@@ -791,6 +817,117 @@ mod tests {
             "the pull stalled behind the store after {} of 600 frames",
             pulled.load(Ordering::SeqCst)
         );
+    }
+
+    /// A camera whose first session serves the frames a test sends and ends
+    /// when the test hangs up. Its second start reports itself and never
+    /// connects.
+    struct ScriptedIngest {
+        camera_id: CameraId,
+        frames: parking_lot::Mutex<Option<tokio::sync::mpsc::Receiver<falcon_media::MediaFrame>>>,
+        restarted: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl CameraIngest for ScriptedIngest {
+        fn camera_id(&self) -> CameraId {
+            self.camera_id
+        }
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            let frames = self.frames.lock().take();
+            let Some(frames) = frames else {
+                if let Some(tx) = self.restarted.lock().take() {
+                    let _ = tx.send(());
+                }
+                return std::future::pending().await;
+            };
+            let (params, _) = SyntheticCameraIngest::new(self.camera_id).start().await?;
+            let stream = futures::stream::unfold(frames, |mut frames| async move {
+                frames.recv().await.map(|frame| (Ok(frame), frames))
+            });
+            Ok((params, Box::pin(stream)))
+        }
+    }
+
+    /// adr/0060: the meter counts video frames only towards the frame rate
+    /// and every frame towards the bitrate, and reads nothing once the
+    /// session ends.
+    #[tokio::test]
+    async fn the_meter_follows_the_session_and_tells_video_from_audio() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cams, camera_id).await;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let recorder = small_chunk_recorder(
+            &pool,
+            camera_id,
+            Arc::new(OpendalStorage::memory().unwrap()),
+            bus.clone(),
+        )
+        .await;
+        let (frames, rx) = tokio::sync::mpsc::channel(16);
+        let (restarted_tx, restarted) = tokio::sync::oneshot::channel();
+        let stats = falcon_core::CameraStats::new();
+        let supervisor = CameraSupervisor::new(
+            fast_backoff(camera_id),
+            Arc::new(ScriptedIngest {
+                camera_id,
+                frames: parking_lot::Mutex::new(Some(rx)),
+                restarted: parking_lot::Mutex::new(Some(restarted_tx)),
+            }),
+            recorder,
+            Arc::new(cams),
+            bus,
+            WallClock::shared(),
+        )
+        .with_meter(stats.track(camera_id));
+        let run = tokio::spawn(async move { supervisor.run(CancellationToken::new()).await });
+
+        // Each round is 1,000 bytes of video and 1,000 of audio. Rates cover
+        // whole seconds only, so feed the camera until one has passed.
+        let feed = async {
+            for n in 0u64.. {
+                for kind in [
+                    FrameKind::Video(falcon_media::VideoCodec::H264),
+                    FrameKind::Audio(falcon_media::AudioCodec::Pcm),
+                ] {
+                    let pts = Duration::from_millis(n * 10);
+                    let frame = falcon_media::MediaFrame {
+                        payload: bytes::Bytes::from_static(&[0; 1_000]),
+                        kind,
+                        pts,
+                        dts: pts,
+                        is_keyframe: n.is_multiple_of(5),
+                        received_at: jiff::Timestamp::now(),
+                    };
+                    frames.send(frame).await.unwrap();
+                }
+                let stream = stats.snapshot(camera_id).unwrap().stream;
+                if let Some(rate) = stream.filter(|r| r.frames_per_second > 0.0) {
+                    return rate;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            unreachable!("the feed is endless")
+        };
+        let rate = tokio::time::timeout(Duration::from_secs(20), feed)
+            .await
+            .unwrap();
+        // 16,000 bits a round over one video frame; a round split by a
+        // second's boundary moves it a little, counting audio halves it.
+        let per_frame = rate.bits_per_second / rate.frames_per_second;
+        assert!((per_frame - 16_000.0).abs() < 4_000.0, "{rate:?}");
+
+        drop(frames);
+        tokio::time::timeout(Duration::from_secs(10), restarted)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.snapshot(camera_id).unwrap().stream, None);
+        run.abort();
     }
 
     /// #31: a store stalled long enough to fill the write queue degrades

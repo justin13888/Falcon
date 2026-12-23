@@ -4,12 +4,13 @@
 //! the camera runtime, discovery, the event feed); [`Api`] is the Kynos
 //! context built over it, which also knows how to verify a token.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{AlertNotifier, CameraId, ClipExporter, RuntimeSettings};
+use falcon_core::{AlertNotifier, CameraId, CameraStats, ClipExporter, RuntimeSettings};
 use falcon_db::Repositories;
-use falcon_storage::CredentialSealer;
+use falcon_storage::{CredentialSealer, DiskMonitor};
 use falcon_vision::FaceMatcher;
 use kynos::di::Provides;
 use kynos::security::Authenticates;
@@ -79,6 +80,15 @@ impl SettingsLifecycle for NoopCameraLifecycle {
     }
 }
 
+/// The disks footage is stored on.
+#[derive(Debug, Clone)]
+pub struct StorageDisks {
+    pub monitor: Arc<DiskMonitor>,
+    /// The monitored root every chunk is written to: the primary backend's,
+    /// when that is a filesystem.
+    pub primary: Option<PathBuf>,
+}
+
 /// The dependencies API handlers read.
 pub struct ApiContext {
     pub repositories: Repositories,
@@ -103,6 +113,10 @@ pub struct ApiContext {
     pub exports: Arc<dyn ClipExporter>,
     /// Sends test notifications through the alert engine (adr/0043).
     pub alerts: Arc<dyn AlertNotifier>,
+    /// What each running camera is doing (adr/0060).
+    pub camera_stats: CameraStats,
+    /// `None` when no storage backend is a filesystem.
+    pub disks: Option<StorageDisks>,
     /// Cancelled at shutdown; ends every open event stream so the host's
     /// graceful drain is not held open by a connection that never finishes.
     pub shutdown: CancellationToken,

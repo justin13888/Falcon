@@ -8,7 +8,7 @@
 //! is deleted. Spool entries no open chunk names are dropped.
 //!
 //! Both compare the database with the store, so neither starts until every
-//! store footage is read from is verified (adr/0060): an unmounted store
+//! store footage is read from is verified (adr/0061): an unmounted store
 //! looks like one whose chunks were all lost.
 //!
 //! [`recover_open_chunks`] runs once, before any camera starts, so no

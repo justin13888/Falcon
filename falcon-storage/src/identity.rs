@@ -1,4 +1,4 @@
-//! Store identity (adr/0060): proof that a storage backend is the one this
+//! Store identity (adr/0061): proof that a storage backend is the one this
 //! database records in, before anything is written to it or deleted from it.
 //!
 //! Each persistent backend (a filesystem root, an S3 bucket and prefix)

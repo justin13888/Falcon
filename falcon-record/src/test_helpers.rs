@@ -28,7 +28,7 @@ pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
 }
 
 /// `storage`, already another database's store, as the primary store of a
-/// new one: refused until adopted (adr/0060).
+/// new one: refused until adopted (adr/0061).
 pub(crate) async fn foreign_store(storage: &Arc<dyn Storage>) -> Arc<StoreIdentity> {
     let store = || {
         StoreIdentity::new(

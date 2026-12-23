@@ -8,7 +8,7 @@
 //! row (chunk by storage key, init segment by recording id) still
 //! references. A database restored from a backup knows none of the footage
 //! recorded since, so no pass runs until the primary store is verified to
-//! match it (adr/0060). One pass runs shortly after boot, then on a slow interval.
+//! match it (adr/0061). One pass runs shortly after boot, then on a slow interval.
 //! Design: [stream/retention](../../docs/stream/retention.md).
 
 use std::str::FromStr as _;

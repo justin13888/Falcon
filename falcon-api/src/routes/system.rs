@@ -1,17 +1,28 @@
-//! The caller, the build, discovery, health history and the audit log.
+//! The caller, the build, discovery, camera and storage health, health
+//! history and the audit log.
 
+mod forecast;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::BuildInfo;
+use falcon_core::{BuildInfo, CameraId, RecordingSettings};
+use falcon_db::{ChunkTier, DbError, TierUsage};
+use jiff::{SignedDuration, Timestamp};
 use kynos::prelude::*;
 
-use super::Page;
+use self::forecast::{Footage, Forecast, TierBytes, disk_forecast};
+use super::cameras::visible_page;
+use super::{MAX_LIMIT, Page};
 use crate::context::ApiContext;
 use crate::discovery::DiscoveryError;
 use crate::error::ApiError;
-use crate::security::{Admin, Caller, View};
-use crate::types::{AuditEntry, BuildIdentity, DiscoveredCamera, SystemHealth};
+use crate::security::{Admin, Caller, View, principal};
+use crate::types::{
+    AuditEntry, BuildIdentity, CameraFootage, CameraHealth, DiscoveredCamera, ForecastOutcome,
+    StorageDisk, StorageForecast, StorageHealth, SystemHealth,
+};
 
 /// How long a discovery probe listens when the request does not say.
 /// WS-Discovery replies trickle in with no "that's everyone" signal, so the
@@ -72,6 +83,225 @@ pub(crate) async fn system_health(
         .list(None, None, page.limit(), page.offset())
         .await?;
     Ok(Json(rows.into_iter().map(SystemHealth::from).collect()))
+}
+
+/// Lists what each camera the caller may see is doing right now, ordered by
+/// name.
+///
+/// Measurements are this server's, in memory, and start again when it does
+/// or when a camera's settings change: `measured_since` says when. A camera
+/// this server is not running has none.
+#[kynos::get("/system/camera-health")]
+pub(crate) async fn camera_health(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Query(page): Query<Page>,
+) -> Result<Json<Vec<CameraHealth>>, ApiError> {
+    let rows = visible_page(&api, &principal(caller.into_inner()), &page).await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|camera| {
+                let measured = api.camera_stats.snapshot(camera.id);
+                CameraHealth::new(camera, measured)
+            })
+            .collect(),
+    ))
+}
+
+/// How long before now the day footage growth is measured over ends. A
+/// chunk's tier is decided 10 to 15 minutes after it ends (adr/0053), so by
+/// then every chunk has one.
+const GROWTH_LAG: SignedDuration = SignedDuration::from_hours(1);
+const GROWTH_WINDOW: SignedDuration = SignedDuration::from_hours(24);
+/// The least of that day a camera must have existed for its growth to mean
+/// anything.
+const GROWTH_MIN: SignedDuration = SignedDuration::from_hours(1);
+/// Footage must reach back to within this fraction of the start of what
+/// growth is measured over. Retention deletes oldest first and leaves no
+/// trace, so where the start is missing the rest of the day may be too.
+const GROWTH_START_FRACTION: i32 = 10;
+
+/// Reads disk space, each camera's footage against its quota, and when
+/// either is forecast to run out.
+///
+/// Forecasts take the last day's growth and the retention windows in force
+/// now. Admin-only: it names host paths and counts every camera's footage.
+/// It reads the whole footage index, so poll it slowly.
+#[kynos::get("/system/storage-health")]
+pub(crate) async fn storage_health(
+    _caller: Scoped<Caller, Admin>,
+    Inject(api): Inject<Arc<ApiContext>>,
+) -> Result<Json<StorageHealth>, ApiError> {
+    let now = Timestamp::now();
+    let until = now - GROWTH_LAG;
+    let from = until - GROWTH_WINDOW;
+    let mut usage: HashMap<CameraId, Vec<TierUsage>> = HashMap::new();
+    for tier in api.repositories.chunks.usage_by_tier(from, until).await? {
+        usage.entry(tier.camera_id).or_default().push(tier);
+    }
+
+    let mut cameras = Vec::new();
+    let mut footage = Vec::new();
+    for camera in every_camera(&api).await? {
+        let Some(policy) = recording_policy(&api, camera.id).await? else {
+            continue;
+        };
+        let tiers = usage.remove(&camera.id).unwrap_or_default();
+        let start = camera.created_at.max(from);
+        let (continuous, event) = kept_bytes(&tiers, &policy, start, until);
+        let settings = match policy {
+            Policy::Swept(settings) => settings,
+            Policy::Unreadable => RecordingSettings::keep_forever(),
+        };
+        let forecast = Footage::new(continuous, event, &settings);
+        footage.push(forecast);
+        cameras.push(CameraFootage {
+            camera_id: camera.id.as_uuid(),
+            name: camera.name,
+            kept_bytes: continuous.bytes.saturating_add(event.bytes),
+            quota_bytes: (settings.quota_bytes > 0).then_some(settings.quota_bytes),
+            bytes_per_day: continuous
+                .per_day
+                .zip(event.per_day)
+                .map(|(continuous, event)| continuous + event),
+            quota_forecast: forecast.quota_forecast().map(|f| present(f, now)),
+        });
+    }
+
+    let mut health = StorageHealth {
+        disks: Vec::new(),
+        min_free_bytes: None,
+        disk_forecast: None,
+        cameras,
+    };
+    if let Some(disks) = &api.disks {
+        let watermark = disks.monitor.watermark_bytes();
+        health.min_free_bytes = Some(watermark);
+        for disk in disks.monitor.usage() {
+            let primary = disks.primary.as_ref() == Some(&disk.root);
+            // The first match only: a replica may name the same root.
+            if primary && health.disk_forecast.is_none() {
+                let forecast = disk.space.as_ref().map_or(Forecast::Unknown, |space| {
+                    disk_forecast(&footage, space.available_bytes, watermark)
+                });
+                health.disk_forecast = Some(present(forecast, now));
+            }
+            health.disks.push(StorageDisk::from(disk));
+        }
+    }
+    Ok(Json(health))
+}
+
+async fn every_camera(api: &ApiContext) -> Result<Vec<falcon_db::Camera>, ApiError> {
+    let mut cameras = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = api.repositories.cameras.list(MAX_LIMIT, offset).await?;
+        let last = page.len() < MAX_LIMIT as usize;
+        cameras.extend(page);
+        if last {
+            return Ok(cameras);
+        }
+        offset += MAX_LIMIT;
+    }
+}
+
+/// What retention does with a camera's footage.
+enum Policy {
+    Swept(RecordingSettings),
+    /// Retention skips a camera whose settings it cannot read: its new
+    /// chunks are never tiered, and none of its footage is deleted.
+    Unreadable,
+}
+
+/// How retention treats the camera, or `None` when it was deleted
+/// meanwhile.
+async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<Policy>, ApiError> {
+    match api.repositories.cameras.get_recording(camera).await {
+        Ok(settings) => Ok(Some(Policy::Swept(
+            settings.unwrap_or_else(RecordingSettings::keep_forever),
+        ))),
+        Err(DbError::NotFound { .. }) => Ok(None),
+        Err(DbError::InvalidRow { source, .. }) => {
+            tracing::warn!(camera_id = %camera, error = %source,
+                "unreadable recording settings; forecasting footage kept forever");
+            Ok(Some(Policy::Unreadable))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A camera's kept continuous and event footage, and the growth of each
+/// from `start` to `until`: `None` where that is too short to tell, or where
+/// retention may have deleted some of what was recorded in it.
+///
+/// Both the quota and disk pressure delete oldest first, the quota taking
+/// events only once no continuous footage is left. So continuous footage
+/// that reaches back to `start` shows neither tier was cut short, and event
+/// footage that does speaks for itself alone.
+fn kept_bytes(
+    tiers: &[TierUsage],
+    policy: &Policy,
+    start: Timestamp,
+    until: Timestamp,
+) -> (TierBytes, TierBytes) {
+    let observed = until.duration_since(start);
+    let reaches_back =
+        |t: &TierUsage| t.oldest_ended_at.duration_since(start) <= observed / GROWTH_START_FRACTION;
+    let growth = |added: u64, whole: bool| {
+        (whole && observed >= GROWTH_MIN).then(|| per_day(added, observed))
+    };
+    if matches!(policy, Policy::Unreadable) {
+        let sum = |of: fn(&TierUsage) -> u64| tiers.iter().map(of).fold(0, u64::saturating_add);
+        let whole = tiers.is_empty() || tiers.iter().any(reaches_back);
+        let all = TierBytes {
+            bytes: sum(|t| t.bytes),
+            per_day: growth(sum(|t| t.window_bytes), whole),
+        };
+        let none = TierBytes {
+            bytes: 0,
+            per_day: Some(0.0),
+        };
+        return (all, none);
+    }
+    let find = |tier| tiers.iter().find(|t| t.tier == tier);
+    let bytes = |usage: Option<&TierUsage>, untouched: bool| {
+        usage.map_or_else(
+            || TierBytes {
+                bytes: 0,
+                per_day: growth(0, true),
+            },
+            |t| TierBytes {
+                bytes: t.bytes,
+                per_day: growth(t.window_bytes, untouched || reaches_back(t)),
+            },
+        )
+    };
+    let continuous = find(ChunkTier::Continuous);
+    (
+        bytes(continuous, false),
+        bytes(find(ChunkTier::Event), continuous.is_some_and(reaches_back)),
+    )
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn per_day(added: u64, observed: SignedDuration) -> f64 {
+    added as f64 * GROWTH_WINDOW.as_secs_f64() / observed.as_secs_f64()
+}
+
+fn present(forecast: Forecast, now: Timestamp) -> StorageForecast {
+    let (outcome, fills_at) = match forecast {
+        Forecast::Unknown => (ForecastOutcome::Unknown, None),
+        Forecast::Stable => (ForecastOutcome::Stable, None),
+        Forecast::Full => (ForecastOutcome::Full, None),
+        Forecast::Fills(days) => {
+            let at = SignedDuration::try_from_secs_f64(days * GROWTH_WINDOW.as_secs_f64())
+                .ok()
+                .and_then(|d| now.checked_add(d).ok());
+            (ForecastOutcome::Fills, at)
+        }
+    };
+    StorageForecast { outcome, fills_at }
 }
 
 /// Lists administrative actions, newest first.

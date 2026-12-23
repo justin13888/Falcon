@@ -1,5 +1,5 @@
 //! What `/readyz` checks once startup is done: the database, storage, the
-//! stores' identity (adr/0060) and camera ownership. Never disk (adr/0017).
+//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0017).
 
 use std::collections::BTreeMap;
 use std::future::Future;

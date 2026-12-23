@@ -1,4 +1,4 @@
--- Store identity (adr/0060): what the marker object in each persistent
+-- Store identity (adr/0061): what the marker object in each persistent
 -- storage backend is checked against before Falcon writes or deletes there.
 --
 -- `database_identity` is this database's own id, in one row written when it

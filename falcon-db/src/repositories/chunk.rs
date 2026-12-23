@@ -14,6 +14,18 @@ use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Chunk, ChunkState, ChunkTier};
 
+/// One camera's sealed footage of one tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TierUsage {
+    pub camera_id: CameraId,
+    pub tier: ChunkTier,
+    pub bytes: u64,
+    /// The part of `bytes` in chunks that ended in the asked window.
+    pub window_bytes: u64,
+    /// When the oldest of these chunks ended.
+    pub oldest_ended_at: Timestamp,
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ChunkRepo: Send + Sync + 'static {
@@ -67,6 +79,14 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// The bytes of the camera's tiered chunks: what its quota counts. A
     /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
+    /// Every camera's sealed bytes by tier, and how many of them ended in
+    /// `(after, until]`, and its oldest: what storage forecasts are made from (adr/0060).
+    /// Reads every chunk row.
+    async fn usage_by_tier(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<TierUsage>, DbError>;
     /// The camera's tiered chunks in quota-eviction order: every non-event
     /// chunk oldest end first, then the event chunks oldest end first. A
     /// chunk awaiting its tier is never a candidate (adr/0044).
@@ -298,6 +318,27 @@ impl ChunkRepo for SqlxChunkRepo {
         Ok(total.map_or(0, |t| u64::try_from(t).unwrap_or(0)))
     }
 
+    #[instrument(skip(self))]
+    async fn usage_by_tier(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<TierUsage>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT camera_id, tier, CAST(SUM(size_bytes) AS BIGINT) AS bytes, \
+             CAST(SUM(CASE WHEN ended_at > $1 AND ended_at <= $2 THEN size_bytes ELSE 0 END) \
+             AS BIGINT) AS window_bytes, MIN(ended_at) AS oldest_ended_at \
+             FROM chunks WHERE state = 'sealed' GROUP BY camera_id, tier"
+        )
+        .bind(SqlTimestamp(after))
+        .bind(SqlTimestamp(until))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_usage)
+        .collect())
+    }
+
     #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
     async fn list_quota_candidates(
         &self,
@@ -340,9 +381,30 @@ fn parse_uuid(row: &impl DbRow, column: &str) -> Result<Uuid, DbError> {
     })
 }
 
+fn parse_tier(row: &impl DbRow) -> Result<ChunkTier, DbError> {
+    let tier: String = row.column("tier")?;
+    ChunkTier::parse(&tier).ok_or_else(|| DbError::InvalidRow {
+        entity: "chunk",
+        source: format!("invalid chunk.tier {tier:?}").into(),
+    })
+}
+
+fn row_to_usage(row: &impl DbRow) -> Result<TierUsage, DbError> {
+    let bytes = |column| -> Result<u64, DbError> {
+        let value: i64 = row.column(column)?;
+        Ok(u64::try_from(value).unwrap_or(0))
+    };
+    Ok(TierUsage {
+        camera_id: CameraId::from_uuid(parse_uuid(row, "camera_id")?),
+        tier: parse_tier(row)?,
+        bytes: bytes("bytes")?,
+        window_bytes: bytes("window_bytes")?,
+        oldest_ended_at: row.column::<SqlTimestamp>("oldest_ended_at")?.0,
+    })
+}
+
 fn row_to_chunk(row: &impl DbRow) -> Result<Chunk, DbError> {
     let state: String = row.column("state")?;
-    let tier: String = row.column("tier")?;
     let size_bytes: i64 = row.column("size_bytes")?;
     Ok(Chunk {
         storage_key: row.column("storage_key")?,
@@ -356,10 +418,7 @@ fn row_to_chunk(row: &impl DbRow) -> Result<Chunk, DbError> {
             source: format!("invalid chunk.state {state:?}").into(),
         })?,
         motion: row.column("motion")?,
-        tier: ChunkTier::parse(&tier).ok_or_else(|| DbError::InvalidRow {
-            entity: "chunk",
-            source: format!("invalid chunk.tier {tier:?}").into(),
-        })?,
+        tier: parse_tier(row)?,
     })
 }
 
@@ -383,6 +442,7 @@ mod tests {
         motion_between_sees_only_sealed_chunks_with_motion,
         late_motion_marks_only_pending_sealed_chunks_ending_after_it,
         quota_counts_tiered_bytes_and_evicts_events_last,
+        usage_is_split_by_camera_and_tier_and_windowed_by_end,
         delete_cascades_to_the_fragment_index,
     );
 
@@ -765,6 +825,47 @@ mod tests {
             .collect();
         assert_eq!(order, [continuous.storage_key, old_event.storage_key]);
         assert_eq!(repo.tiered_bytes(CameraId::new()).await.unwrap(), 0);
+    }
+
+    /// Usage sums each camera's sealed chunks per tier, and its window takes
+    /// a chunk by its end, exclusive of the start and inclusive of the end.
+    async fn usage_is_split_by_camera_and_tier_and_windowed_by_end(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
+        let (_, other, other_rec) = setup(pool.clone()).await;
+        let repo = SqlxChunkRepo::new(pool);
+        let base = Timestamp::now() - SignedDuration::from_hours(1);
+        let min = |m: i64| base + SignedDuration::from_mins(m);
+        assert!(repo.usage_by_tier(min(0), min(9)).await.unwrap().is_empty());
+        // Chunk n ends at minute n + 1.
+        for (n, size, tier) in [
+            (0, 1, ChunkTier::Continuous),
+            (1, 10, ChunkTier::Continuous),
+            (2, 100, ChunkTier::Continuous),
+            (3, 1_000, ChunkTier::Event),
+        ] {
+            let c = sealed(&repo, (cam, rec), n, min(i64::from(n)), size, false).await;
+            repo.set_tier(&c.storage_key, tier).await.unwrap();
+        }
+        sealed(&repo, (other, other_rec), 0, min(1), 7, false).await;
+        repo.open(&chunk(cam, rec, 9, min(9))).await.unwrap();
+
+        let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
+        usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+        let row = |camera_id, tier, bytes, window_bytes, oldest| TierUsage {
+            camera_id,
+            tier,
+            bytes,
+            window_bytes,
+            oldest_ended_at: min(oldest),
+        };
+        assert_eq!(
+            usage,
+            [
+                row(cam, ChunkTier::Event, 1_000, 0, 4),
+                row(cam, ChunkTier::Continuous, 111, 110, 1),
+                row(other, ChunkTier::Pending, 7, 7, 2),
+            ]
+        );
     }
 
     /// Deleting a chunk deletes its fragment rows with it.

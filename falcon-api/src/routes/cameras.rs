@@ -185,21 +185,18 @@ async fn apply(api: &ApiContext, id: CameraId) -> Result<Camera, ApiError> {
     Ok(Camera::new(load(api, id).await?))
 }
 
-/// Lists the cameras the caller may see, ordered by name.
-#[kynos::get("/cameras")]
-pub(crate) async fn list_cameras(
-    caller: Scoped<Caller, View>,
-    Inject(api): Inject<Arc<ApiContext>>,
-    Query(page): Query<Page>,
-) -> Result<Json<Vec<Camera>>, ApiError> {
-    let caller = principal(caller.into_inner());
-    let rows = match &caller.cameras {
-        CameraAccess::All => {
-            api.repositories
-                .cameras
-                .list(page.limit(), page.offset())
-                .await?
-        }
+/// One page of the cameras the caller may see, ordered by name.
+pub(super) async fn visible_page(
+    api: &ApiContext,
+    caller: &Principal,
+    page: &Page,
+) -> Result<Vec<falcon_db::Camera>, ApiError> {
+    match &caller.cameras {
+        CameraAccess::All => Ok(api
+            .repositories
+            .cameras
+            .list(page.limit(), page.offset())
+            .await?),
         // A grant set is a handful of cameras: read each and page in memory.
         CameraAccess::Only(granted) => {
             let mut rows = Vec::with_capacity(granted.len());
@@ -209,12 +206,24 @@ pub(crate) async fn list_cameras(
                 }
             }
             rows.sort_by(|a, b| a.name.cmp(&b.name));
-            rows.into_iter()
+            Ok(rows
+                .into_iter()
                 .skip(page.offset() as usize)
                 .take(page.limit() as usize)
-                .collect()
+                .collect())
         }
-    };
+    }
+}
+
+/// Lists the cameras the caller may see, ordered by name.
+#[kynos::get("/cameras")]
+pub(crate) async fn list_cameras(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Query(page): Query<Page>,
+) -> Result<Json<Vec<Camera>>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let rows = visible_page(&api, &caller, &page).await?;
     let mut cameras = Vec::with_capacity(rows.len());
     for row in rows {
         // A camera deleted between the list and the read is skipped.

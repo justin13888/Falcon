@@ -30,6 +30,7 @@ pub use auth::{
 };
 pub use context::{
     Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCameraLifecycle, SettingsLifecycle,
+    StorageDisks,
 };
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::{ApiError, PROBLEM_BASE};

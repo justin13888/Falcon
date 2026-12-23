@@ -136,7 +136,7 @@ probes:
     periodSeconds: 5
     timeoutSeconds: 3
     failureThreshold: 120
-  # /readyz: database, storage, store identity (`stores`, adr/0060) and
+  # /readyz: database, storage, store identity (`stores`, adr/0061) and
   # camera ownership. A failure takes the pod out of the Service; it never
   # restarts it (adr/0017).
   readiness:

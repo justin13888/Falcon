@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, DiscoveryBackend, JournalFeed,
-    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, TokenVerifier, secret_digest,
+    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, StorageDisks, TokenVerifier,
+    secret_digest,
 };
 use falcon_core::{CameraId, SessionId, UserId};
 use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
@@ -56,6 +57,8 @@ pub struct Options {
     /// acts when the API reaches the store; `infra.repos.cameras` stays the
     /// plain one, so a test inspects what was really stored.
     pub cameras: Option<CameraRepoWrapper>,
+    /// The disks footage is on; `None` is an object-storage deployment.
+    pub disks: Option<StorageDisks>,
 }
 
 /// Builds the camera repository the API sees from the real one.
@@ -74,6 +77,7 @@ impl Default for Options {
             seed: true,
             exports: Arc::default(),
             cameras: None,
+            disks: None,
         }
     }
 }
@@ -132,6 +136,8 @@ impl Harness {
                 falcon_core::WallClock::shared(),
                 Arc::new(tokio::sync::Notify::new()),
             )),
+            camera_stats: falcon_core::CameraStats::new(),
+            disks: options.disks,
             shutdown: CancellationToken::new(),
             auth,
         };

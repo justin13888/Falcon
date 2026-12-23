@@ -471,7 +471,7 @@ then a read, so racing writers share one key; `rewrap` updates only while
 
 ### Migration 0019 — store identity
 
-`0019_store_identity.sql` (adr/0060, [storage/identity](../storage/identity.md))
+`0019_store_identity.sql` (adr/0061, [storage/identity](../storage/identity.md))
 adds `database_identity`, one row (`CHECK (id = 1)`) holding the database's
 own `uuid`, written when first read, and `stores`: `id`, `location`
 (`UNIQUE`), the last completed open (`open_sequence`, `open_id`,

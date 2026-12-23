@@ -47,7 +47,7 @@ pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
-pub use chunk::{ChunkRepo, SqlxChunkRepo};
+pub use chunk::{ChunkRepo, SqlxChunkRepo, TierUsage};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
@@ -159,7 +159,7 @@ pub struct Repositories {
     pub settings: Arc<dyn SettingsRepo>,
     /// Data keys wrapped under the master key (adr/0051).
     pub data_keys: Arc<dyn DataKeyRepo>,
-    /// This database's id and the stores it records in (adr/0060).
+    /// This database's id and the stores it records in (adr/0061).
     pub stores: Arc<dyn StoreIdentityRepo>,
 }
 

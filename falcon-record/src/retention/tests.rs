@@ -740,6 +740,13 @@ impl ChunkRepo for CountingChunks {
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, falcon_db::DbError> {
         self.inner.tiered_bytes(camera_id).await
     }
+    async fn usage_by_tier(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<falcon_db::TierUsage>, falcon_db::DbError> {
+        self.inner.usage_by_tier(after, until).await
+    }
     async fn list_quota_candidates(
         &self,
         camera_id: CameraId,

@@ -1,4 +1,4 @@
-//! Store identity (adr/0060) over the filesystem and S3 backends: which
+//! Store identity (adr/0061) over the filesystem and S3 backends: which
 //! stores Falcon refuses to write to or delete from, and how an operator
 //! takes one over.
 

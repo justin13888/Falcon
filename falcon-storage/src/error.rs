@@ -46,12 +46,12 @@ pub enum StorageError {
         size: u64,
     },
 
-    /// The store is not the one the database records in (adr/0060): nothing
+    /// The store is not the one the database records in (adr/0061): nothing
     /// is written to it or deleted from it.
     #[error("store {store} is refused: {cause}")]
     StoreRefused { store: String, cause: StoreMismatch },
 
-    /// The store's identity could not be checked yet (adr/0060).
+    /// The store's identity could not be checked yet (adr/0061).
     #[error("store {store} is not verified: {detail}")]
     StoreUnverified { store: String, detail: String },
 

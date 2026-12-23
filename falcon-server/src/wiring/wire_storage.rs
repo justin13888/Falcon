@@ -1,8 +1,9 @@
 //! Storage wiring: the backend stack, the stores' identity checks
-//! (adr/0060) and the disk monitor.
+//! (adr/0061) and the disk monitor.
 
 use std::sync::Arc;
 
+use falcon_api::StorageDisks;
 use falcon_core::{
     EventBus, FalconConfig, GracefulShutdown, HealthSignal, StorageBackendConfig, spawn_supervised,
 };
@@ -22,7 +23,7 @@ use super::WiringError;
 const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Interval between identity checks of every store: how long a volume
-/// unmounted under a running server can go unnoticed (adr/0060).
+/// unmounted under a running server can go unnoticed (adr/0061).
 const STORE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The storage stack, seen two ways.
@@ -73,7 +74,7 @@ pub(super) async fn build_storage(
     }
     let identities = StoreIdentities::new(identities);
     // A refused store is reported and refuses writes; it does not stop the
-    // server, which may record to the others (adr/0060).
+    // server, which may record to the others (adr/0061).
     identities.check_all().await;
     let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
         primary
@@ -195,6 +196,21 @@ pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     })
 }
 
+/// The monitored disks as the health API reads them (adr/0060): footage is
+/// written to the primary backend, so that is the one whose filling is
+/// forecast.
+pub(super) fn storage_disks(
+    config: &FalconConfig,
+    disk_monitor: &Option<Arc<DiskMonitor>>,
+) -> Option<StorageDisks> {
+    let monitor = disk_monitor.clone()?;
+    let primary = match &config.storage.primary {
+        StorageBackendConfig::Filesystem { root } => Some(root.clone()),
+        _ => None,
+    };
+    Some(StorageDisks { monitor, primary })
+}
+
 /// Start the `disk-monitor` sampling task for `disk_monitor`, if any.
 pub(super) fn spawn_disk_monitor(
     disk_monitor: &Option<Arc<DiskMonitor>>,
@@ -224,4 +240,37 @@ pub(super) fn spawn_disk_monitor(
             }
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// adr/0060: the forecast disk is the primary backend's, never a
+    /// replica's, and object storage alone has no disk at all.
+    #[test]
+    fn the_forecast_disk_is_the_primary_backends() {
+        let replica = StorageBackendConfig::Filesystem {
+            root: "/tmp/falcon-replica".into(),
+        };
+        let primary = StorageBackendConfig::Filesystem {
+            root: "/tmp/falcon-primary".into(),
+        };
+        let disks = |primary, replicas| {
+            let mut config = FalconConfig::default();
+            config.storage.primary = primary;
+            config.storage.fallbacks = Vec::new();
+            config.storage.replicas = replicas;
+            storage_disks(&config, &disk_monitor(&config)).map(|d| d.primary)
+        };
+        assert_eq!(
+            disks(primary, vec![replica.clone()]),
+            Some(Some("/tmp/falcon-primary".into()))
+        );
+        assert_eq!(
+            disks(StorageBackendConfig::Memory, vec![replica]),
+            Some(None)
+        );
+        assert_eq!(disks(StorageBackendConfig::Memory, Vec::new()), None);
+    }
 }

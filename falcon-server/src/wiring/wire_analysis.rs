@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use falcon_core::{
-    CameraConfig, CameraId, Clock, DetectionConfig, EventBus, HealthRegistry, HealthSignal,
-    RecordingCursors,
+    CameraConfig, CameraId, CameraMeter, Clock, DetectionConfig, EventBus, HealthRegistry,
+    HealthSignal, RecordingCursors,
 };
 use falcon_db::Repositories;
 use falcon_ingest::{
@@ -218,13 +218,15 @@ impl AnalysisRig {
     /// feeding it, from the substream when the camera has one and from the
     /// main stream's `keyframes` otherwise. Empty when the camera opted out
     /// of detection. `device` is the camera's [`device_motion`], which its
-    /// ONVIF event driver delivers into.
+    /// ONVIF event driver delivers into; `meter` is told of its analysis
+    /// (adr/0060).
     pub(crate) fn camera_tasks(
         &self,
         cfg: &CameraConfig,
         substream: Option<Arc<dyn CameraIngest>>,
         keyframes: Option<KeyframeStream>,
         device: Option<Arc<DeviceMotion>>,
+        meter: &Arc<CameraMeter>,
         cancel: &CancellationToken,
     ) -> Vec<(&'static str, ChainTask)> {
         if !cfg.detection_enabled {
@@ -285,8 +287,8 @@ impl AnalysisRig {
             // once and be made again for ever.
             (None, None) => return Vec::new(),
         };
-        let analyzer =
-            self.restartable_analyzer(cfg.id, self.analyzer_config(cfg, device), rx, cancel);
+        let config = self.analyzer_config(cfg, device);
+        let analyzer = self.restartable_analyzer(cfg.id, config, rx, meter, cancel);
         vec![("camera-analyzer", analyzer), feed_task]
     }
 
@@ -301,6 +303,7 @@ impl AnalysisRig {
         camera: CameraId,
         config: CameraAnalyzerConfig,
         rx: tokio::sync::mpsc::Receiver<AnalysisAccessUnit>,
+        meter: &Arc<CameraMeter>,
         cancel: &CancellationToken,
     ) -> ChainTask {
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
@@ -310,7 +313,7 @@ impl AnalysisRig {
             self.outputs.clone(),
             self.health.clone(),
         );
-        let cancel = cancel.clone();
+        let (meter, cancel) = (meter.clone(), cancel.clone());
         let mut made = false;
         Box::new(move || {
             let restarted = std::mem::replace(&mut made, true);
@@ -326,7 +329,8 @@ impl AnalysisRig {
                 scheduler.clone(),
                 outputs.clone(),
                 &health,
-            );
+            )
+            .with_meter(meter.clone());
             let (rx, cancel, signal) = (rx.clone(), cancel.clone(), signal.clone());
             Some(Box::pin(async move {
                 let mut rx = rx.lock_owned().await;

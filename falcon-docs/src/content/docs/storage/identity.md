@@ -11,7 +11,7 @@ status: draft
 Retention, the orphan sweep and chunk recovery delete by comparing the
 database with a store. If the store is not the one the database describes,
 because a volume is unmounted, a disk was swapped or a backup restored,
-they delete the wrong things. Store identity (adr/0060) detects that first
+they delete the wrong things. Store identity (adr/0061) detects that first
 and refuses to write or delete.
 
 ## Design

@@ -51,7 +51,7 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Keys(KeysCommand),
     /// Show and settle which storage backends belong to this database
-    /// (adr/0060). Falcon refuses to write to or delete from a store whose
+    /// (adr/0061). Falcon refuses to write to or delete from a store whose
     /// marker disagrees with the database: `falcon store status` says why,
     /// `falcon store adopt` takes a store over with its footage, and
     /// `falcon store init` begins an empty one in place of a lost one.

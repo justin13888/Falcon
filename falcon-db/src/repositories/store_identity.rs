@@ -1,4 +1,4 @@
-//! Store identity (adr/0060): this database's own id, and the last
+//! Store identity (adr/0061): this database's own id, and the last
 //! completed open of every store it records footage in. falcon-storage
 //! checks each store's marker object against these rows.
 

@@ -25,7 +25,7 @@ pub use repositories::{
     SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
     SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo, SqlxRecordingRepo,
     SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
-    SystemEventRepo, UserChanges, UserRepo,
+    SystemEventRepo, TierUsage, UserChanges, UserRepo,
 };
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
