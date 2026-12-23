@@ -56,6 +56,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0067) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
 | `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
+| `GET /api/cameras/{id}/activity` | main | `camera_activity` | `view`; granted cameras only | how much moved and what was active over a range; see [Motion activity](#motion-activity-adr0069) |
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
@@ -218,6 +219,23 @@ received.
 | 503 | the camera is not running, has sent no keyframe for a minute, or ten seconds passed waiting for other snapshots: one is decoded at a time |
 
 A keyframe is decoded once; requests before the next one share its JPEG.
+
+### Motion activity (adr/0069)
+
+**`/api/cameras/{id}/activity?from=&to=&resolution=`** says where the
+[activity](../cv/pipeline.md#motion-activity) is in a range, for a heat strip
+along the timeline. `/timeline` stays the one for the footage itself.
+
+- Each bucket holds the **largest** `motion_area` and every label of the 10 s
+  buckets in it, so ten seconds of motion still shows in a year-long strip.
+- `resolution` is seconds a bucket, rounded up to a multiple of 10;
+  `bucket_seconds` says what was used. Without it, about 1000 buckets come
+  back. More than 5000 is a 400.
+- Buckets are aligned to the Unix epoch, not to `from`, so panning moves the
+  strip without changing it. The first may start before `from`.
+- A missing bucket was not analysed, or its footage is gone. A quiet one is
+  there with area 0. A camera analysed only on its own detector's motion
+  (`onvif`) has none while that is quiet.
 
 ### HTTP metrics middleware
 

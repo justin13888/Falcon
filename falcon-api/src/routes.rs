@@ -214,6 +214,7 @@ pub(crate) fn router() -> Router<Api> {
                     stills::list_stills,
                     stills::still_image,
                     stills::camera_snapshot,
+                    recordings::camera_activity,
                 ]),
         )
         .mount(kynos::routes![system::version])

@@ -46,8 +46,8 @@ pub use identity::{
     SessionInfo, Setup, SetupStatus, TokenScope, UpdateAccount,
 };
 pub use playback::{
-    PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, RecordingStatus,
-    Segment,
+    ActivityBucket, ActivitySeries, PlaybackGap, PlaybackRecording, PlaybackSegment,
+    PlaybackTimeline, Recording, RecordingStatus, Segment,
 };
 pub use review::{ReviewItem, ReviewSeverity};
 pub use settings::{

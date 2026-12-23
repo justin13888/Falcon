@@ -1,12 +1,13 @@
 //! Recordings, segments and `GET /api/cameras/{id}/timeline`: footage
-//! grouped by recording, the gaps between it, and paging by segment.
+//! grouped by recording, the gaps between it, and paging by segment; and
+//! `GET /api/cameras/{id}/activity`: where the activity is.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod support;
 
 use falcon_api::PROBLEM_BASE;
-use falcon_core::{CameraId, RecordingId, SegmentId};
+use falcon_core::{ActivityBucketRow, CameraId, RecordingId, SegmentId};
 use falcon_db::{Chunk, ChunkState, Segment};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -340,5 +341,93 @@ async fn recordings_and_segments_are_listed() {
         .collect();
     assert_eq!(seqs, [1, 2]);
     assert!(segments[0].get("storage_key").is_none());
+    h.client.assert_conformance();
+}
+
+/// The activity of a range, in stored buckets and downsampled: each bucket
+/// keeps the most activity in it and every label, and one nothing was
+/// analysed in is left out.
+#[tokio::test]
+async fn activity_is_downsampled_to_the_resolution_asked_for() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
+    let base: Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
+    let after = |seconds| base + SignedDuration::from_secs(seconds);
+    for (seconds, motion_area, labels) in [
+        (0, 0.0, vec![]),
+        (10, 0.75, vec!["person"]),
+        (50, 0.25, vec!["car"]),
+        (180, 0.5, vec![]),
+    ] {
+        h.infra
+            .repos
+            .activity
+            .upsert(&ActivityBucketRow {
+                camera_id: cid,
+                started_at: after(seconds),
+                motion_area,
+                labels: labels.into_iter().map(str::to_owned).collect(),
+            })
+            .await
+            .unwrap();
+    }
+    let activity = async |query: Value| {
+        let res = h
+            .client
+            .get(&format!(
+                "/api/cameras/{cid}/activity?{}",
+                query_string(&query)
+            ))
+            .bearer(VIEWER)
+            .send()
+            .await;
+        res.assert_status(200);
+        res.json::<Value>()
+    };
+
+    // Asked from within the first bucket, for 55 seconds: whole minutes.
+    let data = activity(json!({ "from": after(20), "to": after(240), "resolution": 55 })).await;
+    assert_eq!(data["camera_id"], cid.to_string());
+    assert_eq!(at(&data["from"]), after(20));
+    assert_eq!(data["bucket_seconds"], 60);
+    assert_eq!(
+        data["buckets"],
+        json!([
+            { "started_at": base, "motion_area": 0.75, "labels": ["car", "person"] },
+            { "started_at": after(180), "motion_area": 0.5, "labels": [] },
+        ])
+    );
+
+    let data = activity(json!({ "from": base, "to": after(180) })).await;
+    assert_eq!(data["bucket_seconds"], 10);
+    let starts: Vec<_> = data["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| at(&b["started_at"]))
+        .collect();
+    assert_eq!(starts, [base, after(10), after(50)]);
+    h.client.assert_conformance();
+}
+
+#[tokio::test]
+async fn activity_rejects_an_inverted_range_and_too_many_buckets() {
+    let h = Harness::new().await;
+    let cid = h.camera("playback").await;
+    let from = Timestamp::now();
+    for query in [
+        json!({ "from": from, "to": from }),
+        json!({ "from": from, "to": from + SignedDuration::from_hours(24), "resolution": 10 }),
+    ] {
+        h.client
+            .get(&format!(
+                "/api/cameras/{cid}/activity?{}",
+                query_string(&query)
+            ))
+            .bearer(VIEWER)
+            .send()
+            .await
+            .assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
+    }
     h.client.assert_conformance();
 }

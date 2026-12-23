@@ -1276,6 +1276,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cameras/{camera_id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How much moved, and which objects were active, over `[from, to)`: each bucket holds the most activity in it, so a coarse series hides nothing. Use `/timeline` for the footage itself. */
+        get: operations["camera_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -3070,6 +3087,50 @@ export interface components {
             size_bytes: number;
             /** @description Present for a preview. */
             tiles?: components["schemas"]["PreviewTiles"] | null;
+        };
+        /** @description The most activity analysis saw in one bucket of time. */
+        ActivityBucket: {
+            /**
+             * Format: date-time
+             * @description When it starts: a multiple of `bucket_seconds` since the Unix epoch,
+             *     so the first may start before the range.
+             */
+            started_at: string;
+            /**
+             * Format: float
+             * @description The largest share of the unmasked frame that moved in any one frame,
+             *     0 to 1. Motion a camera's own detector reports without saying where
+             *     is 1.
+             */
+            motion_area: number;
+            /** @description The labels of the objects active in it, sorted. */
+            labels: string[];
+        };
+        /**
+         * @description Where the activity is in a range of a camera's time, for drawing a heat
+         *     strip along its timeline.
+         */
+        ActivitySeries: {
+            /** Format: uuid */
+            camera_id: string;
+            /**
+             * Format: date-time
+             * @description The requested range, echoed.
+             */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /**
+             * Format: uint64
+             * @description How long each bucket is: the requested resolution rounded up to a
+             *     multiple of 10, or the one chosen when none was requested.
+             */
+            bucket_seconds: number;
+            /**
+             * @description The buckets with any part analysed, oldest first. One missing was not
+             *     analysed at all, or its footage is gone.
+             */
+            buckets: components["schemas"]["ActivityBucket"][];
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -17332,6 +17393,155 @@ export interface operations {
                 };
                 content: {
                     "image/jpeg": unknown;
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    camera_activity: {
+        parameters: {
+            query: {
+                /** @description Start of the range, inclusive. */
+                from: string;
+                /** @description End of the range, exclusive; after `from`. */
+                to: string;
+                /**
+                 * @description Seconds each bucket covers, rounded up to a multiple of 10. When
+                 *     absent, the finest that needs no more than about 1000 buckets. One
+                 *     that needs more than 5000 is refused.
+                 */
+                resolution?: number;
+            };
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivitySeries"];
                 };
             };
             /** @description Bad Request; Invalid request */
