@@ -184,7 +184,7 @@ impl OrphanSweeper {
     async fn is_referenced(&self, meta: &ObjectMetadata) -> Result<bool, RecordError> {
         let key = meta.key.as_str();
         if key.ends_with("/init.m4s") {
-            let Some(rid) = parse_recording_id(key) else {
+            let Some(rid) = recording_of_key(key) else {
                 return Ok(true);
             };
             return Ok(self.recordings.get(rid).await?.is_some());
@@ -193,8 +193,10 @@ impl OrphanSweeper {
     }
 }
 
-/// Extract the `RecordingId` from a `…/recording-{rid}/…` path component.
-fn parse_recording_id(key: &str) -> Option<RecordingId> {
+/// The recording a storage key belongs to, from its `recording-{rid}` path
+/// component. An init segment has no row but its recording's.
+#[must_use]
+pub fn recording_of_key(key: &str) -> Option<RecordingId> {
     key.split('/')
         .find_map(|part| part.strip_prefix("recording-"))
         .and_then(|rid| RecordingId::from_str(rid).ok())

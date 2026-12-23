@@ -38,7 +38,7 @@ marker.
 | Found | Verdict |
 |---|---|
 | Both sides agree | verified |
-| No marker, never opened, and no footage or a chunk the database indexes | begun as this database's store |
+| No marker, never opened, and no footage, or a chunk or a recording's init segment the database knows | begun as this database's store |
 | No marker where a store was open | refused: unmounted, wiped or replaced |
 | Another database's id | refused: another installation's store |
 | Another store's id than the location's | refused: swapped |

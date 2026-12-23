@@ -3,15 +3,19 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_db::{ChunkRepo, DbError, Repositories, StoreIdentityRepo, StoreOpenRow, StoreRow};
+use falcon_db::{
+    ChunkRepo, DbError, RecordingRepo, Repositories, StoreIdentityRepo, StoreOpenRow, StoreRow,
+};
+use falcon_record::recording_of_key;
 use falcon_storage::{CLAIM_LEASE, StorageError, StorageKey, StoreLedger, StoreOpen, StoreRecord};
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
-/// The `stores` and `chunks` tables.
+/// The `stores`, `chunks` and `recordings` tables.
 pub(super) struct DbStoreLedger {
     stores: Arc<dyn StoreIdentityRepo>,
     chunks: Arc<dyn ChunkRepo>,
+    recordings: Arc<dyn RecordingRepo>,
 }
 
 impl DbStoreLedger {
@@ -19,6 +23,7 @@ impl DbStoreLedger {
         Self {
             stores: repos.stores.clone(),
             chunks: repos.chunks.clone(),
+            recordings: repos.recordings.clone(),
         }
     }
 }
@@ -95,16 +100,22 @@ impl StoreLedger for DbStoreLedger {
         self.stores.release(id, claim).await.map_err(failed)
     }
 
-    /// Stops at the first chunk found, so a store of this database's costs
+    /// Stops at the first object known, so a store of this database's costs
     /// about one query.
     async fn knows_any(&self, keys: &[StorageKey]) -> Result<bool, StorageError> {
         for key in keys {
-            // A recording's init segment has no chunk row.
-            if key.as_str().ends_with("/init.m4s") {
-                continue;
-            }
-            let chunk = self.chunks.get(key.as_str()).await.map_err(failed)?;
-            if chunk.is_some() {
+            // An init segment has no chunk row, but its recording's outlives
+            // every chunk: all that is left of a fallback used once.
+            let known = if key.as_str().ends_with("/init.m4s") {
+                match recording_of_key(key.as_str()) {
+                    Some(id) => self.recordings.get(id).await.map_err(failed)?.is_some(),
+                    None => false,
+                }
+            } else {
+                let chunk = self.chunks.get(key.as_str()).await.map_err(failed)?;
+                chunk.is_some()
+            };
+            if known {
                 return Ok(true);
             }
         }

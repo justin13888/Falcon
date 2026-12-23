@@ -23,7 +23,7 @@ decision {
   "A refused store does not stop the server. The other stores keep recording, and open chunks stay in the spool until the store is verified or adopted."
   "Retention, eviction and the orphan sweep need the primary store verified at that moment; recovery needs the primary and every fallback. A store that does not answer keeps its verdict for writes and stops those passes."
   "A store the database has verified before stays usable when a new open cannot be written, so a full disk can still be evicted from."
-  "A location without a marker is begun as a new store when it holds no footage or holds a chunk the database indexes, which is how stores from before this record are taken over; otherwise it is refused."
+  "A location without a marker is begun as a new store when it holds no footage, or a chunk or recording the database lists, which is how stores from before this record are taken over; otherwise it is refused."
   "`falcon store adopt` makes a store this database's with its footage, `falcon store init` begins an empty one in place of a lost one, both under a new store id. `falcon store status` reports each store and changes nothing."
 }
 consequences {

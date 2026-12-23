@@ -18,7 +18,7 @@ mod supervisor;
 mod test_helpers;
 
 pub use error::RecordError;
-pub use orphan::{OrphanConfig, OrphanSweeper};
+pub use orphan::{OrphanConfig, OrphanSweeper, recording_of_key};
 pub use recorder::{Recorder, RecorderConfig};
 pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
 pub use retention::{
