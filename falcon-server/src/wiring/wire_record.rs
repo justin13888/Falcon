@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
 use falcon_db::Repositories;
-use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
+use falcon_record::{
+    CameraRecordingPolicies, OrphanConfig, OrphanSweeper, RetentionConfig, RetentionSweeper,
+};
 use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -21,6 +23,30 @@ pub(super) fn spawn_retention_sweeper(
     event_bus: &Arc<dyn EventBus>,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
+    let sweeper = Arc::new(retention_sweeper(
+        config,
+        storage,
+        stores,
+        repos,
+        disk_monitor,
+        event_bus,
+    ));
+    let sweep_cancel = shutdown.child_token();
+    spawn_supervised("retention-sweeper", shutdown.clone(), move || {
+        let (sweeper, cancel) = (sweeper.clone(), sweep_cancel.clone());
+        async move { sweeper.run(cancel).await }
+    })
+}
+
+/// The sweeper [`spawn_retention_sweeper`] runs.
+pub(super) fn retention_sweeper(
+    config: &FalconConfig,
+    storage: &Arc<dyn Storage>,
+    stores: &StoreIdentities,
+    repos: &Repositories,
+    disk_monitor: &Option<Arc<DiskMonitor>>,
+    event_bus: &Arc<dyn EventBus>,
+) -> RetentionSweeper {
     // Retention sweeper (adr/0044): one supervised task sweeping every
     // camera row each tick by its stored recording settings, read afresh
     // every sweep, or keep-forever for a camera with none (adr/0046). When
@@ -55,12 +81,7 @@ pub(super) fn spawn_retention_sweeper(
         }
         (None, _) => {}
     }
-    let sweep_cancel = shutdown.child_token();
-    let sweeper = Arc::new(sweeper);
-    spawn_supervised("retention-sweeper", shutdown.clone(), move || {
-        let (sweeper, cancel) = (sweeper.clone(), sweep_cancel.clone());
-        async move { sweeper.run(cancel).await }
-    })
+    sweeper
 }
 
 /// Start the `orphan-sweeper` task unless `storage.orphan_sweep_enabled` is
@@ -76,19 +97,8 @@ pub(super) fn spawn_orphan_sweeper(
     // under `cameras/` that no DB row references (crash-mid-put garbage).
     // One pass shortly after boot, then every `storage.orphan_sweep_interval`.
     if config.storage.orphan_sweep_enabled {
-        let orphan_sweeper = falcon_record::OrphanSweeper::new(
-            falcon_record::OrphanConfig {
-                grace: config.storage.orphan_grace,
-                sweep_interval: config.storage.orphan_sweep_interval,
-                max_delete_per_sweep: config.storage.orphan_max_delete_per_sweep,
-            },
-            storage.clone(),
-            repos.chunks.clone(),
-            repos.recordings.clone(),
-        )
-        .with_identities(stores.clone());
         let orphan_cancel = shutdown.child_token();
-        let orphan_sweeper = Arc::new(orphan_sweeper);
+        let orphan_sweeper = Arc::new(orphan_sweeper(config, storage, stores, repos));
         Some(spawn_supervised(
             "orphan-sweeper",
             shutdown.clone(),
@@ -101,6 +111,26 @@ pub(super) fn spawn_orphan_sweeper(
         info!("orphan sweep disabled (storage.orphan_sweep_enabled = false)");
         None
     }
+}
+
+/// The sweeper [`spawn_orphan_sweeper`] runs.
+pub(super) fn orphan_sweeper(
+    config: &FalconConfig,
+    storage: &Arc<dyn Storage>,
+    stores: &StoreIdentities,
+    repos: &Repositories,
+) -> OrphanSweeper {
+    OrphanSweeper::new(
+        OrphanConfig {
+            grace: config.storage.orphan_grace,
+            sweep_interval: config.storage.orphan_sweep_interval,
+            max_delete_per_sweep: config.storage.orphan_max_delete_per_sweep,
+        },
+        storage.clone(),
+        repos.chunks.clone(),
+        repos.recordings.clone(),
+    )
+    .with_identities(stores.clone())
 }
 
 /// How often the chunk sweeper retries the seal of open chunks no recorder

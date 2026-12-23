@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use falcon_core::{CameraId, FalconConfig, RecordingId};
-use falcon_db::{Chunk, ChunkState, ChunkTier, Pool, Repositories};
-use falcon_storage::{StoreIdentities, StoreMismatch, StoreStatus};
-use jiff::Timestamp;
+use falcon_db::{Chunk, ChunkState, ChunkTier, MockStoreIdentityRepo, Pool, Repositories};
+use falcon_storage::{StoreIdentities, StoreLedger as _, StoreMismatch, StoreStatus};
+use jiff::{SignedDuration, Timestamp};
+use uuid::Uuid;
 
 use super::command::{Report, StoreArgs, StoreCommand, configured, execute};
 use super::*;
@@ -295,6 +296,34 @@ async fn a_primary_copied_from_a_kept_disk_is_adopted() {
     execute(&cfg, &copy).await.unwrap();
     let found = start_all(&cfg, First::Primary).await;
     assert_eq!(found, [StoreStatus::Verified, StoreStatus::Verified]);
+}
+
+/// A live claim is respected and a dead one taken over after two minutes:
+/// the ledger must ask for claims older than that, and none younger.
+#[tokio::test]
+async fn a_claim_goes_stale_after_two_minutes() {
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let mut repos = Repositories::from_pool(pool);
+    let asked = Arc::new(std::sync::Mutex::new(None));
+    let seen = asked.clone();
+    let mut stores = MockStoreIdentityRepo::new();
+    stores
+        .expect_claim()
+        .return_once(move |_, _, stale_before| {
+            *seen.lock().unwrap() = Some(stale_before);
+            Ok(true)
+        });
+    repos.stores = Arc::new(stores);
+
+    let lease = SignedDuration::from_mins(2);
+    let before = Timestamp::now();
+    let ledger = DbStoreLedger::new(&repos);
+    assert!(ledger.claim(Uuid::now_v7(), Uuid::now_v7()).await.unwrap());
+    let cutoff = asked.lock().unwrap().take().unwrap();
+    assert!(
+        (before - lease..=Timestamp::now() - lease).contains(&cutoff),
+        "{cutoff}"
+    );
 }
 
 /// With several stores a command must name one that is configured.
