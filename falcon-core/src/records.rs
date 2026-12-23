@@ -225,7 +225,7 @@ pub struct FaceMatchRow {
     pub recording_id: Option<RecordingId>,
     pub segment_id: Option<SegmentId>,
     /// The camera's review item open when the face matched, if any: what
-    /// makes the item findable by who was in it (adr/0068).
+    /// makes the item findable by who was in it (adr/0069).
     pub review_item_id: Option<ReviewItemId>,
     pub identity_id: FaceIdentityId,
     pub enrollment_id: FaceEnrollmentId,

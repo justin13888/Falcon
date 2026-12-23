@@ -16,7 +16,8 @@ falcon-storage = { workspace = true }
 falcon-db = { workspace = true }
 falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync"] }
+base64 = { workspace = true }
 tokio-stream = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
@@ -36,6 +37,7 @@ sqlx = { workspace = true }
 opendal = { workspace = true }
 
 [dev-dependencies]
+futures = { workspace = true }
 # testkit's own fixture round-trip tests need a full Tokio runtime.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

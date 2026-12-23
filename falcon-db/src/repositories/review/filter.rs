@@ -1,4 +1,4 @@
-//! Which review items a query is about (adr/0068), as SQL both databases
+//! Which review items a query is about (adr/0069), as SQL both databases
 //! read alike, but for the day an item started on.
 
 use falcon_core::{CameraId, FaceIdentityId, ReviewSeverity, UserId};

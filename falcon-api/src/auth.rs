@@ -12,6 +12,7 @@ mod oidc;
 mod password;
 mod principal;
 mod secret;
+mod stream_token;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ pub use password::{
 };
 pub use principal::{CameraAccess, CredentialKind, Permission, Principal};
 pub use secret::{SecretKind, digest as secret_digest, generate as generate_secret};
+pub use stream_token::{STREAM_TOKEN_TTL, StreamKey};
 
 /// The longest username, in bytes.
 pub(crate) const MAX_USERNAME_LEN: usize = 64;
@@ -78,6 +80,8 @@ pub struct AuthSettings {
     pub login_max_failures: u32,
     /// `auth.login_window`.
     pub login_window: Duration,
+    /// What stream tokens are signed with (adr/0068).
+    pub stream_key: StreamKey,
 }
 
 impl Default for AuthSettings {
@@ -88,6 +92,7 @@ impl Default for AuthSettings {
             cookie_secure: true,
             login_max_failures: 5,
             login_window: Duration::from_secs(15 * 60),
+            stream_key: StreamKey::random(),
         }
     }
 }

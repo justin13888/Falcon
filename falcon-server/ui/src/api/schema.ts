@@ -96,10 +96,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Where a camera's live HLS stream is served. */
+        /** Where a camera's live HLS stream is served. Asking for the substream of a camera without one is a 404. */
         get: operations["live_stream"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cameras/{camera_id}/stream-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Issue a stream token for a camera, to replace one about to expire. */
+        post: operations["renew_stream_token"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1386,7 +1403,7 @@ export interface components {
              * @description Target segment length, 1 to 60 seconds.
              */
             segment_duration_seconds: number;
-            /** @description Serve low-latency HLS parts. */
+            /** @description Serve live view as low-latency HLS. */
             llhls: boolean;
             /**
              * Format: double
@@ -1551,12 +1568,40 @@ export interface components {
         SetMasks: {
             masks: components["schemas"]["CameraMask"][];
         };
+        /**
+         * @description Which of a camera's streams to watch.
+         * @enum {string}
+         */
+        StreamKind: "sub" | "main";
         /** @description Where a camera's live HLS stream is served. */
         LiveStream: {
             /** Format: uuid */
             camera_id: string;
+            /** @description The stream the URLs below serve. */
+            stream: components["schemas"]["StreamKind"];
+            /** @description The multivariant playlist, with `token` in it. Players start here. */
             master_url: string;
+            /** @description The media playlist, with `token` in it. */
             playlist_url: string;
+            /**
+             * @description The stream token the URLs carry. Any `/streams/{camera_id}/...` URL
+             *     takes a newer one in its place, so playback outlasts it.
+             */
+            token: string;
+            /**
+             * Format: date-time
+             * @description When `token` stops being accepted. Renew it before then.
+             */
+            token_expires_at: string;
+        };
+        /**
+         * @description Admits to one camera's streams, live and recorded, for a few minutes as
+         *     the `token` query parameter of any `/streams/{camera_id}/...` URL.
+         */
+        StreamToken: {
+            token: string;
+            /** Format: date-time */
+            expires_at: string;
         };
         /**
          * @description What footage retention keeps beyond the event tier.
@@ -1735,7 +1780,10 @@ export interface components {
             segment_count: number;
             /** @description A full page was returned; the next one starts at `offset + limit`. */
             has_more: boolean;
-            /** @description The VOD playlist for the whole requested window, not just this page. */
+            /**
+             * @description The VOD playlist for the whole requested window, not just this page.
+             *     It carries a stream token, good for a few minutes.
+             */
             vod_playlist_url: string;
         };
         /** @description The footage an export job covers. */
@@ -4514,7 +4562,13 @@ export interface operations {
     };
     live_stream: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description When absent, the substream of a camera that has one and the main
+                 *     stream of any other.
+                 */
+                stream?: components["schemas"]["StreamKind"];
+            };
             header?: never;
             path: {
                 camera_id: string;
@@ -4530,6 +4584,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LiveStream"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    renew_stream_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamToken"];
                 };
             };
             /** @description Bad Request; Invalid request */

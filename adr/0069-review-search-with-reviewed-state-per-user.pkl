@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 68
+id = 69
 title = "Review search with reviewed state per user"
 status = "accepted"
 date = "2026-12-23"

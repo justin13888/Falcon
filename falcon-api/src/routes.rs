@@ -94,6 +94,7 @@ pub(crate) fn router() -> Router<Api> {
                     cameras::set_camera_masks,
                     cameras::clear_camera_masks,
                     cameras::live_stream,
+                    cameras::renew_stream_token,
                 ])
                 .mount(kynos::routes![
                     camera_recording::get_camera_recording,

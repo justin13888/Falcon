@@ -122,7 +122,7 @@ async fn upsert_inserts_then_updates_what_analysis_owns(pool: Pool) {
     );
 }
 
-/// Migration 0024 fills what search reads for rows stored before it: a
+/// Migration 0025 fills what search reads for rows stored before it: a
 /// label's best reported detection, each zone, and the item a face
 /// match's camera had open at the time. A closed item ends at its last
 /// sighting but stayed open for the review gap after it.
@@ -162,10 +162,10 @@ async fn migrating_links_items_stored_before_search(pool: Pool) {
     ];
     let migration = match pool.backend() {
         crate::Backend::Sqlite => {
-            include_str!("../../../migrations/sqlite/0024_review_search.sql")
+            include_str!("../../../migrations/sqlite/0025_review_search.sql")
         }
         crate::Backend::Postgres => {
-            include_str!("../../../migrations/postgres/0024_review_search.sql")
+            include_str!("../../../migrations/postgres/0025_review_search.sql")
         }
     };
     let linked = on_pool!(pool, |p| {
@@ -581,7 +581,7 @@ impl Asked {
     }
 }
 
-/// adr/0068: every combination of filters returns exactly the items the
+/// adr/0069: every combination of filters returns exactly the items the
 /// model says it does, newest first with ties by id, whatever the page
 /// size; and the summary counts those same items by the caller's day.
 async fn search_and_summary_match_an_in_memory_model(pool: Pool) {

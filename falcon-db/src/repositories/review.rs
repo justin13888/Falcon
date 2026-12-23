@@ -98,7 +98,7 @@ pub trait ReviewRepo: Send + Sync + 'static {
     ) -> Result<Vec<ReviewItemRow>, DbError>;
     /// The items `filter` passes that come after `after`, newest first
     /// (`started_at`, then `id`), each with whether the filter's viewer
-    /// reviewed it (adr/0068).
+    /// reviewed it (adr/0069).
     async fn search(
         &self,
         filter: &ReviewFilter,
@@ -227,7 +227,7 @@ impl ReviewRepo for SqlxReviewRepo {
             .bind(item.false_positive_at.map(SqlTimestamp))
             .execute(&mut *tx)
             .await?;
-            // What search filters by (adr/0068), replaced as a whole.
+            // What search filters by (adr/0069), replaced as a whole.
             for clear in [
                 "DELETE FROM review_item_labels WHERE review_item_id = $1",
                 "DELETE FROM review_item_zones WHERE review_item_id = $1",

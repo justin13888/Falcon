@@ -1,4 +1,4 @@
-//! `/api/review/search` and `/api/review/summary` (adr/0068): review items
+//! `/api/review/search` and `/api/review/summary` (adr/0069): review items
 //! by what was in them, and the caller's own reviewed mark.
 
 use std::collections::BTreeSet;

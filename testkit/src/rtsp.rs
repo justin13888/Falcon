@@ -1,0 +1,327 @@
+//! [`RtspCamera`]: an RTSP server playing one H.264 stream, so a test can
+//! drive the real ingest over a socket with no media server installed.
+//!
+//! It speaks as much of RTSP 1.0 as one client pulling one video track over
+//! TCP needs (RFC 2326, interleaved), and packs RTP per RFC 6184.
+
+use std::sync::Arc;
+
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, broadcast};
+
+/// The largest RTP payload sent, well inside the interleaved frame's 16-bit
+/// length.
+const MAX_PAYLOAD: usize = 1_400;
+
+/// One coded picture.
+#[derive(Debug, Clone)]
+pub struct AccessUnit {
+    /// Its NAL units, without start codes.
+    pub nals: Vec<Vec<u8>>,
+    pub is_keyframe: bool,
+    /// Its presentation time on the 90 kHz RTP clock.
+    pub rtp_time: u32,
+}
+
+/// Split an Annex-B access unit into its NAL units.
+#[must_use]
+pub fn split_annex_b(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if bytes[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let ends = starts.iter().skip(1).map(|s| s - 3).chain([bytes.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(start, end)| {
+            let mut nal = &bytes[*start..end];
+            // The zero byte of the next four-byte start code.
+            while let [rest @ .., 0] = nal {
+                nal = rest;
+            }
+            nal.to_vec()
+        })
+        .collect()
+}
+
+/// A camera on a loopback port. Every session it is asked to play gets the
+/// access units sent from its next keyframe on. It stops when dropped.
+#[derive(Debug)]
+pub struct RtspCamera {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RtspCamera {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl RtspCamera {
+    /// Serve what is sent on `frames`, a stream with these parameter sets
+    /// (bare NAL units).
+    ///
+    /// # Panics
+    /// Panics when no loopback port can be bound.
+    pub async fn start(sps: &[u8], pps: &[u8], frames: broadcast::Sender<Arc<AccessUnit>>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sdp = sdp(sps, pps);
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                // A client that goes away ends its session, nothing else.
+                tokio::spawn(serve(socket, port, sdp.clone(), frames.subscribe()));
+            }
+        });
+        Self { port, task }
+    }
+
+    /// The stream's URL.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("rtsp://127.0.0.1:{}/stream", self.port)
+    }
+}
+
+fn sdp(sps: &[u8], pps: &[u8]) -> String {
+    use base64::Engine as _;
+    let b64 = |nal: &[u8]| base64::engine::general_purpose::STANDARD.encode(nal);
+    format!(
+        "v=0\r\n\
+         o=- 0 0 IN IP4 127.0.0.1\r\n\
+         s=testkit\r\n\
+         c=IN IP4 0.0.0.0\r\n\
+         t=0 0\r\n\
+         m=video 0 RTP/AVP 96\r\n\
+         a=rtpmap:96 H264/90000\r\n\
+         a=fmtp:96 packetization-mode=1;profile-level-id={};sprop-parameter-sets={},{}\r\n\
+         a=control:track1\r\n",
+        sps[1..4]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        b64(sps),
+        b64(pps),
+    )
+}
+
+async fn serve(
+    socket: TcpStream,
+    port: u16,
+    sdp: String,
+    frames: broadcast::Receiver<Arc<AccessUnit>>,
+) -> std::io::Result<()> {
+    socket.set_nodelay(true)?;
+    let (read, write) = socket.into_split();
+    let mut read = BufReader::new(read);
+    let write = Arc::new(Mutex::new(write));
+    let mut frames = Some(frames);
+    let mut playing = None;
+    let result = loop {
+        let request = match read_request(&mut read).await {
+            Ok(Some(request)) => request,
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        };
+        let extra = match request.method.as_str() {
+            "OPTIONS" => "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n\r\n".to_owned(),
+            "DESCRIBE" => format!(
+                "Content-Base: rtsp://127.0.0.1:{port}/stream/\r\n\
+                 Content-Type: application/sdp\r\n\
+                 Content-Length: {}\r\n\r\n{sdp}",
+                sdp.len()
+            ),
+            "SETUP" => "Session: 1\r\n\
+                 Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+                .to_owned(),
+            _ => "Session: 1\r\n\r\n".to_owned(),
+        };
+        let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}", request.cseq);
+        write.lock().await.write_all(reply.as_bytes()).await?;
+        if request.method == "PLAY"
+            && let Some(frames) = frames.take()
+        {
+            playing = Some(tokio::spawn(play(write.clone(), frames.resubscribe())));
+        }
+        if request.method == "TEARDOWN" {
+            break Ok(());
+        }
+    };
+    if let Some(playing) = playing {
+        playing.abort();
+    }
+    result
+}
+
+struct Request {
+    method: String,
+    cseq: String,
+}
+
+/// The next request, skipping the client's interleaved RTCP.
+async fn read_request(
+    read: &mut (impl tokio::io::AsyncBufRead + Unpin),
+) -> std::io::Result<Option<Request>> {
+    loop {
+        match read.fill_buf().await?.first() {
+            None => return Ok(None),
+            Some(b'$') => {
+                let mut header = [0u8; 4];
+                read.read_exact(&mut header).await?;
+                let mut body = vec![0; usize::from(u16::from_be_bytes([header[2], header[3]]))];
+                read.read_exact(&mut body).await?;
+            }
+            Some(_) => break,
+        }
+    }
+    let mut line = String::new();
+    read.read_line(&mut line).await?;
+    let mut request = Request {
+        method: line.split(' ').next().unwrap_or_default().to_owned(),
+        cseq: String::new(),
+    };
+    loop {
+        line.clear();
+        if read.read_line(&mut line).await? == 0 || line.trim().is_empty() {
+            return Ok(Some(request));
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("cseq")
+        {
+            request.cseq = value.trim().to_owned();
+        }
+    }
+}
+
+async fn play(
+    write: Arc<Mutex<OwnedWriteHalf>>,
+    mut frames: broadcast::Receiver<Arc<AccessUnit>>,
+) -> std::io::Result<()> {
+    let mut sequence = 0u16;
+    let mut started = false;
+    loop {
+        let unit = match frames.recv().await {
+            Ok(unit) => unit,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                started = false;
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return Ok(()),
+        };
+        started |= unit.is_keyframe;
+        if !started {
+            continue;
+        }
+        let mut wire = Vec::new();
+        for (payload, last) in packetize(&unit.nals) {
+            let len = u16::try_from(12 + payload.len()).unwrap();
+            wire.extend_from_slice(&[b'$', 0]);
+            wire.extend_from_slice(&len.to_be_bytes());
+            wire.extend_from_slice(&[0x80, 96 | (u8::from(last) << 7)]);
+            wire.extend_from_slice(&sequence.to_be_bytes());
+            wire.extend_from_slice(&unit.rtp_time.to_be_bytes());
+            wire.extend_from_slice(&[0, 0, 0, 1]);
+            wire.extend_from_slice(&payload);
+            sequence = sequence.wrapping_add(1);
+        }
+        write.lock().await.write_all(&wire).await?;
+    }
+}
+
+/// The RTP payloads of one access unit, the last one marked: a NAL unit
+/// each, or FU-A fragments of one that does not fit.
+fn packetize(nals: &[Vec<u8>]) -> Vec<(Vec<u8>, bool)> {
+    let mut payloads = Vec::new();
+    for nal in nals {
+        if nal.len() <= MAX_PAYLOAD {
+            payloads.push(nal.clone());
+            continue;
+        }
+        let (indicator, kind) = ((nal[0] & 0xe0) | 28, nal[0] & 0x1f);
+        let chunks = nal[1..].chunks(MAX_PAYLOAD - 2);
+        let last = chunks.len() - 1;
+        for (i, chunk) in chunks.enumerate() {
+            let header = kind | (u8::from(i == 0) << 7) | (u8::from(i == last) << 6);
+            payloads.push([&[indicator, header], chunk].concat());
+        }
+    }
+    let last = payloads.len().saturating_sub(1);
+    payloads
+        .into_iter()
+        .enumerate()
+        .map(|(i, payload)| (payload, i == last))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use falcon_core::IngestConfig;
+    use futures::StreamExt as _;
+
+    use super::*;
+
+    /// The production ingest pulls the stream back access unit by access
+    /// unit, fragmented NAL units included.
+    #[tokio::test]
+    async fn the_real_ingest_reads_it_back() {
+        // Real parameter sets: 1280x720 at 30 fps.
+        let sps = [
+            0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0xa0, 0x3d, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x18, 0x32, 0x48,
+        ];
+        let pps = [0x68, 0xcb, 0x83, 0xcb, 0x20];
+        let mut idr = vec![0x65];
+        idr.extend((0..5_000u32).map(|i| (i % 251) as u8 + 1));
+        let (tx, _) = broadcast::channel(64);
+        let camera = RtspCamera::start(&sps, &pps, tx.clone()).await;
+        let sender = tokio::spawn({
+            let idr = idr.clone();
+            async move {
+                for i in 0u32.. {
+                    let _ = tx.send(Arc::new(AccessUnit {
+                        nals: vec![if i % 5 == 0 {
+                            idr.clone()
+                        } else {
+                            vec![0x41, 1, 2]
+                        }],
+                        is_keyframe: i % 5 == 0,
+                        rtp_time: i * 3_000,
+                    }));
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        let mut cfg = crate::synthetic_camera_config(falcon_core::CameraId::new());
+        cfg.url = camera.url().parse().unwrap();
+        let ingest =
+            falcon_ingest::build_camera_ingest(&cfg, &IngestConfig::default(), false).unwrap();
+        let (params, frames) = ingest.start().await.unwrap();
+        assert!(params.sps[0].ends_with(&sps));
+        let got: Vec<_> = frames.take(6).map(Result::unwrap).collect().await;
+        assert!(got[0].is_keyframe && got[5].is_keyframe);
+        assert!(got[0].payload.ends_with(&idr));
+        assert_eq!(got[1].pts - got[0].pts, Duration::from_nanos(33_333_333));
+        sender.abort();
+    }
+
+    #[test]
+    fn annex_b_splits_on_either_start_code() {
+        let bytes = [0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3];
+        assert_eq!(
+            split_annex_b(&bytes),
+            [vec![0x67, 1], vec![0x68, 2], vec![0x65, 3]]
+        );
+    }
+}

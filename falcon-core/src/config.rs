@@ -1440,22 +1440,12 @@ pub struct CameraConfig {
     #[serde(default = "default_segment_duration_seconds")]
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
-    /// Serve this camera's live stream as Low-Latency HLS
-    /// ([stream/hls] D1).
-    ///
-    /// Off by default, and deliberately so. Turning it on changes the shape
-    /// of every segment this camera writes — one `moof`+`mdat` becomes a run
-    /// of parts — and adds `EXT-X-PART` rows plus blocking playlist reload
-    /// to its live playlist. Falcon has no browser harness, so the playlists
-    /// are verified against the RFC's text and the muxer against a demuxer,
-    /// never against a real player ([feature-inventory] LL-HLS). Shipping
-    /// that on by default would apply an unvalidated format change to
-    /// footage that is already written and cannot be re-recorded; flipping
-    /// the default later, once a player has confirmed it, costs one line.
-    ///
-    /// With this off the recorder emits exactly one part per segment, which
-    /// is byte-identical to the pre-LL-HLS output.
-    #[serde(default)]
+    /// Serve this camera's live streams as Low-Latency HLS
+    /// ([stream/hls] "Live"). On by default: `mise run e2e:live` holds it to
+    /// two seconds from camera to screen in a real browser (adr/0068). Off
+    /// serves plain HLS, several seconds behind; what is recorded is the
+    /// same either way.
+    #[serde(default = "default_llhls")]
     pub llhls: bool,
     /// Target length of one LL-HLS partial segment, in seconds
     /// ([stream/hls] `EXT-X-PART`). The live-edge latency floor: a player
@@ -1579,6 +1569,10 @@ pub struct MaskConfig {
     pub name: String,
     /// At least 3 vertices, every coordinate in `[0.0, 1.0]`.
     pub polygon: Vec<[f64; 2]>,
+}
+
+fn default_llhls() -> bool {
+    true
 }
 
 fn default_part_duration_seconds() -> f32 {
@@ -2024,11 +2018,9 @@ mod tests {
         assert!(cfg.validate().is_err());
     }
 
-    /// LL-HLS is opt-in: a camera nobody configured must serve plain HLS,
-    /// because turning it on changes the on-disk shape of every segment that
-    /// camera writes ([stream/hls.md] D1).
+    /// A camera nobody configured is served as LL-HLS (adr/0068).
     #[test]
-    fn llhls_is_off_unless_a_camera_asks_for_it() {
+    fn llhls_is_on_unless_a_camera_turns_it_off() {
         Jail::expect_with(|jail| {
             jail.create_file(
                 "config.toml",
@@ -2047,7 +2039,7 @@ mod tests {
             let cfg = ConfigImport::load(Path::new("config.toml"))
                 .map_err(|e| figment::Error::from(e.to_string()))?;
             let camera = &cfg.cameras["front"];
-            assert!(!camera.llhls, "llhls must default off");
+            assert!(camera.llhls, "llhls must default on");
             assert!(
                 (camera.part_duration_seconds - 0.5).abs() < f32::EPSILON,
                 "the part target keeps its pinned default"

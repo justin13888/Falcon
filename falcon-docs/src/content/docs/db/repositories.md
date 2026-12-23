@@ -175,7 +175,6 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
 | `list_for_recording` | `ORDER BY sequence ASC`. |
 | `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the timeline page feed and the VOD playlist generator's query ([stream/hls](../stream/hls.md)). |
-| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window. |
 
 **`ChunkRepo`** (`repositories/chunk.rs`): a row is a chunk object,
 `open` while its recorder appends and `sealed` once uploaded.
@@ -217,7 +216,7 @@ shared by every `ChunkRepo` query above that mentions held chunks.
 | `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
 
 **`ReviewRepo`** (`repositories/review.rs`): review items (migrations 0012
-and 0024, adr/0038).
+and 0025, adr/0038).
 
 | Method | Contract |
 |---|---|
@@ -225,7 +224,7 @@ and 0024, adr/0038).
 | `close_open` | Ends every open item, of one camera when given, except `keep`, at its latest detection after its start, else at its start; returns how many closed. |
 | `get` | `Option<ReviewItemRow>`. |
 | `list` | `ReviewFilter { camera_id, severity, since (>=), until (<), acknowledged, bookmarked, false_positive }` on `started_at`, `ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`. |
-| `search` | `ReviewFilter` also takes `labels`, `zones` and `identities` (any of each), `min_score` (of the named labels, or any), and `reviewed` by `viewer`. The items after a `ReviewCursor (started_at, id)`, in `list`'s order, each with the viewer's `reviewed_at` (adr/0068). |
+| `search` | `ReviewFilter` also takes `labels`, `zones` and `identities` (any of each), `min_score` (of the named labels, or any), and `reviewed` by `viewer`. The items after a `ReviewCursor (started_at, id)`, in `list`'s order, each with the viewer's `reviewed_at` (adr/0069). |
 | `summary` | The same filter counted per day and severity, newest day first, at an offset from UTC in minutes. |
 | `set_reviewed` | Sets or clears one user's own mark; an unknown user or item → `NotFound`. |
 | `set_mark` | Sets (`Some`) or clears (`None`) one of the three marks; 0 rows → `NotFound`. |

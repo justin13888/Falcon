@@ -6,6 +6,7 @@
 
   import ZoneEditor from "../components/ZoneEditor.svelte";
   import { describeError, gql } from "../lib/graphql";
+  import { playLive } from "../lib/live";
   import { link } from "../lib/router";
   import type { EditableZone } from "../lib/zones";
 
@@ -26,7 +27,6 @@
   let error = $state<string | null>(null);
 
   let video: HTMLVideoElement | undefined = $state();
-  let hls: HlsPlayer | null = null;
 
   async function load() {
     try {
@@ -58,22 +58,9 @@
 
   $effect(() => {
     // Attach the live player once the camera (and thus the <video>) exists.
+    // One camera fills the page, so it is worth its full resolution.
     if (!video || camera === null) return;
-    const src = `/streams/${camera.id}/master.m3u8`;
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = src; // Safari native HLS
-      return;
-    }
-    if (window.Hls?.isSupported()) {
-      hls?.destroy();
-      hls = new window.Hls({ liveDurationInfinity: true });
-      hls.loadSource(src);
-      hls.attachMedia(video);
-    }
-    return () => {
-      hls?.destroy();
-      hls = null;
-    };
+    return playLive(video, camera.id, "main");
   });
 
   onMount(() => void load());

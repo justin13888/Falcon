@@ -71,7 +71,7 @@ fn camera_settings_defaults_are_pinned() {
     assert_eq!(d.segment_duration_seconds, 2.0);
     assert!(d.detection_enabled && d.face_enabled);
     assert_eq!(d.motion_source, MotionSource::Luma);
-    assert!(!d.llhls);
+    assert!(d.llhls);
     assert!(d.substream_url.is_none() && d.onvif_url.is_none());
     d.validate().unwrap();
     let empty: CameraSettings = serde_json::from_str("{}").unwrap();

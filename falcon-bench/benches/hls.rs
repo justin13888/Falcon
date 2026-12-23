@@ -1,59 +1,79 @@
-//! HLS assembler hot path: window ingest and media-playlist rendering
-//! ([operations/benchmarks](../../docs/operations/benchmarks.md)). Both run
-//! on every `SegmentWritten` event / playlist poll respectively, per camera.
+//! The live path's hot path ([operations/benchmarks]): muxing a camera's
+//! frames into parts, and rendering the playlist every viewer reloads per
+//! part.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::hint::black_box;
-use std::sync::Arc;
+use std::time::Duration;
 
+use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
-use falcon_core::{CameraId, RecordingId, SegmentId, SegmentWrittenEvent};
-use falcon_live::HlsAssembler;
+use falcon_core::CameraId;
+use falcon_live::{LiveConfig, StreamKind, live_stream};
+use falcon_media::fixtures::h265;
+use falcon_media::{FrameKind, LiveFrameSink as _, MediaFrame, StreamParameters, VideoCodec};
+use tokio_util::sync::CancellationToken;
+
+const LOW_LATENCY: LiveConfig = LiveConfig {
+    part: Some(Duration::from_millis(250)),
+    on_demand: false,
+};
+
+fn annexb(nal: &[u8]) -> Bytes {
+    [&[0, 0, 0, 1], nal].concat().into()
+}
+
+/// Four seconds of 25 fps video at about 1.6 Mbit/s.
+fn frames() -> Vec<MediaFrame> {
+    (0..100u64)
+        .map(|i| {
+            let at = Duration::from_millis(i * 40);
+            let is_keyframe = i % 50 == 0;
+            let mut nal = vec![0xaf; 8_000];
+            nal[0] = if is_keyframe { 0x28 } else { 0x02 };
+            nal[1] = 1;
+            MediaFrame {
+                payload: annexb(&nal),
+                kind: FrameKind::Video(VideoCodec::H265),
+                pts: at,
+                dts: at,
+                is_keyframe,
+                received_at: jiff::Timestamp::UNIX_EPOCH + at,
+            }
+        })
+        .collect()
+}
 
 fn hls_benches(c: &mut Criterion) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let infra = rt.block_on(testkit::TestInfra::new()).unwrap();
-    let camera_id = CameraId::new();
-    let recording_id = RecordingId::new();
-    let assembler = Arc::new(HlsAssembler::new(
-        camera_id,
-        infra.media.clone(),
-        infra.repos.segments.clone(),
-        infra.repos.recordings.clone(),
-        2,
-        12,
-    ));
-
-    let event = |sequence: u64| SegmentWrittenEvent {
-        camera_id,
-        recording_id,
-        segment_id: SegmentId::new(),
-        sequence,
-        duration_seconds: 2.0,
-        size_bytes: 1_500_000,
-        storage_key: format!(
-            "cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s"
-        ),
+    let params = StreamParameters {
+        video_codec: Some(VideoCodec::H265),
+        vps: vec![annexb(&h265::VPS)],
+        sps: vec![annexb(&h265::SPS)],
+        pps: vec![annexb(&h265::PPS)],
+        ..StreamParameters::default()
     };
-    // Pre-fill the window to steady state.
-    for seq in 0..12 {
-        assembler.ingest_event(&event(seq));
-    }
+    let frames = frames();
+    let mux = || {
+        let (stream, feed, mut muxer) = live_stream(CameraId::new(), StreamKind::Sub, LOW_LATENCY);
+        feed.session_started(&params);
+        for frame in &frames {
+            feed.frame(frame);
+        }
+        drop(feed);
+        rt.block_on(muxer.run(CancellationToken::new()));
+        stream
+    };
 
-    let mut seq = 12u64;
-    c.bench_function("hls/ingest_event_steady_window", |b| {
-        b.iter(|| {
-            assembler.ingest_event(black_box(&event(seq)));
-            seq += 1;
-        });
-    });
+    c.bench_function("hls/live_mux_4s", |b| b.iter(|| black_box(mux())));
 
-    c.bench_function("hls/media_playlist_render", |b| {
-        b.iter(|| black_box(assembler.media_playlist()));
+    let stream = mux();
+    c.bench_function("hls/live_playlist_render", |b| {
+        b.iter(|| black_box(rt.block_on(stream.media_playlist(None, None))));
     });
 }
 

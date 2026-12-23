@@ -64,8 +64,8 @@ heart of it — the implementation-selection matrix.
    (`falcon-server/src/reconciler.rs`, adr/0046): every `cameras` row is
    turned into a `CameraConfig` — its stored settings, zones and masks,
    its credentials opened with the master key — and
-   `CameraRegistry::start` builds the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
-   bus-listener task feeding it, ingest +
+   `CameraRegistry::start` builds the chain: HLS assembler, the live path teeing its ingest
+   (`falcon-server/src/live_path.rs`, adr/0068), ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
    spawned on a child token. Every camera gets **its own**
    `KeyframeBroadcaster::for_camera(id, KEYFRAME_RING_CAPACITY = 128)`
@@ -298,8 +298,7 @@ deviation):
 | Keyframe broadcaster capacity | 128 | `KEYFRAME_RING_CAPACITY`, `camera_registry.rs` |
 | CV keyframe channel capacity | 16 | `CV_KEYFRAME_QUEUE_CAPACITY`, `wiring.rs` |
 | Audio frame channel capacity | 256 | `AUDIO_FRAME_QUEUE_CAPACITY`, `wiring.rs` — the tees' shared hand-off to the `audio-analyzer`; `try_send`, drops shed analysis copies only ([cv/audio](../cv/audio.md) D3) |
-| HLS window size | 12 segments | `HLS_WINDOW_SEGMENTS`, `camera_registry.rs` ([stream/hls](../stream/hls.md)) |
-| HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `camera_registry.rs` |
+| Decrypted fragment cache | 64 MiB for all cameras | `FRAGMENT_CACHE_BYTES`, `wiring.rs` ([stream/hls](../stream/hls.md)) |
 | Camera defaults | segment 2 s, retention 0, gating off, CV opted in | `CameraSettings::default`, `falcon-core/src/config/settings.rs` (D6) |
 | Reconcile and settings poll | 10 s | `RECONCILE_INTERVAL`, `reconciler.rs`; `wiring.rs` |
 | Chain drain timeout (remove/rebuild) | 30 s | `CHAIN_DRAIN_TIMEOUT`, `camera_registry.rs` |
