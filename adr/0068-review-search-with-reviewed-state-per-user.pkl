@@ -21,12 +21,14 @@ decision {
   "Reviewed is one user's own mark, stored per account and item, beside the shared acknowledged mark, which keeps its meaning. Setting it needs only `view`: it changes nothing another user sees."
   "Every result is limited to the cameras the caller is granted. Naming another camera or group matches nothing rather than failing, as in the other lists."
   "The migration fills labels, zones, scores and face links for stored items; a score comes from the detections reported under the item, and a label without one has no score and passes no minimum."
+  "A stored face match joins the camera's latest item begun by then, if that item is open or was last seen under 30 s before: the default review gap, since a migration cannot read the configured one."
 }
 consequences {
   "The web app and the command line find footage by what was seen without reading every item."
   "Labels and zones are stored twice, as the item's JSON and as rows; one transaction writes both."
   "A search by score can miss an open item by less than 0.1 until it closes."
   "A day of the summary that spans a daylight saving change is an hour off, since the offset is fixed for the request."
+  "Where the review gap was set to other than 30 s, a face match stored before the migration in the time between the two is left without an item, or joins one that had just closed."
   "`GET /api/review` stays as it is for existing clients."
 }
 alternatives {

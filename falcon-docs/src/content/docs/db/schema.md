@@ -525,7 +525,8 @@ had, `NULL` when unknown) and `review_item_zones` (`zone`) mirror
 `labels_json` and `zones_json`, replaced with them in one transaction.
 `user_reviews` (`user_id`, `review_item_id`, `reviewed_at`) is one user's own
 reviewed mark. `face_matches` gains an indexed `review_item_id`, the item its
-camera had open. All but `user_reviews` are filled for existing rows.
+camera had open. All but `user_reviews` are filled for existing rows; a stored
+match joins an item last seen under 30 s before it, the default review gap.
 
 ### FK / cascade map
 

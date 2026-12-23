@@ -37,7 +37,10 @@ CREATE INDEX idx_face_matches_review_item ON face_matches(review_item_id, identi
 
 -- Rows from before: a label's score is the best of the detections reported
 -- under the item, and a face match joins the item its camera had open then.
--- A camera has one item open at a time.
+-- A camera has one item open at a time. `ended_at` is the last sighting, and
+-- the item stayed open for `detection.review_gap` after it; SQL cannot read
+-- the setting, so its default of 30 s stands in. Only whole seconds go
+-- through the date function, which would round the fraction.
 INSERT INTO review_item_labels (review_item_id, label, score)
 SELECT DISTINCT r.id, j.value,
        (SELECT MAX(d.confidence) FROM detection_events d
@@ -52,7 +55,9 @@ UPDATE face_matches SET review_item_id = (
     SELECT r.id FROM review_items r
     WHERE r.camera_id = face_matches.camera_id
       AND r.started_at <= face_matches.occurred_at
-      AND (r.ended_at IS NULL OR r.ended_at >= face_matches.occurred_at)
+      AND (r.ended_at IS NULL
+        OR strftime('%Y-%m-%dT%H:%M:%S', substr(r.ended_at, 1, 19), '+30 seconds')
+           || substr(r.ended_at, 20) > face_matches.occurred_at)
     ORDER BY r.started_at DESC, r.id DESC
     LIMIT 1
 );

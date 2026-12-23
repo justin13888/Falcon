@@ -45,7 +45,10 @@ UPDATE face_matches SET review_item_id = (
     SELECT r.id FROM review_items r
     WHERE r.camera_id = face_matches.camera_id
       AND r.started_at <= face_matches.occurred_at
-      AND (r.ended_at IS NULL OR r.ended_at >= face_matches.occurred_at)
+      AND (r.ended_at IS NULL
+        OR to_char(substr(r.ended_at, 1, 19)::timestamp + interval '30 seconds',
+                   'YYYY-MM-DD"T"HH24:MI:SS')
+           || substr(r.ended_at, 20) > face_matches.occurred_at)
     ORDER BY r.started_at DESC, r.id DESC
     LIMIT 1
 );
