@@ -35,7 +35,8 @@ const GAP_WINDOW_MINS: u64 = 24 * 60;
 const GAP_TOLERANCE: SignedDuration = SignedDuration::from_secs(1);
 /// How old the newest footage may be before the camera counts as in a gap
 /// now. The segment being recorded is not footage yet, and it is cut after
-/// 8 s at the latest.
+/// 8 s at the latest. A camera that has recorded nothing yet is allowed as
+/// long to connect, counted from when its meter began.
 const OPEN_GAP_AFTER: SignedDuration = SignedDuration::from_secs(30);
 
 /// Every running camera's meter. Cloning shares the map.
@@ -74,7 +75,8 @@ impl CameraStats {
 /// One camera's measurements at a moment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CameraSnapshot {
-    /// When measuring began: gaps before it are not known.
+    /// When measuring began: gaps before it are not known, and a camera
+    /// that has recorded nothing since is in a gap from here.
     pub since: Timestamp,
     /// What the main stream delivers; `None` while no session is open, or
     /// for its first second or two.
@@ -236,13 +238,15 @@ impl CameraMeter {
             .unwrap_or(start);
         let minute = self.second(now) / 60;
         let mut state = self.state.lock();
-        let hole = state
-            .footage_end
-            .replace(end)
-            .map(|previous| start.duration_since(previous));
-        let Some(hole) = hole.filter(|h| *h > GAP_TOLERANCE) else {
-            return;
+        let (previous, tolerance) = match state.footage_end.replace(end) {
+            Some(previous) => (previous, GAP_TOLERANCE),
+            // The first footage closes the gap a snapshot reported open.
+            None => (self.since, OPEN_GAP_AFTER),
         };
+        let hole = start.duration_since(previous);
+        if hole <= tolerance {
+            return;
+        }
         let hole = hole.unsigned_abs();
         match state.gaps.back_mut() {
             Some(last) if last.at == minute => {
@@ -282,10 +286,8 @@ impl CameraMeter {
         let inferences = recent(&state.inferences, now);
         drop(state);
 
-        if let Some(open) = last_footage_at
-            .map(|end| wall.duration_since(end))
-            .filter(|age| *age > OPEN_GAP_AFTER)
-        {
+        let open = wall.duration_since(last_footage_at.unwrap_or(self.since));
+        if open > OPEN_GAP_AFTER {
             gaps.count = gaps.count.saturating_add(1);
             gaps.total = gaps.total.saturating_add(open.unsigned_abs());
             gaps.open = true;
@@ -428,13 +430,7 @@ mod tests {
     #[test]
     fn an_outage_is_an_open_gap_until_footage_returns() {
         let meter = CameraMeter::new();
-        let wall = Timestamp::now();
-        let at = |s: i64| wall + SignedDuration::from_secs(s);
-        assert_eq!(
-            meter.snapshot_at(meter.epoch, at(500)).gaps,
-            GapSummary::default(),
-            "no footage yet is not a gap in it"
-        );
+        let at = |s: i64| meter.since + SignedDuration::from_secs(s);
         meter.footage_at(meter.epoch, at(0), secs(2.0));
         assert!(!meter.snapshot_at(meter.epoch, at(32)).gaps.open);
         let mut gap = GapSummary {
@@ -446,6 +442,38 @@ mod tests {
         meter.footage_at(meter.epoch, at(100), secs(2.0));
         gap.open = false;
         assert_eq!(meter.snapshot_at(meter.epoch, at(102)).gaps, gap);
+    }
+
+    /// A camera down since its meter began, as after a restart, is in a gap
+    /// from then, which its first footage closes; one that connects within
+    /// the allowance never was.
+    #[test]
+    fn an_outage_from_the_start_is_a_gap_and_connecting_is_not() {
+        let meter = CameraMeter::new();
+        let at = |s: i64| meter.since + SignedDuration::from_secs(s);
+        let gaps = |s| meter.snapshot_at(meter.epoch, at(s)).gaps;
+        assert_eq!(gaps(30), GapSummary::default());
+        let mut gap = GapSummary {
+            count: 1,
+            total: secs(500.0),
+            open: true,
+        };
+        assert_eq!(gaps(500), gap);
+        assert_eq!(
+            meter.snapshot_at(meter.epoch, at(500)).last_footage_at,
+            None
+        );
+        meter.footage_at(meter.epoch, at(500), secs(2.0));
+        gap.open = false;
+        assert_eq!(gaps(502), gap);
+
+        let meter = CameraMeter::new();
+        let at = |s: i64| meter.since + SignedDuration::from_secs(s);
+        meter.footage_at(meter.epoch, at(30), secs(2.0));
+        assert_eq!(
+            meter.snapshot_at(meter.epoch, at(32)).gaps,
+            GapSummary::default()
+        );
     }
 
     /// Latencies older than a minute are gone, and p95 is the nearest rank.
