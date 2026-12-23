@@ -442,6 +442,7 @@ mod tests {
         enrollments_round_trip_embedding,
         list_enrollments_spans_every_identity_oldest_first,
         matches_round_trip,
+        migration_0028_drops_enrollments_and_nothing_else,
     );
 
     fn make_identity(name: &str) -> FaceIdentity {
@@ -649,5 +650,35 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// The migration ran on the empty database already; it is run again over
+    /// a person enrolled before faces were aligned.
+    async fn migration_0028_drops_enrollments_and_nothing_else(pool: Pool) {
+        let repo = SqlxFaceRepo::new(pool.clone());
+        let identity = make_identity("Erin");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        repo.record_match(&make_match(CameraId::new(), identity.id, enrollment.id))
+            .await
+            .unwrap();
+        match pool.inner() {
+            crate::pool::Inner::Sqlite(p) => {
+                let sql = include_str!("../../migrations/sqlite/0028_face_enrollment_reset.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+            crate::pool::Inner::Postgres(p) => {
+                let sql = include_str!("../../migrations/postgres/0028_face_enrollment_reset.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+        }
+        assert!(repo.list_enrollments().await.unwrap().is_empty());
+        assert!(repo.get_identity(identity.id).await.unwrap().is_some());
+        let matches = repo
+            .list_matches_for_identity(identity.id, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 1);
     }
 }

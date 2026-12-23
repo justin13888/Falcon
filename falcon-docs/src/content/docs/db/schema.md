@@ -556,6 +556,12 @@ lets a rule answer to system faults. `alert_rules` gains `triggers_json`
 `UNIQUE (user_id, fault_key)` is its dedup. The cooldown index becomes
 `(rule_id, trigger_kind, camera_id, created_at)`.
 
+### Migration 0028 — face enrollment reset
+
+`0028_face_enrollment_reset.sql` (adr/0073, [cv/face](../cv/face.md)) deletes
+every row of `face_enrollments`: their embeddings were made without
+alignment. Identities and `face_matches` stay.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

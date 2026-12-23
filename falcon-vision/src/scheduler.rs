@@ -40,6 +40,7 @@ use crate::deferred::{DeferredWrite, DeferredWriteQueue};
 use crate::detector::{Detection, ObjectDetector};
 use crate::error::CvError;
 use crate::face::{FaceDetector, FaceEmbedder, FaceMatcher};
+use crate::face_align::align_face;
 
 /// How often the deferred-write queue retries failed rows
 /// ([cv/pipeline](../../docs/cv/pipeline.md) deferred writes).
@@ -625,7 +626,10 @@ impl DetectionScheduler {
         let faces = detector.detect_faces(image.clone()).await?;
         let mut emitted = 0usize;
         for face in faces.into_iter().take(self.config.max_faces_per_frame) {
-            let crop = crop_face(&image, &face.bbox);
+            let Some(crop) = face.landmarks.and_then(|l| align_face(&image, &l)) else {
+                debug!("a face has no landmarks to align it by; not matched");
+                continue;
+            };
             let embedding = embedder.embed(crop).await?;
             let Some(m) = matcher.match_face(&embedding).await? else {
                 continue;
@@ -684,19 +688,6 @@ impl DetectionScheduler {
         }
         Ok(())
     }
-}
-
-fn crop_face(image: &DynamicImage, bbox: &crate::detector::BoundingBox) -> DynamicImage {
-    let w = image.width() as f32;
-    let h = image.height() as f32;
-    let x0 = bbox.xmin.max(0.0).min(w - 1.0).round() as u32;
-    let y0 = bbox.ymin.max(0.0).min(h - 1.0).round() as u32;
-    let x1 = bbox.xmax.max(0.0).min(w).round() as u32;
-    let y1 = bbox.ymax.max(0.0).min(h).round() as u32;
-    if x1 <= x0 || y1 <= y0 {
-        return image.clone();
-    }
-    image.crop_imm(x0, y0, x1 - x0, y1 - y0)
 }
 
 #[cfg(test)]
@@ -1008,7 +999,7 @@ mod tests {
                     ymax: 50.0,
                 },
                 confidence: 0.95,
-                landmarks: None,
+                landmarks: Some([[2.0, 2.0], [8.0, 2.0], [5.0, 5.0], [3.0, 8.0], [7.0, 8.0]]),
             }],
         });
         let face_embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 0));

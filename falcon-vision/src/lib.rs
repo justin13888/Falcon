@@ -13,6 +13,7 @@ mod deferred;
 mod detector;
 mod error;
 mod face;
+mod face_align;
 mod image_ops;
 mod matcher;
 mod model_store;
@@ -49,6 +50,7 @@ pub use face::{
     FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher,
     StubFaceDetector, StubFaceEmbedder, cosine_similarity,
 };
+pub use face_align::align_face;
 pub use matcher::CosineFaceMatcher;
 pub use model_store::{ModelHandle, ModelStore};
 pub use motion::onvif::{

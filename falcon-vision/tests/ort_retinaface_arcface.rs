@@ -23,7 +23,7 @@
 
 use falcon_vision::{
     ArcFaceConfig, FaceDetector, FaceEmbedder, ModelStore, OrtArcFaceEmbedder,
-    OrtRetinaFaceDetector, RetinaFaceConfig, cosine_similarity,
+    OrtRetinaFaceDetector, RetinaFaceConfig, align_face, cosine_similarity,
 };
 
 /// Load the RetinaFace detector via the same `ModelStore` integrity gate the
@@ -135,9 +135,9 @@ async fn arcface_embeds_to_normalized_512d_vector() {
 /// matches above the default threshold (0.55) — while a non-face crop scores
 /// strictly lower. Embedding the identical crop twice is a cos = 1.0
 /// tautology that passes under any preprocessing bug; the perturbations
-/// (brightness step + a small crop shift, camera-style variation) make the
+/// (brightness step + a small landmark shift, camera-style variation) make the
 /// invariance claim real, and the negative probe makes the threshold
-/// meaningful. Exercises the full RetinaFace → crop → ArcFace → cosine path.
+/// meaningful. Exercises the full RetinaFace → align → ArcFace → cosine path.
 #[tokio::test]
 #[ignore = "requires RETINAFACE + ARCFACE models and FALCON_TEST_FACE_IMAGE"]
 async fn enrolled_face_matches_itself_above_threshold() {
@@ -159,25 +159,21 @@ async fn enrolled_face_matches_itself_above_threshold() {
         .max_by(|a, b| a.confidence.total_cmp(&b.confidence))
         .expect("the reference image must contain at least one detectable face");
 
-    // Crop to the detected bbox (clamped) — the same plain crop the scheduler
-    // feeds the embedder until landmark alignment (cv/face.md D4) lands.
-    let (w, h) = (image.width() as f32, image.height() as f32);
-    let x0 = face.bbox.xmin.clamp(0.0, w - 1.0).round() as u32;
-    let y0 = face.bbox.ymin.clamp(0.0, h - 1.0).round() as u32;
-    let x1 = face.bbox.xmax.clamp(0.0, w).round() as u32;
-    let y1 = face.bbox.ymax.clamp(0.0, h).round() as u32;
-    let (cw, ch) = (x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1));
-    let crop = image.crop_imm(x0, y0, cw, ch);
+    // The aligned crop enrollment and live matching both embed.
+    let landmarks = face.landmarks.expect("RetinaFace emits landmarks");
+    let crop = align_face(&image, &landmarks).expect("a detected face aligns");
 
     // Enroll the clean crop once.
-    let enrolled = embedder.embed(crop.clone()).await.expect("embed enroll");
+    let enrolled = embedder.embed(crop).await.expect("embed enroll");
 
-    // Probe 1: the same face, perturbed — brightened and re-cropped with a
-    // small (~4% of the box) offset, as a second capture would be.
-    let dx = (cw / 25).max(2);
-    let dy = (ch / 25).max(2);
-    let shifted = image.crop_imm(x0.saturating_add(dx), y0.saturating_add(dy), cw, ch);
-    let perturbed = shifted.brighten(12);
+    // Probe 1: the same face, perturbed: brightened, and aligned by landmarks
+    // off by ~4% of the box, as a second capture's would be.
+    let dx = ((face.bbox.xmax - face.bbox.xmin) / 25.0).max(2.0);
+    let dy = ((face.bbox.ymax - face.bbox.ymin) / 25.0).max(2.0);
+    let shifted = landmarks.map(|[x, y]| [x + dx, y + dy]);
+    let perturbed = align_face(&image, &shifted)
+        .expect("shifted landmarks align")
+        .brighten(12);
     let probe = embedder.embed(perturbed).await.expect("embed probe");
     let sim = cosine_similarity(&enrolled, &probe);
     assert!(
@@ -189,7 +185,7 @@ async fn enrolled_face_matches_itself_above_threshold() {
     // Probe 2 (negative): a deterministic noise crop of the same size must
     // score strictly below the genuine probe — if preprocessing collapsed
     // every input to the same tensor, this catches it.
-    let mut noise = image::RgbImage::new(cw, ch);
+    let mut noise = image::RgbImage::new(112, 112);
     for (x, y, px) in noise.enumerate_pixels_mut() {
         // Cheap deterministic pseudo-noise; no RNG dependency.
         let v = (x

@@ -339,7 +339,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
                         ymax: 10.0,
                     },
                     confidence: 0.9,
-                    landmarks: None,
+                    landmarks: Some([[2.0, 2.0], [8.0, 2.0], [5.0, 5.0], [3.0, 8.0], [7.0, 8.0]]),
                 }],
             }),
             embedder: Arc::new(StubFaceEmbedder::zeros(4)),
