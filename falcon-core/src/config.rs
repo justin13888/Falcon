@@ -636,8 +636,9 @@ pub struct StorageConfig {
     pub orphan_max_delete_per_sweep: u32,
     /// Emergency disk-pressure eviction: when free space on a filesystem
     /// root falls below `disk_min_free_bytes`, evict the oldest ended
-    /// segments — ignoring the recording settings' day windows — until free space clears the
-    /// watermark plus `disk_evict_hysteresis_bytes`. Loud: degrades the
+    /// segments — ignoring the recording settings' day windows, but never
+    /// one under a retention hold — until free space clears the watermark
+    /// plus `disk_evict_hysteresis_bytes`. Loud: degrades the
     /// `storage:disk` health component and counts every evicted segment.
     /// An NVR that stops recording is worse than one trimming its oldest
     /// footage; disable to fail readiness-only instead.
