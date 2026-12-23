@@ -5,8 +5,7 @@
   // Every write is admin-gated and audited server-side.
   import { onMount } from "svelte";
 
-  import type { components } from "../api/client";
-  import { apiFetch, failureMessage, type Problem } from "../lib/auth";
+  import { emptyForm, submitEnrollment } from "../lib/enroll";
   import { describeError, gql, subscribe, type SubscriptionStatus } from "../lib/graphql";
   import { isAdmin } from "../lib/me";
   import { link } from "../lib/router";
@@ -53,9 +52,7 @@
   let renameError = $state<string | null>(null);
 
   // Enrollment form.
-  let enrollName = $state("");
-  let enrollIdentityId = $state("");
-  let enrollFiles = $state<FileList | undefined>(undefined);
+  let enrollForm = $state(emptyForm());
   let enrollError = $state<string | null>(null);
   let enrollBusy = $state(false);
   let enrolled = $state(false);
@@ -140,49 +137,16 @@
     return `/ui/playback/${m.cameraId}?at=${encodeURIComponent(m.occurredAt)}`;
   }
 
-  /** Read files as the bare base64 the enrollment API takes. */
-  function readPhotos(files: FileList): Promise<string[]> {
-    return Promise.all(
-      Array.from(files, async (file) => {
-        const url = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = () => reject(new Error(`cannot read ${file.name}`));
-          reader.readAsDataURL(file);
-        });
-        return url.slice(url.indexOf(",") + 1);
-      }),
-    );
-  }
-
   async function enroll(e: SubmitEvent) {
     e.preventDefault();
-    if (enrollFiles === undefined || enrollFiles.length === 0) return;
-    enrollError = null;
     enrolled = false;
     enrollBusy = true;
-    try {
-      const input: components["schemas"]["EnrollFace"] = {
-        name: enrollName,
-        photos: await readPhotos(enrollFiles),
-        ...(enrollIdentityId === "" ? {} : { identity_id: enrollIdentityId }),
-      };
-      const resp = await apiFetch("POST", "/api/faces/enrollments", input);
-      if (!resp.ok) {
-        const problem = (await resp.json().catch(() => null)) as Problem | null;
-        enrollError = failureMessage(resp.status, problem, null);
-        return;
-      }
-      enrollName = "";
-      enrollIdentityId = "";
-      enrollFiles = undefined;
-      enrolled = true;
-      await load();
-    } catch (err) {
-      enrollError = describeError(err);
-    } finally {
-      enrollBusy = false;
-    }
+    enrollError = await submitEnrollment(enrollForm);
+    enrollBusy = false;
+    if (enrollError !== null) return;
+    enrollForm = emptyForm();
+    enrolled = true;
+    await load();
   }
 
   async function remove(identity: Identity) {
@@ -251,14 +215,14 @@
         name
         <input
           type="text"
-          bind:value={enrollName}
-          disabled={enrollIdentityId !== ""}
+          bind:value={enrollForm.name}
+          disabled={enrollForm.identityId !== ""}
           required
         />
       </label>
       <label>
         identity
-        <select bind:value={enrollIdentityId}>
+        <select bind:value={enrollForm.identityId}>
           <option value="">new identity</option>
           {#each identities ?? [] as identity (identity.id)}
             <option value={identity.id}>add to: {identity.name}</option>
@@ -271,7 +235,7 @@
           type="file"
           accept="image/jpeg,image/png"
           multiple
-          bind:files={enrollFiles}
+          bind:files={enrollForm.files}
           required
         />
       </label>
