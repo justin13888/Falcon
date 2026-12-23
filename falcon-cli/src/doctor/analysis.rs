@@ -13,7 +13,7 @@ use falcon_ingest::{CameraIngest, with_parameter_sets};
 use falcon_media::{FrameKind, VideoCodec};
 use falcon_vision::{
     BatchDetector, FrameSampler, InferenceScheduler, InferenceSchedulerConfig, MotionRegionConfig,
-    MotionRegionDetector, PixelRect, RegionCrop, SubstreamDecoder, YuvFrame,
+    MotionRegionDetector, PixelRect, RegionCrop, RegionTargets, SubstreamDecoder, YuvFrame,
 };
 use futures::StreamExt as _;
 use image::codecs::jpeg::JpegEncoder;
@@ -179,7 +179,11 @@ fn decode_loop(rx: &std::sync::mpsc::Receiver<(Bytes, Duration)>, min_side: u32)
         out.decoded += 1;
         if sampler.admit(pts) {
             out.sampled += 1;
-            let regions = motion.detect(&frame);
+            let targets = RegionTargets {
+                motion: &motion.detect(&frame),
+                ..RegionTargets::default()
+            };
+            let regions = motion.regions(&targets, frame.width(), frame.height());
             if !regions.is_empty() {
                 out.motion_frames += 1;
                 out.max_regions = out

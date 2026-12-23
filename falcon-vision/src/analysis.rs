@@ -38,7 +38,7 @@ pub use inference::{
     RegionCrop,
 };
 pub use mask::FrameMask;
-pub use regions::{MotionRegionConfig, MotionRegionDetector};
+pub use regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets};
 pub use review::{ReviewFootage, ReviewGrouper, SeenObject};
 pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 pub use zones::ZoneEvaluator;

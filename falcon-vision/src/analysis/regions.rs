@@ -1,14 +1,19 @@
-//! Y-plane motion regions: where in a frame inference should look
-//! (adr/0011-cpu-only-analysis.pkl).
+//! Where in a frame inference should look (adr/0011-cpu-only-analysis.pkl,
+//! adr/0058-detector-regions-from-tracks-and-motion-gated-on.pkl).
 //!
 //! Each sampled frame's luma is compared with a running-average background.
 //! Pixels that differ by more than a threshold mark grid cells active,
-//! 8-connected active cells form components, and each component becomes a
-//! square region at least the detector's input size, so the crop it yields
-//! is never upscaled. Overlapping regions merge, and the closest pairs merge
-//! until at most `max_regions` remain. A frame where most of the image
-//! changed at once (lights on, IR switch) re-learns the background instead
-//! of reporting motion everywhere.
+//! 8-connected active cells form components, and each component's bounding
+//! box is one motion box. A frame where most of the image changed at once
+//! (lights on, IR switch) re-learns the background instead of reporting
+//! motion everywhere.
+//!
+//! The regions inferred are then chosen from the boxes of tracked objects
+//! first and the motion boxes those leave uncovered second. Each region is a
+//! square with a margin around what it holds, at least the detector's input
+//! size, so the crop it yields is never upscaled. Boxes share a region when
+//! that shows the detector no more pixels than their own regions would, and
+//! the closest regions merge until at most `max_regions` remain.
 
 use super::frame::{PixelRect, YuvFrame};
 
@@ -32,6 +37,9 @@ pub struct MotionRegionConfig {
     /// Smallest region side in frame pixels: the detector's input size, so
     /// a crop is downscaled or kept, never upscaled.
     pub min_side: u32,
+    /// A region's side over the longest side of what it holds: the margin
+    /// that gives the detector context around an object.
+    pub region_scale: f32,
     /// Most regions one frame yields.
     pub max_regions: usize,
 }
@@ -46,6 +54,7 @@ impl Default for MotionRegionConfig {
             background_alpha: 0.1,
             global_change_fraction: 0.6,
             min_side: 320,
+            region_scale: 1.35,
             max_regions: 3,
         }
     }
@@ -55,6 +64,18 @@ impl Default for MotionRegionConfig {
 /// with a stride, so a 1080p keyframe costs about what a substream frame
 /// does.
 const MAX_ANALYSIS_WIDTH: u32 = 640;
+
+/// What one frame's regions must look at, in frame pixels.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegionTargets<'a> {
+    /// Boxes of tracked objects to look for, always covered.
+    pub tracks: &'a [PixelRect],
+    /// Motion boxes ([`MotionRegionDetector::detect`]), always covered.
+    pub motion: &'a [PixelRect],
+    /// Boxes of stationary objects due a re-check, in order of urgency.
+    /// Each is covered only where that merges no regions; the others wait.
+    pub rechecks: &'a [PixelRect],
+}
 
 /// Running-background motion detector for one camera.
 #[derive(Debug)]
@@ -76,8 +97,9 @@ impl MotionRegionDetector {
         }
     }
 
-    /// Regions with motion in `frame`, in frame pixels. The first frame,
-    /// and the first after a resolution change, only learns the background.
+    /// The boxes holding motion in `frame`, in frame pixels; [`Self::regions`]
+    /// turns them into regions to infer. The first frame, and the first
+    /// after a resolution change, only learns the background.
     pub fn detect(&mut self, frame: &YuvFrame) -> Vec<PixelRect> {
         let (width, height) = (frame.width(), frame.height());
         let stride = width.div_ceil(MAX_ANALYSIS_WIDTH).max(1);
@@ -133,7 +155,7 @@ impl MotionRegionDetector {
 
         let cell_px = cell * stride;
         let min_area = (self.config.min_area_fraction * (width * height) as f32) as u64;
-        let boxes: Vec<PixelRect> = components(&active, cols, rows)
+        components(&active, cols, rows)
             .into_iter()
             .map(|(c0, r0, c1, r1)| {
                 PixelRect::new(
@@ -145,14 +167,14 @@ impl MotionRegionDetector {
                 .clamp_to(width, height)
             })
             .filter(|b| !b.is_empty() && b.area() >= min_area.max(1))
-            .collect();
-        merge_regions(
-            boxes,
-            self.config.min_side,
-            self.config.max_regions,
-            width,
-            height,
-        )
+            .collect()
+    }
+
+    /// The regions to infer for `targets` in a `width` x `height` frame: at
+    /// most `max_regions`, each inside the frame.
+    #[must_use]
+    pub fn regions(&self, targets: &RegionTargets<'_>, width: u32, height: u32) -> Vec<PixelRect> {
+        select_regions(&self.config, targets, width, height)
     }
 
     /// Forget the background, e.g. after the stream reconnects.
@@ -213,10 +235,9 @@ fn components(active: &[bool], cols: u32, rows: u32) -> Vec<(u32, u32, u32, u32)
     out
 }
 
-/// The square of side at least `min_side` centred on `rect`, shifted to lie
-/// inside the frame; a frame smaller than the side bounds it.
-fn square_around(rect: PixelRect, min_side: u32, width: u32, height: u32) -> PixelRect {
-    let side = rect.width.max(rect.height).max(min_side);
+/// The square of side `side` centred on `rect`, shifted to lie inside the
+/// frame; an axis of the frame shorter than the side bounds it.
+fn square_around(rect: PixelRect, side: u32, width: u32, height: u32) -> PixelRect {
     let (w, h) = (side.min(width), side.min(height));
     let cx = rect.x + rect.width / 2;
     let cy = rect.y + rect.height / 2;
@@ -225,71 +246,148 @@ fn square_around(rect: PixelRect, min_side: u32, width: u32, height: u32) -> Pix
     PixelRect::new(x, y, w, h)
 }
 
-fn overlaps(a: &PixelRect, b: &PixelRect) -> bool {
-    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+/// Boxes that share one region.
+#[derive(Debug, Clone, Copy)]
+struct Cluster {
+    /// The union of the boxes.
+    hull: PixelRect,
+    /// The region's side before the frame bounds it.
+    side: u32,
+    /// The region; it always contains `hull`.
+    region: PixelRect,
 }
 
-/// Square each box, merge overlapping squares, then merge the pair whose
-/// union is smallest until at most `max_regions` remain.
-pub(crate) fn merge_regions(
-    boxes: Vec<PixelRect>,
-    min_side: u32,
-    max_regions: usize,
+/// Builds the clusters of one frame.
+struct Selector<'a> {
+    config: &'a MotionRegionConfig,
+    width: u32,
+    height: u32,
+    clusters: Vec<Cluster>,
+}
+
+impl Selector<'_> {
+    fn cluster(&self, hull: PixelRect) -> Cluster {
+        let longest = hull.width.max(hull.height);
+        let side = ((longest as f32 * self.config.region_scale).round() as u32)
+            .max(longest)
+            .max(self.config.min_side);
+        Cluster {
+            hull,
+            side,
+            region: square_around(hull, side, self.width, self.height),
+        }
+    }
+
+    /// `a` and `b` in one region, when one's region already holds the other,
+    /// or a region around both shows the detector no more pixels than the
+    /// two apart would.
+    fn worth_joining(&self, a: &Cluster, b: &Cluster) -> Option<Cluster> {
+        for (outer, inner) in [(a, b), (b, a)] {
+            if outer.region.contains(&inner.hull) {
+                let hull = outer.hull.union(&inner.hull);
+                return Some(Cluster { hull, ..*outer });
+            }
+        }
+        let area = |c: &Cluster| u64::from(c.side).pow(2);
+        let joined = self.cluster(a.hull.union(&b.hull));
+        (area(&joined) <= area(a) + area(b)).then_some(joined)
+    }
+
+    /// Cover `target`: by a region that already does, by one worth widening,
+    /// or by its own when fewer than `room` exist. Returns whether it is
+    /// covered.
+    fn cover(&mut self, target: PixelRect, room: usize) -> bool {
+        let target = target.clamp_to(self.width, self.height);
+        if target.is_empty() {
+            return true;
+        }
+        if let Some(c) = self
+            .clusters
+            .iter_mut()
+            .find(|c| c.region.contains(&target))
+        {
+            c.hull = c.hull.union(&target);
+            return true;
+        }
+        let own = self.cluster(target);
+        let widened = self
+            .clusters
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((i, self.worth_joining(c, &own)?)))
+            .min_by_key(|(_, joined)| joined.side);
+        if let Some((i, joined)) = widened {
+            if let Some(slot) = self.clusters.get_mut(i) {
+                *slot = joined;
+            }
+            return true;
+        }
+        let fits = self.clusters.len() < room;
+        if fits {
+            self.clusters.push(own);
+        }
+        fits
+    }
+
+    /// Merge the pairs worth joining, then the pair whose shared region is
+    /// smallest while more than `max` regions remain.
+    fn settle(&mut self, max: usize) {
+        loop {
+            let over = self.clusters.len() > max;
+            let pair = |i: usize, a: &Cluster, j: usize, b: &Cluster| {
+                if let Some(joined) = self.worth_joining(a, b) {
+                    return Some((false, joined.side, i, j, joined));
+                }
+                over.then(|| self.cluster(a.hull.union(&b.hull)))
+                    .map(|joined| (true, joined.side, i, j, joined))
+            };
+            let best = self
+                .clusters
+                .iter()
+                .enumerate()
+                .flat_map(|(i, a)| {
+                    let rest = self.clusters.iter().enumerate().skip(i + 1);
+                    rest.filter_map(move |(j, b)| pair(i, a, j, b))
+                })
+                .min_by_key(|(forced, side, ..)| (*forced, *side));
+            let Some((_, _, i, j, joined)) = best else {
+                return;
+            };
+            self.clusters.remove(j);
+            if let Some(slot) = self.clusters.get_mut(i) {
+                *slot = joined;
+            }
+        }
+    }
+}
+
+/// The regions covering `targets`: tracks first, then the motion they leave
+/// uncovered, then the re-checks there is still room for.
+///
+/// Every region is a square inside the frame with a side of `region_scale`
+/// times the longest side of what it holds and at least `min_side`. Where
+/// that side exceeds an axis of the frame, the region spans that whole axis.
+pub(crate) fn select_regions(
+    config: &MotionRegionConfig,
+    targets: &RegionTargets<'_>,
     width: u32,
     height: u32,
 ) -> Vec<PixelRect> {
-    if width == 0 || height == 0 {
-        return Vec::new();
+    let max = config.max_regions.max(1);
+    let mut selector = Selector {
+        config,
+        width,
+        height,
+        clusters: Vec::new(),
+    };
+    for target in targets.tracks.iter().chain(targets.motion) {
+        selector.cover(*target, usize::MAX);
     }
-    let mut regions: Vec<PixelRect> = boxes
-        .into_iter()
-        .map(|b| square_around(b, min_side, width, height))
-        .collect();
-    loop {
-        let mut merged = false;
-        'outer: for i in 0..regions.len() {
-            for j in (i + 1)..regions.len() {
-                if let (Some(a), Some(b)) = (regions.get(i), regions.get(j))
-                    && overlaps(a, b)
-                {
-                    let union = square_around(a.union(b), min_side, width, height);
-                    regions.swap_remove(j);
-                    if let Some(slot) = regions.get_mut(i) {
-                        *slot = union;
-                    }
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if merged {
-            continue;
-        }
-        if regions.len() <= max_regions.max(1) {
-            break;
-        }
-        // Merge the pair whose union is smallest.
-        let mut best: Option<(usize, usize, u64)> = None;
-        for i in 0..regions.len() {
-            for j in (i + 1)..regions.len() {
-                if let (Some(a), Some(b)) = (regions.get(i), regions.get(j)) {
-                    let area = a.union(b).area();
-                    if best.is_none_or(|(_, _, best_area)| area < best_area) {
-                        best = Some((i, j, area));
-                    }
-                }
-            }
-        }
-        let Some((i, j, _)) = best else { break };
-        let union = match (regions.get(i), regions.get(j)) {
-            (Some(a), Some(b)) => square_around(a.union(b), min_side, width, height),
-            _ => break,
-        };
-        regions.swap_remove(j);
-        if let Some(slot) = regions.get_mut(i) {
-            *slot = union;
-        }
+    selector.settle(max);
+    for target in targets.rechecks {
+        selector.cover(*target, max);
     }
+    let mut regions: Vec<PixelRect> = selector.clusters.iter().map(|c| c.region).collect();
     regions.sort_by_key(|r| (r.y, r.x));
     regions
 }

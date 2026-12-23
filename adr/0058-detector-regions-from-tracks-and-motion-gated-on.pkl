@@ -1,0 +1,61 @@
+amends "Adr.pkl"
+
+id = 58
+title = "Detector regions from tracks and motion, gated on the median score"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "ADR 0011 infers on motion regions only, so an object is cropped by where it moved, often without the rest of it, and one that stops is never looked at again."
+  "Merging every pair of overlapping regions turned a busy scene into one frame-sized crop, where small objects fall below what the detector can see."
+  "Two matching detections confirmed a track (ADR 0034), so one strong frame of noise and one more hit was enough to report a ghost."
+  "ADR 0047 closes a review item once nothing has been seen for a while, relying on a parked car no longer being inferred."
+}
+decision {
+  "A region is a square of 1.35 times the longest side of what it holds, at least the model's input size, shifted inside the frame. Where that side exceeds an axis of the frame, it spans the axis."
+  "Regions cover the boxes of tracked objects first, then the motion boxes those leave uncovered. A track's estimate is its last matched box; motion covers where it went."
+  "Boxes share a region when that shows the detector no more pixels than their own regions would. Beyond detection.max_regions_per_frame the closest regions merge, so every motion box stays covered."
+  "A track is confirmed after at least two hits and once the lower median of its last 10 scores reaches detection.confidence_threshold. It stays confirmed after that."
+  "A confirmed track whose box has kept an IoU of 0.5 with where it settled for 10 matches is stationary: it is inferred when motion overlaps it, after a miss, or 50 analysed frames after its last look."
+  "A re-check uses a free region or waits for a later frame; it never forces other regions to merge."
+  "A stationary object counts as seen for its review item only when motion overlaps it, so a re-check neither opens an item nor holds one open."
+  "A detection cut off by a region's edge inside the frame has its confidence capped at 0.6 unless another region completes it; copies of one object still fold into one per label."
+}
+consequences {
+  "A one-frame detection is never an event, whatever the tracker is configured with."
+  "A moving object is inferred on every analysed frame until it settles, even without motion, and a new detection is looked for again on the next frame."
+  "A stationary object that left unseen is dropped after six failed looks instead of after ten minutes, and one that stays is not reported again."
+  "With a confidence_threshold above 0.6, an object no region ever holds whole is not reported."
+  "Whole-frame tiles (ADR 0035) are unchanged, and while a device reports motion every object is taken to have motion over it."
+}
+alternatives {
+  new {
+    option = "Keep merging every overlapping pair of regions"
+    rejectedBecause =
+      "It trades the detector's resolution for one inference, and a chain of overlaps reaches the whole frame."
+  }
+  new {
+    option = "Split a box longer than the frame's short side into several strictly square regions"
+    rejectedBecause =
+      "It cuts the object into pieces the detector scores worse than the whole, and cannot hold with a cap of one region."
+  }
+  new {
+    option = "Drop regions beyond the cap"
+    rejectedBecause = "Motion the cap cut off would never be inferred, with no sign of it."
+  }
+  new {
+    option = "Gate on the mean or the highest score"
+    rejectedBecause = "One strong frame of noise lifts both."
+  }
+  new {
+    option = "Count every match of a stationary object as seen"
+    rejectedBecause =
+      "A parked car re-checked every few seconds would keep one review item open for as long as it is parked."
+  }
+  new {
+    option = "Add configuration keys for the margin, the median window and the re-check interval"
+    rejectedBecause =
+      "Nobody has asked to tune them; the code's configuration types already carry them if that changes."
+  }
+}
+issues { 69 }
+tags { "vision"; "performance" }

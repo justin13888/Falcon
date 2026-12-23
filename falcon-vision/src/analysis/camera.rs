@@ -40,7 +40,7 @@ use super::feed::AnalysisAccessUnit;
 use super::frame::YuvFrame;
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
 use super::mask::FrameMask;
-use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
+use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use super::zones::ZoneEvaluator;
@@ -234,7 +234,14 @@ impl CameraAnalyzer {
         }
         state.luma_live = plan.luma;
         let mut regions = if plan.luma {
-            state.regions.detect(&frame)
+            let motion = state.regions.detect(&frame);
+            let targets = RegionTargets {
+                motion: &motion,
+                ..RegionTargets::default()
+            };
+            state
+                .regions
+                .regions(&targets, frame.width(), frame.height())
         } else {
             Vec::new()
         };
