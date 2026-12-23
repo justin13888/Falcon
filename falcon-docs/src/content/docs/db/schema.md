@@ -469,6 +469,17 @@ payload), `scope` (a camera id or `system`), `day` (UTC `YYYY-MM-DD`),
 then a read, so racing writers share one key; `rewrap` updates only while
 `kek_id` is still the old key's.
 
+### Migration 0019 — store identity
+
+`0019_store_identity.sql` (adr/0060, [storage/identity](../storage/identity.md))
+adds `database_identity`, one row (`CHECK (id = 1)`) holding the database's
+own `uuid`, written when first read, and `stores`: `id`, `location`
+(`UNIQUE`), the last completed open (`open_sequence`, `open_id`,
+`opened_at`; all `NULL` until there is one), the claim of the process
+opening it (`claim_id`, `claimed_at`), and `created_at`.
+`StoreIdentityRepo::complete_open` updates only under the claim that holds
+the row, and a claim replaces another only once that one is stale.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

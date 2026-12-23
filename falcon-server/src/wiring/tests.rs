@@ -904,3 +904,68 @@ fn database_failure_maps_to_wiring_error() {
         "{wiring}"
     );
 }
+
+/// Issue #72: a server whose primary store belongs to another installation
+/// starts, records to its fallback, writes nothing to the primary, and
+/// reports the store on the bus until it is adopted.
+#[tokio::test]
+async fn a_foreign_primary_store_is_reported_and_left_alone() {
+    use falcon_core::{EventPayload, HealthStatus, StorageBackendConfig};
+    use falcon_storage::{ContentType, StorageKey, StoreStatus};
+    use futures::StreamExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("segments");
+    let mut config = testkit::ConfigBuilder::in_memory()
+        .storage_filesystem(&root)
+        .build();
+    let build = |config: falcon_core::FalconConfig| async move {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repos = Repositories::from_pool(pool);
+        super::wire_storage::build_storage(&config, &repos)
+            .await
+            .unwrap()
+    };
+    let key = StorageKey::new("cameras/c/a.chunk").unwrap();
+    let body = bytes::Bytes::from_static(b"footage");
+    let theirs = build(config.clone()).await;
+    let octets = ContentType::octet_stream;
+    theirs
+        .storage
+        .put(&key, body.clone(), octets())
+        .await
+        .unwrap();
+
+    let alone = build(config.clone()).await;
+    let refused = alone.storage.put(&key, body.clone(), octets()).await;
+    assert!(matches!(refused, Err(StorageError::StoreRefused { .. })));
+    let refused = alone.storage.delete(&key).await;
+    assert!(matches!(refused, Err(StorageError::StoreRefused { .. })));
+    assert!(alone.media.identities().verify_for_deletes().await.is_err());
+
+    config.storage.fallbacks = vec![StorageBackendConfig::Filesystem {
+        root: dir.path().join("fallback"),
+    }];
+    let ours = build(config).await;
+    let written = StorageKey::new("cameras/c/b.chunk").unwrap();
+    ours.storage.put(&written, body, octets()).await.unwrap();
+    assert!(!root.join("cameras/c/b.chunk").exists());
+    assert!(dir.path().join("fallback/cameras/c/b.chunk").exists());
+    assert!(root.join("cameras/c/a.chunk").exists());
+
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let mut events = bus.subscribe();
+    let shutdown = GracefulShutdown::new();
+    let stores = ours.media.identities();
+    let monitor = super::wire_storage::spawn_store_monitor(stores, &bus, &shutdown).unwrap();
+    let event = events.next().await.unwrap();
+    let EventPayload::SystemHealth(health) = &event.payload else {
+        panic!("a health event, got {event:?}");
+    };
+    assert_eq!(health.component, "storage:identity");
+    assert_eq!(health.status, HealthStatus::Degraded);
+    let primary = stores.iter().next().unwrap();
+    assert!(matches!(primary.status(), StoreStatus::Refused(_)));
+    shutdown.trigger();
+    await_with_timeout(vec![monitor], std::time::Duration::from_secs(5)).await;
+}

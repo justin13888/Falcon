@@ -1,12 +1,15 @@
-//! Storage wiring: the backend stack and the disk monitor.
+//! Storage wiring: the backend stack, the stores' identity checks
+//! (adr/0060) and the disk monitor.
 
 use std::sync::Arc;
 
-use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised};
+use falcon_core::{
+    EventBus, FalconConfig, GracefulShutdown, HealthSignal, StorageBackendConfig, spawn_supervised,
+};
 use falcon_db::Repositories;
 use falcon_storage::{
-    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, OpendalStorage,
-    RedundantStorage, Spool, Storage, StorageError,
+    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, GuardedStorage,
+    RedundantStorage, Spool, Storage, StorageError, StoreIdentities, StoreRole, StoreStatus,
 };
 use tokio::task::JoinHandle;
 
@@ -18,7 +21,9 @@ use super::WiringError;
 /// per filesystem root).
 const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
+/// Interval between identity checks of every store: how long a volume
+/// unmounted under a running server can go unnoticed (adr/0060).
+const STORE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The storage stack, seen two ways.
 pub(super) struct StorageStack {
@@ -41,36 +46,44 @@ pub(super) async fn build_storage(
     config: &FalconConfig,
     repos: &Repositories,
 ) -> Result<StorageStack, WiringError> {
-    let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
-    let fsync = config.storage.fsync_on_write;
-    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
-    let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
+    let mut identities = Vec::new();
+    // Each backend behind its own identity, so a refused store fails its
+    // writes alone and the redundant fan-out goes on to the next.
+    let mut guarded =
+        |role, cfg: &StorageBackendConfig| -> Result<Arc<dyn Storage>, StorageError> {
+            let backend = crate::store::backend(config, cfg)?;
+            Ok(match crate::store::identity(cfg, role, &backend, repos)? {
+                Some(identity) => {
+                    identities.push(identity.clone());
+                    Arc::new(GuardedStorage::new(identity))
+                }
+                None => backend,
+            })
+        };
+    let primary = guarded(StoreRole::Primary, &config.storage.primary)?;
+    let mut fallbacks = Vec::new();
     for cfg in &config.storage.fallbacks {
-        fallbacks.push(Arc::new(OpendalStorage::from_config(
-            cfg,
-            resolver.as_ref(),
-            fsync,
-        )?));
+        fallbacks.push(guarded(StoreRole::Fallback, cfg)?);
     }
-    let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
+    let mut replicas = Vec::new();
     for cfg in &config.storage.replicas {
-        replicas.push(Arc::new(OpendalStorage::from_config(
-            cfg,
-            resolver.as_ref(),
-            fsync,
-        )?));
+        replicas.push(guarded(StoreRole::Replica, cfg)?);
     }
+    let identities = StoreIdentities::new(identities);
+    // A refused store is reported and refuses writes; it does not stop the
+    // server, which may record to the others (adr/0060).
+    identities.check_all().await;
     let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
-        Arc::new(primary)
+        primary
     } else {
         Arc::new(RedundantStorage::new(
-            Arc::new(primary) as Arc<dyn Storage>,
+            primary,
             fallbacks,
             replicas,
             config.storage.fallback_budget,
         ))
     };
-    let media = ChunkStore::new(base.clone(), spool(config));
+    let media = ChunkStore::new(base.clone(), spool(config)).with_identities(identities);
     // One envelope, so footage and credentials share the master key read
     // and the data key cache.
     let envelope = crate::keys::envelope(config, repos);
@@ -106,6 +119,54 @@ fn spool(config: &FalconConfig) -> Spool {
     match config.storage.primary {
         StorageBackendConfig::Memory => Spool::memory(),
         _ => Spool::dir(config.storage.spool_dir.clone()),
+    }
+}
+
+/// Start the `store-identity` task: every [`STORE_CHECK_INTERVAL`] it checks
+/// each store and keeps the `storage:identity` health component in step.
+/// None without a persistent store.
+pub(super) fn spawn_store_monitor(
+    stores: &StoreIdentities,
+    event_bus: &Arc<dyn EventBus>,
+    shutdown: &GracefulShutdown,
+) -> Option<JoinHandle<()>> {
+    stores.iter().next()?;
+    let stores = stores.clone();
+    let health = Arc::new(HealthSignal::new("storage:identity", event_bus.clone()));
+    let cancel = shutdown.child_token();
+    let handle = spawn_supervised("store-identity", shutdown.clone(), move || {
+        let (stores, health, cancel) = (stores.clone(), health.clone(), cancel.clone());
+        async move {
+            let mut interval = tokio::time::interval(STORE_CHECK_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        stores.check_all().await;
+                        report_stores(&stores, &health);
+                    }
+                }
+            }
+        }
+    });
+    Some(handle)
+}
+
+/// Degrade `health` for each refused store, and recover it for each
+/// verified one.
+fn report_stores(stores: &StoreIdentities, health: &HealthSignal) {
+    for store in stores.iter() {
+        let location = store.location();
+        match store.status() {
+            StoreStatus::Refused(cause) => {
+                health.degrade_cause(location, format!("store {location} is refused: {cause}"));
+            }
+            StoreStatus::Verified => {
+                health.recover_cause(location, format!("store {location} is verified"));
+            }
+            StoreStatus::Unchecked | StoreStatus::Unreachable(_) => {}
+        }
     }
 }
 

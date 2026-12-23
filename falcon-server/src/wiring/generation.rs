@@ -245,6 +245,7 @@ impl Generation {
             probes,
             repos: repos.clone(),
             storage,
+            stores: media.identities().clone(),
             hls_registry,
             face_matcher,
             camera_registry: &registry,

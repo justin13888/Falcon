@@ -6,7 +6,7 @@ use std::sync::Arc;
 use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
 use falcon_db::Repositories;
 use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
-use falcon_storage::{ChunkStore, DiskMonitor, Storage};
+use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -15,6 +15,7 @@ use tracing::{info, warn};
 pub(super) fn spawn_retention_sweeper(
     config: &FalconConfig,
     storage: &Arc<dyn Storage>,
+    stores: &StoreIdentities,
     repos: &Repositories,
     disk_monitor: &Option<Arc<DiskMonitor>>,
     event_bus: &Arc<dyn EventBus>,
@@ -33,7 +34,8 @@ pub(super) fn spawn_retention_sweeper(
         storage.clone(),
         repos.chunks.clone(),
         repos.reviews.clone(),
-    );
+    )
+    .with_identities(stores.clone());
     match (&disk_monitor, config.storage.disk_evict_enabled) {
         (Some(monitor), true) => {
             sweeper = sweeper.with_eviction(
@@ -66,6 +68,7 @@ pub(super) fn spawn_retention_sweeper(
 pub(super) fn spawn_orphan_sweeper(
     config: &FalconConfig,
     storage: &Arc<dyn Storage>,
+    stores: &StoreIdentities,
     repos: &Repositories,
     shutdown: &GracefulShutdown,
 ) -> Option<JoinHandle<()>> {
@@ -82,7 +85,8 @@ pub(super) fn spawn_orphan_sweeper(
             storage.clone(),
             repos.chunks.clone(),
             repos.recordings.clone(),
-        );
+        )
+        .with_identities(stores.clone());
         let orphan_cancel = shutdown.child_token();
         let orphan_sweeper = Arc::new(orphan_sweeper);
         Some(spawn_supervised(

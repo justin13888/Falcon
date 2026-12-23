@@ -141,7 +141,7 @@ reverse proxy, A1). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
 element; each tile links to the camera's detail and playback views. A
 readiness strip polls every 5 s and renders one chip per check —
-`cameras`, `database`, `storage` from `/readyz` — failure detail in the
+`cameras`, `database`, `storage`, `stores` from `/readyz` — failure detail in the
 tooltip.
 
 A live **event feed** seeds with `{ detectionEvents(limit: 20) { … } }` and

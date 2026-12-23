@@ -20,7 +20,7 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
-use falcon_storage::{ChunkStore, CredentialSealer, Storage};
+use falcon_storage::{ChunkStore, CredentialSealer, Storage, StoreIdentities};
 use falcon_vision::FaceMatcher;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -161,6 +161,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) probes: &'a Probes,
     pub(super) repos: Repositories,
     pub(super) storage: &'a Arc<dyn Storage>,
+    pub(super) stores: StoreIdentities,
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
@@ -209,6 +210,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         probes,
         repos,
         storage,
+        stores,
         hls_registry,
         face_matcher,
         camera_registry,
@@ -223,11 +225,12 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness over the live dependency handles: the pool via the
-    // repositories, object storage, and camera ownership; never the disk
-    // (adr/0017). Built before `repos` is moved into the API context.
+    // repositories, object storage, the stores' identity, and camera
+    // ownership; never the disk (adr/0017). Built before `repos` is moved into the API context.
     probes.set_readiness(readiness_probe(
         repos.clone(),
         storage.clone(),
+        stores,
         camera_ownership(&repos, camera_registry),
     ));
     let context = ApiContext {

@@ -91,6 +91,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs` |
 | `falcon_storage_media_condition_total` | counter | `backend`, `condition` ∈ {`full`, `read_only`} | `falcon-storage/src/backend.rs` (`map_put_err` + `fsync_object` — ENOSPC/EROFS classified on the write path, [storage/interface](../storage/interface.md)) |
 | `falcon_storage_fsync_seconds` | histogram | `backend` | `falcon-storage/src/backend.rs` (`fsync_object` — durable fs write sync, [storage/backends](../storage/backends.md) D7) |
+| `falcon_storage_identity_refused` | gauge | `store` | `falcon-storage/src/identity/store.rs` (1 while the store does not match the database and is neither written to nor deleted from, [storage/identity](../storage/identity.md)) |
 | `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |

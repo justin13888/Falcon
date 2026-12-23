@@ -142,17 +142,19 @@ probe answers through a slow boot.
   encryption on, the master key read and decoded once at boot).
 - **`/readyz`** — 503 `starting` until startup is done, then the
   composition root's `ReadinessProbe`
-  (`readiness_probe(repos, storage, ownership)`): a lightweight database
+  (`readiness_probe(repos, storage, stores, ownership)`): a lightweight database
   query (`database`), a storage `head` on the sentinel key
   `_falcon/readiness-probe` (`storage`; a missing object still proves the
-  backend reachable, only an error fails), and camera ownership
+  backend reachable, only an error fails), the last identity check of every
+  store (`stores`: fails with the cause while a store does not match the
+  database, [storage/identity](../storage/identity.md)), and camera ownership
   (`cameras`: ready when the process owns at least one camera, or none is
   configured). Until per-camera leases exist (adr/0007) the process owns
   every camera it runs a chain for. **It never checks disk**: a full disk
   is the disk gauges' alert, not a reason to stop taking traffic.
 
 `/readyz` renders the report as JSON: all healthy → **200**
-`{"status":"ready","checks":{"cameras":"ok","database":"ok","storage":"ok"}}`;
+`{"status":"ready","checks":{"cameras":"ok","database":"ok","storage":"ok","stores":"ok"}}`;
 any check failed → **503** `{"status":"degraded","checks":{…}}` where the
 failed check's value is its error detail string.
 

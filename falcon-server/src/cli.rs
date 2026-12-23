@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs, ModelsArgs};
 
 use crate::keys::KeysCommand;
+use crate::store::StoreCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -49,6 +50,13 @@ pub(crate) enum Command {
     /// master key the configuration names, rewriting no footage.
     #[command(subcommand)]
     Keys(KeysCommand),
+    /// Show and settle which storage backends belong to this database
+    /// (adr/0060). Falcon refuses to write to or delete from a store whose
+    /// marker disagrees with the database: `falcon store status` says why,
+    /// `falcon store adopt` takes a store over with its footage, and
+    /// `falcon store init` begins an empty one in place of a lost one.
+    #[command(subcommand)]
+    Store(StoreCommand),
     /// Probe the server's own liveness endpoint (`/livez` on the ops
     /// listener) and exit `0` when it answers 200, nonzero otherwise. Written
     /// for exec-form container `HEALTHCHECK` invocation: the distroless image
