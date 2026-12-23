@@ -3,7 +3,7 @@
 # mise pins the auxiliary cargo tooling the tasks depend on.
 
 [tools]
-"cargo:cargo-nextest" = "latest"
+"aqua:nextest-rs/nextest/cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
 # The ops UI is a Vite/Svelte tree whose built output is committed and
