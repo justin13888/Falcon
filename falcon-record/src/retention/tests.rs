@@ -1278,6 +1278,42 @@ async fn eviction_stops_when_sealed_chunks_run_out() {
     );
 }
 
+/// Chunks that cannot be deleted are passed over: the pass takes the ones
+/// behind them and ends, however long the disk stays full.
+#[tokio::test]
+async fn eviction_goes_on_past_chunks_it_cannot_delete() {
+    let e = eviction_fixture(FakePressure::new(500, 900), 1000, 500).await;
+    let oldest = &e.sealed[0].0;
+    let mut stuck = Vec::new();
+    for i in 0..EVICTION_BATCH {
+        // No storage key: deleting its object fails every time.
+        let key = format!("../stuck-{i}");
+        let ended_at = oldest.started_at - mins(i64::from(i) + 1);
+        e.f.chunks
+            .open(&Chunk {
+                storage_key: key.clone(),
+                started_at: ended_at - mins(1),
+                ended_at,
+                state: ChunkState::Open,
+                ..oldest.clone()
+            })
+            .await
+            .unwrap();
+        e.f.chunks.seal(&key, ended_at, 100, false).await.unwrap();
+        stuck.push(key);
+    }
+    // The loop yields only to the database, so the timeout can still fire.
+    let pass = tokio::time::timeout(Duration::from_secs(10), e.sweeper.evict_if_pressured());
+    let evicted = pass.await.expect("the pass ends").unwrap();
+    assert_eq!(evicted, e.sealed.len());
+    for s in &e.sealed {
+        assert!(!e.f.exists(s).await);
+    }
+    for key in &stuck {
+        assert!(e.f.chunks.get(key).await.unwrap().is_some(), "for a retry");
+    }
+}
+
 /// Above the watermark nothing is deleted.
 #[tokio::test]
 async fn no_eviction_above_watermark() {
