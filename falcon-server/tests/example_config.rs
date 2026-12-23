@@ -87,7 +87,9 @@ orphan_grace = "1h"
 orphan_sweep_interval = "6h"
 orphan_max_delete_per_sweep = 100
 disk_evict_enabled = true
+evict_horizon = "1h"
 disk_evict_hysteresis_bytes = 536870912
+store_quota_bytes = 0
 
 [storage.primary]
 kind = "filesystem"

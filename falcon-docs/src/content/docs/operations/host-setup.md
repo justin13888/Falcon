@@ -44,7 +44,7 @@ raw TB = cameras × bitrate_Mbit_s × 10.8 × continuous_days / 1000
 | × 30 days retention | **64.8 TB** of footage |
 | + encryption overhead | +57 bytes/segment — **negligible** (≈ 0.00003 %; a 2 s 4 Mbit/s segment is ~1 MB) |
 | + fMP4 container overhead | ~1–2 % |
-| + free-space headroom for `storage.disk_min_free_bytes` and the sweeper's lag | +10 % |
+| + free-space headroom for `storage.evict_horizon` (1 h of writes, 90 GB here) and the sweeper's lag | +10 % |
 | **Usable capacity required** | **≈ 73 TB** |
 
 At RAID6 with 18 TB drives that is 4 data + 2 parity = **6 × 18 TB**
@@ -315,12 +315,14 @@ its own storage is trusting the failure domain it is meant to survive.
   measured — large dirty caches turn segment flushes into latency spikes.
 - Monitor `falcon_storage_disk_available_bytes{root}`
   ([../core/observability.md](../core/observability.md)) and alert *above*
-  `storage.disk_min_free_bytes` ([../storage/interface.md](../storage/interface.md)) —
-  readiness degrading is already too late to be a warning. A worked
-  Prometheus rule (`FalconDiskFreeLow`) ships at
-  `deploy/dev/prometheus-rules.yaml` and is loaded by the development stack's
-  Prometheus ([deployment.md](deployment.md)); copy it and raise its
-  threshold together with the watermark.
+  `storage.disk_min_free_bytes`: eviction
+  ([../stream/retention.md](../stream/retention.md)) keeps more than that free
+  while footage is what fills the disk. Worked Prometheus rules, for that
+  (`FalconDiskFreeLow`) and for event footage being evicted
+  (`FalconEventFootageEvicted`), ship at `deploy/dev/prometheus-rules.yaml`
+  and are loaded by the development stack's Prometheus
+  ([deployment.md](deployment.md)); copy them and raise the first's threshold
+  together with the setting.
 
 ## Decisions
 

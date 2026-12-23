@@ -43,6 +43,9 @@ pub enum EventPayload {
     ReviewItem(ReviewItemRow),
     /// A user was notified (adr/0043). Only that user's streams carry it.
     AlertNotification(AlertNotification),
+    /// A full store gave up some of a camera's footage before its recording
+    /// settings would have (adr/0066).
+    FootageEvicted(FootageEvictedEvent),
     /// Emitted by the bus itself when a subscriber falls behind. The `lost`
     /// count is the number of dropped events for that subscriber.
     Lagged {
@@ -228,6 +231,45 @@ pub enum HealthStatus {
     Up,
     Degraded,
     Down,
+}
+
+/// The footage of one camera one eviction pass deleted. A pass that takes
+/// from several cameras publishes one each, so a subscriber limited to some
+/// cameras learns of those alone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FootageEvictedEvent {
+    pub camera_id: CameraId,
+    /// What ran short.
+    pub limit: EvictionLimit,
+    pub chunks: u64,
+    /// The part of `chunks` that was event footage, taken only once no
+    /// other footage was left to take.
+    pub event_chunks: u64,
+    pub bytes: u64,
+    /// Start of the earliest chunk and end of the latest.
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+}
+
+/// Why footage had to go (adr/0066).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum EvictionLimit {
+    /// A filesystem storage root is running out of space.
+    Disk,
+    /// Footage is reaching `storage.store_quota_bytes`.
+    StoreQuota,
+}
+
+impl EvictionLimit {
+    /// The name metrics label it with: the serde form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disk => "disk",
+            Self::StoreQuota => "store_quota",
+        }
+    }
 }
 
 /// Boxed dynamically-typed event stream returned by [`EventBus::subscribe`].
@@ -743,6 +785,32 @@ mod tests {
         assert_eq!(v["payload"]["class"], "glass_break");
         let back: Event = serde_json::from_value(v).unwrap();
         assert_eq!(evt, back);
+    }
+
+    /// The `footage_evicted` serde form is external contract, and a limit's
+    /// metric label is its serde form.
+    #[test]
+    fn footage_evicted_serde_form_is_pinned() {
+        for (limit, name) in [
+            (EvictionLimit::Disk, "disk"),
+            (EvictionLimit::StoreQuota, "store_quota"),
+        ] {
+            let evt = Event::new(EventPayload::FootageEvicted(FootageEvictedEvent {
+                camera_id: CameraId::new(),
+                limit,
+                chunks: 3,
+                event_chunks: 1,
+                bytes: 300,
+                started_at: Timestamp::UNIX_EPOCH,
+                ended_at: Timestamp::UNIX_EPOCH,
+            }));
+            let v = serde_json::to_value(&evt).unwrap();
+            assert_eq!(v["payload"]["type"], "footage_evicted");
+            assert_eq!(v["payload"]["limit"], name);
+            assert_eq!(limit.as_str(), name);
+            let back: Event = serde_json::from_value(v).unwrap();
+            assert_eq!(evt, back);
+        }
     }
 
     #[test]

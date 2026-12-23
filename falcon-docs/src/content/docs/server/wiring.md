@@ -114,8 +114,8 @@ heart of it — the implementation-selection matrix.
     ([storage/interface](../storage/interface.md)), sampled at construction
     and then every 60 s (`DISK_SAMPLE_INTERVAL`) by a supervised
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
-    `statvfs` may stall). It feeds the disk gauges and the sweeper's
-    eviction, never `/readyz` (adr/0017).
+    `statvfs` may stall). It feeds the disk gauges and, from the
+    primary's root, the sweeper's eviction, never `/readyz` (adr/0017).
     With a persistent backend, the supervised `store-identity` task checks
     every store each minute ([storage/identity](../storage/identity.md));
     the first check runs as the storage stack is built, before chunk

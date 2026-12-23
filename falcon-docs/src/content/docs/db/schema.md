@@ -510,6 +510,13 @@ lease the job renews. `CHECK`s keep each pair together.
 size, columns and tile times), `storage_key` (`UNIQUE`) and `size_bytes`.
 The row is written before its object and deleted after it.
 
+### Migration 0023 — eviction order
+
+`0023_eviction_order.sql` (adr/0066, [stream/retention](../stream/retention.md))
+adds `idx_chunks_eviction`, a partial index of sealed chunks on whether the
+tier is `event`, then `ended_at`: the order a full store gives footage up in.
+`size_bytes` makes it covering for the total of stored footage.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

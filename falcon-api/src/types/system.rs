@@ -175,9 +175,11 @@ pub struct StorageHealth {
     /// Every filesystem storage root, sampled once a minute; empty when all
     /// footage goes to object storage.
     pub disks: Vec<StorageDisk>,
-    /// Free space (`storage.disk_min_free_bytes`) below which the oldest
-    /// footage no hold keeps is evicted, or, with `storage.disk_evict_enabled` off, the
-    /// disk goes on filling; null without a disk.
+    /// Free space below which the oldest footage no hold keeps is evicted:
+    /// `storage.evict_horizon` of recording at the cameras' current write
+    /// rate, and never less than `storage.disk_min_free_bytes`. With
+    /// `storage.disk_evict_enabled` off it is the latter, and the disk goes
+    /// on filling. Null without a disk.
     pub min_free_bytes: Option<u64>,
     /// When the primary disk's free space reaches `min_free_bytes`; null
     /// when the primary storage is not a disk.

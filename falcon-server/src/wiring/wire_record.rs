@@ -12,8 +12,8 @@ use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Start the `retention-sweeper` task (with disk-pressure eviction when a
-/// disk monitor exists and `storage.disk_evict_enabled`).
+/// Start the `retention-sweeper` task, with eviction for the primary disk
+/// (`storage.disk_evict_enabled`) and for `storage.store_quota_bytes`.
 pub(super) fn spawn_retention_sweeper(
     config: &FalconConfig,
     storage: &Arc<dyn Storage>,
@@ -49,10 +49,10 @@ pub(super) fn retention_sweeper(
 ) -> RetentionSweeper {
     // Retention sweeper (adr/0044): one supervised task sweeping every
     // camera row each tick by its stored recording settings, read afresh
-    // every sweep, or keep-forever for a camera with none (adr/0046). When
-    // `storage.disk_evict_enabled` and a disk monitor exists, the same task
-    // also runs the emergency disk-pressure eviction loop (oldest-first,
-    // ignoring every setting, `storage:disk` health component).
+    // every sweep, or keep-forever for a camera with none (adr/0046). The
+    // same task evicts footage, ignoring every setting but no hold, for each
+    // limit configured: free space on the primary store's disk, if it is on
+    // one, and the store quota (adr/0066).
     let policies = CameraRecordingPolicies::new(repos.cameras.clone());
     let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(config.storage.chunk_duration),
@@ -63,24 +63,34 @@ pub(super) fn retention_sweeper(
     )
     .with_identities(stores.clone())
     .with_stills(repos.stills.clone());
-    match (&disk_monitor, config.storage.disk_evict_enabled) {
-        (Some(monitor), true) => {
-            sweeper = sweeper.with_eviction(
-                monitor.clone() as Arc<dyn falcon_storage::DiskPressure>,
-                falcon_record::EvictionConfig {
-                    watermark_bytes: config.storage.disk_min_free_bytes,
-                    hysteresis_bytes: config.storage.disk_evict_hysteresis_bytes,
-                },
-                falcon_core::HealthSignal::new("storage:disk", event_bus.clone()),
-            );
+    let eviction = falcon_record::EvictionConfig {
+        horizon: config.storage.evict_horizon,
+        watermark_bytes: config.storage.disk_min_free_bytes,
+        hysteresis_bytes: config.storage.disk_evict_hysteresis_bytes,
+    };
+    let disk = super::wire_storage::primary_pressure(config, disk_monitor);
+    let on_disk = disk.is_some();
+    match (disk, config.storage.disk_evict_enabled) {
+        (Some(disk), true) => {
+            sweeper = sweeper.with_disk_eviction(disk, eviction.clone(), event_bus.clone());
         }
         (Some(_), false) => {
             info!(
-                "disk-pressure eviction disabled (storage.disk_evict_enabled = false); \
-                 below-watermark pressure shows only in the disk gauges"
+                "disk eviction disabled (storage.disk_evict_enabled = false); \
+                 a filling disk shows only in the disk gauges"
             );
         }
         (None, _) => {}
+    }
+    match config.storage.store_quota_bytes {
+        0 if !on_disk => {
+            info!(
+                "no storage.store_quota_bytes: object storage reports no free \
+                 space, so footage is bounded only by the cameras' recording settings"
+            );
+        }
+        0 => {}
+        quota => sweeper = sweeper.with_store_quota(quota, eviction, event_bus.clone()),
     }
     sweeper
 }
