@@ -127,6 +127,39 @@ fn a_raise_that_fails_is_retried_ever_less_often() {
     assert_eq!(rig.windows_to_change(PROMPT, 100), Some(5));
 }
 
+/// A raise lasts by the time it held, not by an unbroken run of prompt
+/// windows: slow ones among them do not make the next wait longer.
+#[test]
+fn a_raise_that_holds_through_slow_windows_has_lasted() {
+    let mut rig = Rig::new(5.0, SheddingConfig::default());
+    rig.windows_to_change(LATE, 2).unwrap();
+    for wait in [5, 10] {
+        assert_eq!(rig.windows_to_change(PROMPT, 100), Some(wait));
+        rig.windows_to_change(LATE, 2).unwrap();
+    }
+    assert_eq!(rig.windows_to_change(PROMPT, 100), Some(20));
+    for _ in 0..10 {
+        assert!(!rig.window(&[PROMPT; 5]));
+        assert!(!rig.window(&[SLOW; 5]));
+    }
+    rig.windows_to_change(LATE, 2).unwrap();
+    assert_eq!(rig.windows_to_change(PROMPT, 100), Some(5));
+}
+
+/// One window short of the wait has not lasted.
+#[test]
+fn a_raise_lowered_just_before_its_wait_is_over_has_failed() {
+    let mut rig = Rig::new(5.0, SheddingConfig::default());
+    rig.windows_to_change(LATE, 2).unwrap();
+    assert_eq!(rig.windows_to_change(PROMPT, 100), Some(5));
+    for lag in [PROMPT, SLOW] {
+        assert!(!rig.window(&[lag; 5]));
+    }
+    // Lowered in the fourth window after the raise.
+    rig.windows_to_change(LATE, 2).unwrap();
+    assert_eq!(rig.windows_to_change(PROMPT, 100), Some(10));
+}
+
 /// Results a little over a threshold longer than the window still shed: the
 /// window stretches to hold one.
 #[test]
