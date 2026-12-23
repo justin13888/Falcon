@@ -172,6 +172,8 @@ detector_model_sha256 = "0000000000000000000000000000000000000000000000000000000
 embedder_model_path = "models/arcface.onnx"
 embedder_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 match_threshold = 0.55
+match_margin = 0.1
+unknown_threshold = 0.3
 detector_confidence = 0.7
 
 [audio]

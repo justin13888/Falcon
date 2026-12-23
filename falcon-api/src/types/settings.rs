@@ -129,8 +129,15 @@ pub struct FaceSettings {
     pub detector_model_sha256: Option<String>,
     pub embedder_model_path: String,
     pub embedder_model_sha256: Option<String>,
-    /// Cosine similarity at which a face matches, 0 to 1.
+    /// Least cosine similarity to an enrolled person that can name them,
+    /// 0 to 1.
     pub match_threshold: f64,
+    /// How much more alike to that person than to the next-best one a face
+    /// must be to be named, 0 to 1.
+    pub match_margin: f64,
+    /// Below this similarity to everyone enrolled a face is unknown; from
+    /// here up to `match_threshold` it cannot be told. 0 to 1.
+    pub unknown_threshold: f64,
     /// Minimum face detection confidence, 0 to 1.
     pub detector_confidence: f64,
 }
@@ -321,6 +328,8 @@ impl From<&FaceConfig> for FaceSettings {
             embedder_model_path: path(&c.embedder_model_path),
             embedder_model_sha256: c.embedder_model_sha256.clone(),
             match_threshold: wide(c.match_threshold),
+            match_margin: wide(c.match_margin),
+            unknown_threshold: wide(c.unknown_threshold),
             detector_confidence: wide(c.detector_confidence),
         }
     }
@@ -335,6 +344,8 @@ impl FaceSettings {
             embedder_model_path: PathBuf::from(self.embedder_model_path),
             embedder_model_sha256: self.embedder_model_sha256,
             match_threshold: narrow(self.match_threshold),
+            match_margin: narrow(self.match_margin),
+            unknown_threshold: narrow(self.unknown_threshold),
             detector_confidence: narrow(self.detector_confidence),
         }
     }

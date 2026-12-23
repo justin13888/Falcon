@@ -9,7 +9,7 @@ use tracing::debug;
 
 use super::frame::{PixelRect, YuvFrame};
 use crate::detector::BoundingBox;
-use crate::face::{FaceDetector, FaceEmbedder, FaceMatch, FaceMatcher};
+use crate::face::{FaceDetector, FaceEmbedder, FaceMatch, FaceMatcher, FaceVerdict};
 use crate::face_align::align_face;
 
 /// The face stack run on tracked people.
@@ -71,7 +71,7 @@ impl FaceStack {
             Err(e) => Err(e),
         };
         match matched {
-            Ok(Some(m)) => Some((
+            Ok(FaceVerdict::Match(m)) => Some((
                 m,
                 BoundingBox {
                     xmin: face.bbox.xmin + rect.x as f32,
@@ -80,7 +80,7 @@ impl FaceStack {
                     ymax: face.bbox.ymax + rect.y as f32,
                 },
             )),
-            Ok(None) => None,
+            Ok(_) => None,
             Err(e) => {
                 debug!(error = %e, "face embedding or matching failed");
                 None
@@ -154,7 +154,7 @@ mod tests {
             .returning(|_| Ok(vec![1.0]));
         let mut matcher = MockFaceMatcher::new();
         matcher.expect_match_face().once().returning(|_| {
-            Ok(Some(FaceMatch {
+            Ok(FaceVerdict::Match(FaceMatch {
                 identity_id: falcon_core::FaceIdentityId::new(),
                 enrollment_id: falcon_core::FaceEnrollmentId::new(),
                 similarity: 0.9,

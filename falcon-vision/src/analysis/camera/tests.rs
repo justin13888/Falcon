@@ -23,7 +23,9 @@ use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
 use crate::analysis::test_stream::moving_square_stream;
 use crate::detector::{BoundingBox, Detection};
 use crate::error::CvError;
-use crate::face::{FaceDetection, FaceMatch, FaceMatcher, StubFaceDetector, StubFaceEmbedder};
+use crate::face::{
+    FaceDetection, FaceMatch, FaceMatcher, FaceVerdict, StubFaceDetector, StubFaceEmbedder,
+};
 
 /// "Detects" a person wherever a crop has near-white pixels.
 struct BrightPersonDetector;
@@ -161,9 +163,9 @@ struct AlwaysMatcher {
 
 #[async_trait]
 impl FaceMatcher for AlwaysMatcher {
-    async fn match_face(&self, _embedding: &[f32]) -> Result<Option<FaceMatch>, CvError> {
+    async fn match_face(&self, _embedding: &[f32]) -> Result<FaceVerdict, CvError> {
         *self.calls.lock() += 1;
-        Ok(Some(FaceMatch {
+        Ok(FaceVerdict::Match(FaceMatch {
             identity_id: FaceIdentityId::new(),
             enrollment_id: FaceEnrollmentId::new(),
             similarity: 0.9,

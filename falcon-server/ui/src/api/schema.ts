@@ -2373,9 +2373,22 @@ export interface components {
             embedder_model_sha256?: string | null;
             /**
              * Format: double
-             * @description Cosine similarity at which a face matches, 0 to 1.
+             * @description Least cosine similarity to an enrolled person that can name them,
+             *     0 to 1.
              */
             match_threshold: number;
+            /**
+             * Format: double
+             * @description How much more alike to that person than to the next-best one a face
+             *     must be to be named, 0 to 1.
+             */
+            match_margin: number;
+            /**
+             * Format: double
+             * @description Below this similarity to everyone enrolled a face is unknown; from
+             *     here up to `match_threshold` it cannot be told. 0 to 1.
+             */
+            unknown_threshold: number;
             /**
              * Format: double
              * @description Minimum face detection confidence, 0 to 1.

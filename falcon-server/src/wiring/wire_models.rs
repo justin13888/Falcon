@@ -9,9 +9,9 @@ use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, G711Law, ModelHandle, ModelStore,
-    OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier,
-    YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
+    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, G711Law, MatchRules, ModelHandle,
+    ModelStore, OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning,
+    StubAudioClassifier, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -429,7 +429,11 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     // only handed to the scheduler for live matching when `face.enabled`.
     let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
         Arc::new(repos.clone()),
-        config.face.match_threshold,
+        MatchRules {
+            threshold: config.face.match_threshold,
+            margin: config.face.match_margin,
+            unknown_below: config.face.unknown_threshold,
+        },
     ));
     if let Err(e) = face_matcher.refresh().await {
         warn!(error = %e, "face matcher initial refresh failed");

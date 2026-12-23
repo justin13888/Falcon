@@ -49,11 +49,11 @@ pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use enroll::{EnrollError, FaceEnroller};
 pub use error::CvError;
 pub use face::{
-    FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher,
+    FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher, FaceVerdict,
     StubFaceDetector, StubFaceEmbedder, cosine_similarity,
 };
 pub use face_align::align_face;
-pub use matcher::CosineFaceMatcher;
+pub use matcher::{CosineFaceMatcher, MatchRules};
 pub use model_store::{ModelHandle, ModelStore};
 pub use motion::onvif::{
     OnvifBackedGate, OnvifMotionFanout, OnvifMotionGate, OnvifMotionSink, OnvifMotionSource,

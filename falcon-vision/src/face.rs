@@ -53,12 +53,34 @@ pub struct FaceMatch {
     pub similarity: f32,
 }
 
+/// What one frame's embedding says about whose face it is (adr/0074).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FaceVerdict {
+    /// Alike enough to one enrolled person, and clearly more than to anyone
+    /// else.
+    Match(FaceMatch),
+    /// Like nobody enrolled.
+    Stranger,
+    /// Somewhat like someone, about as like two people, or not comparable.
+    Unsure,
+}
+
+impl FaceVerdict {
+    /// The match, when there is one.
+    #[must_use]
+    pub fn matched(self) -> Option<FaceMatch> {
+        match self {
+            Self::Match(found) => Some(found),
+            Self::Stranger | Self::Unsure => None,
+        }
+    }
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait FaceMatcher: Send + Sync + 'static {
-    /// Find the best-matching enrolled identity for `embedding`. Returns
-    /// `None` if no match clears the configured similarity threshold.
-    async fn match_face(&self, embedding: &[f32]) -> Result<Option<FaceMatch>, CvError>;
+    /// Compare `embedding` with everyone enrolled.
+    async fn match_face(&self, embedding: &[f32]) -> Result<FaceVerdict, CvError>;
 
     /// Refresh the in-memory index from the database. Called on enrollment
     /// changes or on a periodic interval by the scheduler.

@@ -145,7 +145,7 @@ impl Harness {
             public_origin: Url::parse("https://nvr.example").unwrap(),
             matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
                 Arc::new(infra.repos.clone()),
-                0.9,
+                falcon_vision::MatchRules::default(),
             )),
             enroller: options.enroller,
             camera_lifecycle: options.lifecycle,

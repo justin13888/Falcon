@@ -724,8 +724,10 @@ async fn both_face_models_give_an_enroller_that_shares_them() {
         }],
     });
     let embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 2));
-    let matcher: Arc<dyn FaceMatcher> =
-        Arc::new(CosineFaceMatcher::new(Arc::new(infra.repos.clone()), 0.5));
+    let matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
+        Arc::new(infra.repos.clone()),
+        falcon_vision::MatchRules::default(),
+    ));
     let assemble = |detector, embedder| {
         super::wire_models::Models::assemble(None, detector, embedder, matcher.clone())
     };

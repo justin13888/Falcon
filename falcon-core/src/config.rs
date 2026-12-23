@@ -1174,9 +1174,18 @@ pub struct FaceConfig {
     /// pinned `arcface-mbf`, which the image does not ship (adr/0055).
     pub embedder_model_path: PathBuf,
     pub embedder_model_sha256: Option<String>,
-    /// Cosine-similarity threshold above which a face matches an identity.
+    /// Least cosine similarity to an enrolled person that can name them.
     #[validate(range(min = 0.0, max = 1.0))]
     pub match_threshold: f32,
+    /// How much more alike to that person than to the next-best one a face
+    /// must be to be named (adr/0074).
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub match_margin: f32,
+    /// Below this similarity to everyone enrolled a face is unknown; from
+    /// here up to `match_threshold` it cannot be told (adr/0074). A value
+    /// above `match_threshold` counts as that threshold.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub unknown_threshold: f32,
     /// Minimum face detection confidence.
     #[validate(range(min = 0.0, max = 1.0))]
     pub detector_confidence: f32,
@@ -1191,6 +1200,8 @@ impl Default for FaceConfig {
             embedder_model_path: PathBuf::from("models/arcface-mbf.onnx"),
             embedder_model_sha256: None,
             match_threshold: 0.55,
+            match_margin: 0.1,
+            unknown_threshold: 0.3,
             detector_confidence: 0.5,
         }
     }
