@@ -47,16 +47,26 @@ impl Camera {
     }
 
     fn sees(&mut self, luma: &[u8]) -> Vec<PixelRect> {
-        let chroma = ((W / 2) * (H / 2)) as usize;
+        self.sees_sized(luma, W, H)
+    }
+
+    fn sees_sized(&mut self, luma: &[u8], width: u32, height: u32) -> Vec<PixelRect> {
+        let chroma = ((width / 2) * (height / 2)) as usize;
         let mut luma = luma.to_vec();
         if let Some(masked) = &self.masked {
             for (value, masked) in luma.iter_mut().zip(masked) {
                 *value = if *masked { 16 } else { *value };
             }
         }
-        let frame =
-            YuvFrame::from_planes(W, H, luma, vec![128; chroma], vec![128; chroma], self.now)
-                .unwrap();
+        let frame = YuvFrame::from_planes(
+            width,
+            height,
+            luma,
+            vec![128; chroma],
+            vec![128; chroma],
+            self.now,
+        )
+        .unwrap();
         self.now += FRAME;
         self.detector.detect_masked(&frame, self.masked.as_deref())
     }
@@ -132,6 +142,55 @@ fn nothing_is_reported_until_calibrated() {
         assert!(c.sees(&moving(i)).is_empty(), "frame {i} calibrates");
     }
     assert!(!c.sees(&moving(calibration)).is_empty());
+}
+
+/// What was in view only as calibration began is forgotten by its end.
+#[test]
+fn a_scene_that_settles_while_calibrating_yields_nothing() {
+    let mut c = Camera::new(MotionRegionConfig {
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    });
+    c.sees(&with_square(scene(60), (400, 200, 48), 160));
+    c.calibrate(&scene(60));
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// After a pause the scene may be another one, so it is learnt afresh:
+/// what appeared meanwhile is background, and what moves next is found.
+#[test]
+fn a_reset_calibrates_again() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    c.calibrate(&scene(60));
+    c.detector.reset();
+    let parked = with_square(scene(60), (400, 200, 48), 250);
+    c.calibrate(&parked);
+    let passer = with_square(parked, (100, 200, 48), 250);
+    c.sees(&passer);
+    assert_eq!(c.sees(&passer).len(), 1);
+}
+
+/// A background learnt at one frame size says nothing about another.
+#[test]
+fn a_new_frame_size_is_learnt_afresh() {
+    let mut c = Camera::new(immediate());
+    let flat = vec![100u8; (W * H) as usize];
+    c.sees(&flat);
+    // Turned upright, with an object already in view.
+    let upright = |y: u32| -> Vec<u8> {
+        (0..W * H)
+            .map(|i| {
+                let (row, col) = (i / H, i % H);
+                let object = (y..y + 48).contains(&row) && (100..148).contains(&col);
+                if object { 250 } else { 100 }
+            })
+            .collect()
+    };
+    assert!(c.sees_sized(&upright(60), H, W).is_empty());
+    assert!(c.sees_sized(&upright(60), H, W).is_empty());
+    let regions = c.sees_sized(&upright(500), H, W);
+    let object = PixelRect::new(100, 500, 48, 48);
+    assert!(regions.iter().any(|r| r.contains(&object)), "{regions:?}");
 }
 
 /// A light switched on is no motion: the background starts over, and what
@@ -284,18 +343,27 @@ fn slow_drift_is_followed() {
     assert_eq!(c.detector.lightswitch_resets(), 0);
 }
 
-/// Contrast normalisation asks more of a scene that spans the luma range
-/// than of a flat one: the same faint square is motion only in the latter.
-#[test]
-fn contrast_raises_the_threshold() {
-    let flat = vec![100u8; (W * H) as usize];
-    let vivid: Vec<u8> = (0..W * H)
+/// A scene of one grey.
+fn flat_scene() -> Vec<u8> {
+    vec![100; (W * H) as usize]
+}
+
+/// [`flat_scene`] with its upper half spanning the luma range.
+fn vivid_scene() -> Vec<u8> {
+    (0..W * H)
         .map(|i| match i / W {
             row if row < H / 4 => 10,
             row if row < H / 2 => 245,
             _ => 100,
         })
-        .collect();
+        .collect()
+}
+
+/// Contrast normalisation asks more of a scene that spans the luma range
+/// than of a flat one: the same faint square is motion only in the latter.
+#[test]
+fn contrast_raises_the_threshold() {
+    let (flat, vivid) = (flat_scene(), vivid_scene());
     let found = |scene: &[u8], normalize_contrast| {
         let mut c = Camera::new(MotionRegionConfig {
             normalize_contrast,
@@ -308,6 +376,52 @@ fn contrast_raises_the_threshold() {
     assert!(found(&flat, true));
     assert!(!found(&vivid, true));
     assert!(found(&vivid, false));
+}
+
+/// The change needed follows the scene's contrast as it changes, without
+/// the background starting over.
+#[test]
+fn the_threshold_follows_the_contrast() {
+    for (before, after, seen) in [
+        (flat_scene(), vivid_scene(), false),
+        (vivid_scene(), flat_scene(), true),
+    ] {
+        let mut c = Camera::new(immediate());
+        c.sees(&before);
+        for _ in 0..frames(Duration::from_secs(60)) {
+            c.sees(&after);
+        }
+        assert!(c.sees(&after).is_empty(), "absorbed");
+        let faint = with_square(after, (400, 240, 48), 118);
+        assert_eq!(!c.sees(&faint).is_empty(), seen);
+        assert_eq!(c.detector.lightswitch_resets(), 0);
+    }
+}
+
+/// Calibration learns the contrast as fast as the scene: extremes that go
+/// while it runs no longer raise the change needed at its end.
+#[test]
+fn the_contrast_settles_while_calibrating() {
+    let mut c = Camera::new(MotionRegionConfig {
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    });
+    c.sees(&vivid_scene());
+    c.calibrate(&flat_scene());
+    let faint = with_square(flat_scene(), (400, 240, 48), 118);
+    assert_eq!(c.sees(&faint).len(), 1);
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// Masked pixels are blanked to black, which is no part of the scene's
+/// contrast: a faint object beside a mask is seen as without one.
+#[test]
+fn a_mask_adds_no_contrast() {
+    let bright = vec![230u8; (W * H) as usize];
+    let mut c = Camera::new(immediate());
+    c.masked = Some((0..W * H).map(|i| i % W < W / 2).collect());
+    c.sees(&bright);
+    assert_eq!(c.sees(&with_square(bright, (480, 200, 48), 212)).len(), 1);
 }
 
 /// Clipping to the scene's levels must not hide what is brighter than all
