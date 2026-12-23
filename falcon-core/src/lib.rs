@@ -57,20 +57,20 @@ pub use export::{
 pub use ids::{
     AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
     CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
-    ReviewItemId, SegmentId, SessionId, UserId,
+    ReviewItemId, SegmentId, SessionId, StillId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
+pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink, StillStore};
 pub use recording::{
     ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
     validate_recording_settings,
 };
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use records::{
-    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
-    ReviewSeverity,
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, PreviewTiles,
+    ReviewItemRow, ReviewSeverity, StillKind, StillRow,
 };
 pub use shutdown::{GracefulShutdown, await_with_timeout};
 pub use supervise::{
@@ -84,4 +84,4 @@ pub use clock::MockClock;
 #[cfg(any(test, feature = "mocks"))]
 pub use event_bus::MockEventBus;
 #[cfg(any(test, feature = "mocks"))]
-pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink};
+pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink, MockStillStore};

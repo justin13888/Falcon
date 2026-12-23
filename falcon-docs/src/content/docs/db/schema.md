@@ -492,6 +492,15 @@ storage_key)`): `op` (`copy`/`delete`), `backfill`, `queued_at`,
 `version` and `last_error`. Replacing an operation raises `version`, so an
 attempt already running cannot settle the newer one.
 
+### Migration 0021 — stills
+
+`0021_stills.sql` (adr/0064, [cv/pipeline](../cv/pipeline.md)) adds
+`stills`, one row per stored JPEG: `kind` (`snapshot`/`thumbnail`/
+`preview`), `review_item_id` and `label` (`NULL` for a preview),
+`started_at`/`ended_at`, `width`/`height`, `tiles_json` (a preview's tile
+size, columns and tile times), `storage_key` (`UNIQUE`) and `size_bytes`.
+The row is written before its object and deleted after it.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -504,6 +513,7 @@ attempt already running cannot settle the newer one.
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
+| `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |

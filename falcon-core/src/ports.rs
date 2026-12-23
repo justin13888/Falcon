@@ -11,9 +11,11 @@
 use std::error::Error as StdError;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 
 use crate::records::{
     AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
+    StillRow,
 };
 use crate::{CameraId, FaceIdentityId, ReviewItemId};
 
@@ -68,6 +70,18 @@ pub trait ReviewSink: Send + Sync + 'static {
         camera_id: Option<CameraId>,
         keep: Option<ReviewItemId>,
     ) -> Result<u64, PortError>;
+}
+
+/// Where still frames are kept (adr/0064): analysis stores them and the API
+/// serves them.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait StillStore: Send + Sync + 'static {
+    /// Store `jpeg` as `still`, sealed like footage. A failure stores
+    /// nothing.
+    async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError>;
+    /// The JPEG of a stored still, or `None` when its object is gone.
+    async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError>;
 }
 
 /// The enrolled faces the vision subsystem matches against.
