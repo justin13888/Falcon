@@ -162,7 +162,7 @@ sha1 = "0.11"
 argon2 = "0.6"
 chacha20poly1305 = "0.11"
 hkdf = "0.13"
-# Alert webhook signatures (adr/0043); already in the graph through hkdf.
+# Alert webhook signatures (adr/0072); already in the graph through hkdf.
 hmac = "0.13"
 sha2 = "0.11"
 rand = "0.10"
