@@ -219,7 +219,7 @@ fn motion_over_a_stationary_object_looks_at_it_now() {
     assert_eq!(t.looks(&[AWAY, NEAR_CAR]).now, vec![CAR]);
 }
 
-/// adr/0058: a re-check that finds a stationary object is no activity;
+/// adr/0059: a re-check that finds a stationary object is no activity;
 /// motion over it, or the object moving off, is.
 #[test]
 fn a_rechecked_object_is_not_active() {

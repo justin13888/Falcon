@@ -108,7 +108,7 @@ pub(crate) fn chain_analysis(analysed: bool, substream: bool, motion_pump: bool)
 
 /// The tracker's thresholds for a detection configuration: a track is born
 /// at `confidence_threshold`, reported once its median score reaches it
-/// (adr/0058), and kept alive by detections down to the tracker's low
+/// (adr/0059), and kept alive by detections down to the tracker's low
 /// threshold.
 pub(crate) fn tracker_config(detection: &DetectionConfig) -> TrackerConfig {
     let defaults = TrackerConfig::default();
@@ -192,6 +192,12 @@ impl AnalysisRig {
             analysis_fps: self.detection.analysis_fps,
             regions: MotionRegionConfig {
                 luma_threshold: cfg.motion_luma_threshold,
+                frame_height: self.detection.motion_frame_height,
+                normalize_contrast: self.detection.motion_contrast_normalization,
+                calibration: self.detection.motion_calibration,
+                lightswitch_fraction: self.detection.motion_lightswitch_fraction,
+                static_time: self.detection.motion_static_time,
+                min_frames: self.detection.motion_min_frames,
                 max_regions: self.detection.max_regions_per_frame as usize,
                 ..MotionRegionConfig::default()
             },

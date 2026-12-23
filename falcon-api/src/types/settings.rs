@@ -85,6 +85,20 @@ pub struct DetectionSettings {
     pub max_batch: u32,
     /// Motion regions one frame submits, 1 to 16.
     pub max_regions_per_frame: u32,
+    /// Rows a frame is averaged down to for motion, 50 to 720.
+    pub motion_frame_height: u32,
+    /// Ask for a larger luma change in a contrasty scene.
+    pub motion_contrast_normalization: bool,
+    /// Time without motion reports while the background is learnt, at the
+    /// start and after a lighting change; up to 60.
+    pub motion_calibration_seconds: f64,
+    /// Share of the frame that changes at once when a light is switched,
+    /// 0.1 to 1.
+    pub motion_lightswitch_fraction: f64,
+    /// Time after which change that stays put is background; 1 to 3600.
+    pub motion_static_time_seconds: f64,
+    /// Consecutive frames with motion before inference, 1 to 30.
+    pub motion_min_frames: u32,
     /// Minimum confidence to report, 0 to 1.
     pub confidence_threshold: f64,
     /// Debounce per camera and label.
@@ -227,6 +241,12 @@ impl From<&DetectionConfig> for DetectionSettings {
             inference_threads: c.inference_threads,
             max_batch: c.max_batch,
             max_regions_per_frame: c.max_regions_per_frame,
+            motion_frame_height: c.motion_frame_height,
+            motion_contrast_normalization: c.motion_contrast_normalization,
+            motion_calibration_seconds: seconds(c.motion_calibration),
+            motion_lightswitch_fraction: wide(c.motion_lightswitch_fraction),
+            motion_static_time_seconds: seconds(c.motion_static_time),
+            motion_min_frames: c.motion_min_frames,
             confidence_threshold: wide(c.confidence_threshold),
             event_debounce_seconds: seconds(c.event_debounce),
             review_gap_seconds: seconds(c.review_gap),
@@ -250,6 +270,18 @@ impl DetectionSettings {
             inference_threads: self.inference_threads,
             max_batch: self.max_batch,
             max_regions_per_frame: self.max_regions_per_frame,
+            motion_frame_height: self.motion_frame_height,
+            motion_contrast_normalization: self.motion_contrast_normalization,
+            motion_calibration: duration(
+                "detection.motion_calibration_seconds",
+                self.motion_calibration_seconds,
+            )?,
+            motion_lightswitch_fraction: narrow(self.motion_lightswitch_fraction),
+            motion_static_time: duration(
+                "detection.motion_static_time_seconds",
+                self.motion_static_time_seconds,
+            )?,
+            motion_min_frames: self.motion_min_frames,
             confidence_threshold: narrow(self.confidence_threshold),
             event_debounce: duration(
                 "detection.event_debounce_seconds",
@@ -376,6 +408,12 @@ mod tests {
         settings.ingest.read_timeout = Duration::from_millis(1_250);
         settings.detection.confidence_threshold = 0.45;
         settings.audio.enabled = true;
+        settings.detection.motion_frame_height = 180;
+        settings.detection.motion_contrast_normalization = false;
+        settings.detection.motion_calibration = Duration::from_millis(2_500);
+        settings.detection.motion_lightswitch_fraction = 0.7;
+        settings.detection.motion_static_time = Duration::from_secs(45);
+        settings.detection.motion_min_frames = 4;
         let shown = Settings::new(&falcon_db::StoredSettings {
             settings: settings.clone(),
             revision: 3,

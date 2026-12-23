@@ -28,6 +28,36 @@ face recognition, and emits the results as database rows plus event-bus events.
 This document also owns the keyframe decoder abstraction and the `CvError`
 taxonomy shared by all of `falcon-cv`.
 
+## Motion regions
+
+Inference runs only on regions around tracked objects
+([ADR 0059](/developer/decisions/0059-detector-regions-from-tracks-and-motion-gated-on/))
+and where the analysis stream moved
+(`falcon-vision/src/analysis/regions.rs`,
+[ADR 0058](/developer/decisions/0058-motion-regions-ignore-lighting-noise-and-static/)).
+For each sampled frame:
+
+1. The Y plane is box-averaged to about `motion_frame_height` rows and
+   compared with a background that follows the scene slowly.
+2. A change over `motion_lightswitch_fraction` of the unmasked frame is
+   lighting: nothing is reported, the background starts over, and
+   `falcon_vision_motion_lightswitch_resets_total` counts it. When masks
+   leave less than a fifth of the frame, one person can fill that much of
+   it, so every change there is motion.
+3. For `motion_calibration` after a start or a reset, the background only
+   learns.
+4. Change that stays put for `motion_static_time` becomes background.
+5. After `motion_min_frames` frames in a row with motion, the changed areas
+   that no tracked object's region covers get regions too, at most
+   `max_regions_per_frame` in all.
+
+The knobs are `[detection]` settings
+([configuration](../configuration.md)); the per-pixel threshold is each
+camera's `motion_luma_threshold`. The defaults are not tuned on real
+footage. If a camera misses objects, lower its threshold or
+turn off `motion_contrast_normalization`; if its reset counter climbs
+steadily, raise `motion_lightswitch_fraction`.
+
 ## Design
 
 ### Input: `SchedulerKeyframe`

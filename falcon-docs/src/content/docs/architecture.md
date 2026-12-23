@@ -170,7 +170,7 @@ without one, its main-stream keyframes) with one persistent decoder,
 samples it at `detection.analysis_fps`, and infers only on regions around
 tracked objects and motion
 ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/),
-[ADR 0058](/developer/decisions/0058-detector-regions-from-tracks-and-motion-gated-on/)).
+[ADR 0059](/developer/decisions/0059-detector-regions-from-tracks-and-motion-gated-on/)).
 An object is reported once the median of its latest scores reaches
 `detection.confidence_threshold`; one that stops moving is only re-checked
 now and then, which does not hold its review item open but still raises an

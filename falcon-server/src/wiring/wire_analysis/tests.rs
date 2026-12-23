@@ -169,6 +169,33 @@ async fn regions_use_the_cameras_luma_threshold() {
     assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 7);
 }
 
+/// adr/0058: every `detection.motion_*` knob reaches the camera's motion
+/// regions, and the settings' defaults are the detector's own.
+#[tokio::test]
+async fn the_motion_knobs_reach_the_regions() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let mut rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let cfg = testkit::synthetic_camera_config(CameraId::new());
+    assert_eq!(
+        format!("{:?}", rig.analyzer_config(&cfg, None).regions),
+        format!("{:?}", MotionRegionConfig::default())
+    );
+
+    rig.detection.motion_frame_height = 180;
+    rig.detection.motion_contrast_normalization = false;
+    rig.detection.motion_calibration = std::time::Duration::from_secs(3);
+    rig.detection.motion_lightswitch_fraction = 0.9;
+    rig.detection.motion_static_time = std::time::Duration::from_secs(45);
+    rig.detection.motion_min_frames = 5;
+    let regions = rig.analyzer_config(&cfg, None).regions;
+    assert_eq!(regions.frame_height, 180);
+    assert!(!regions.normalize_contrast);
+    assert_eq!(regions.calibration, std::time::Duration::from_secs(3));
+    assert!((regions.lightswitch_fraction - 0.9).abs() < f32::EPSILON);
+    assert_eq!(regions.static_time, std::time::Duration::from_secs(45));
+    assert_eq!(regions.min_frames, 5);
+}
+
 /// adr/0038: the camera's effective masks reach its analyzer.
 #[tokio::test]
 async fn the_cameras_masks_reach_its_analyzer() {

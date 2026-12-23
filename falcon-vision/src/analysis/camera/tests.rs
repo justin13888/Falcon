@@ -234,8 +234,8 @@ struct Setup {
     motion: AnalysisMotion,
     masks: Vec<MaskConfig>,
     zones: Vec<ZoneConfig>,
+    regions: MotionRegionConfig,
     review_gap: Duration,
-    max_regions: usize,
     tracker: TrackerConfig,
     camera: CameraId,
     sink: Arc<MemorySink>,
@@ -252,8 +252,14 @@ impl Default for Setup {
             motion: AnalysisMotion::Luma,
             masks: Vec::new(),
             zones: Vec::new(),
+            // Regions from the second frame on: the streams are about a
+            // second long, all of it calibration by default.
+            regions: MotionRegionConfig {
+                calibration: Duration::ZERO,
+                min_frames: 1,
+                ..MotionRegionConfig::default()
+            },
             review_gap: Duration::from_secs(30),
-            max_regions: 3,
             tracker: TrackerConfig::default(),
             camera: CameraId::new(),
             sink: Arc::new(MemorySink::default()),
@@ -270,8 +276,8 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         motion,
         masks,
         zones,
+        regions,
         review_gap,
-        max_regions,
         tracker,
         camera,
         sink,
@@ -295,10 +301,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 100.0,
-        regions: MotionRegionConfig {
-            max_regions,
-            ..MotionRegionConfig::default()
-        },
+        regions,
         tracker,
         event_debounce: Duration::from_secs(10),
         faces: faces.then(|| FaceStack {
@@ -377,6 +380,59 @@ async fn a_moving_person_is_reported_once() {
         "bbox {:?}",
         rows[0].bbox
     );
+}
+
+/// With the default tuning, a person who walks in once the background is
+/// calibrated is reported.
+#[tokio::test]
+async fn a_person_is_reported_after_the_default_calibration() {
+    let stream = moving_square_stream(320, 192, 20, 24, |i| (i > 11).then(|| (20 + i * 3, 80)));
+    let rig = analyse_full(
+        units(stream),
+        Setup {
+            regions: MotionRegionConfig::default(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    assert_eq!(rig.sink.detections.lock().len(), 1);
+}
+
+/// A light switched on costs no inference and is counted, also when a mask
+/// covers more of the frame than the lightswitch share leaves (adr/0058).
+#[test]
+fn a_brightness_step_is_counted_and_not_inferred() {
+    let half = MaskConfig {
+        name: "left".into(),
+        polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+    };
+    for masks in [Vec::new(), vec![half]] {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let rig = metrics::with_local_recorder(&recorder, || {
+            // A white square over the whole frame from the fourth on.
+            let stream = moving_square_stream(320, 192, 8, 320, |i| (i > 3).then_some((0, 0)));
+            runtime.block_on(analyse_masked(
+                units(stream),
+                false,
+                AnalysisMotion::Luma,
+                masks,
+            ))
+        });
+        assert_eq!(*rig.detector.crops.lock(), 0);
+        let resets: Vec<_> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(key, ..)| key.key().name() == "falcon_vision_motion_lightswitch_resets_total")
+            .map(|(.., value)| value)
+            .collect();
+        assert_eq!(resets, [metrics_util::debugging::DebugValue::Counter(1)]);
+    }
 }
 
 /// A device with `max_alarm`, fed by `notifications` through the sink
@@ -655,7 +711,15 @@ async fn a_quiet_gap_closes_the_item_and_a_new_sighting_opens_another() {
     assert!(reviews[0].ended_at.unwrap() < reviews[1].started_at);
 }
 
-/// adr/0058: someone who walks in and then stays put is still looked at now
+/// Who stops moving is background, no longer motion, half a second later.
+fn absorbing_soon() -> MotionRegionConfig {
+    MotionRegionConfig {
+        static_time: Duration::from_millis(500),
+        ..Setup::default().regions
+    }
+}
+
+/// adr/0059: someone who walks in and then stays put is still looked at now
 /// and then, stays one track, and does not hold the review item open.
 #[tokio::test]
 async fn rechecking_a_stationary_person_does_not_hold_the_item_open() {
@@ -667,6 +731,7 @@ async fn rechecking_a_stationary_person_does_not_hold_the_item_open() {
         units(stream),
         Setup {
             review_gap: gap,
+            regions: absorbing_soon(),
             tracker: TrackerConfig {
                 stationary_hits: 3,
                 recheck_frames: 4,
@@ -707,6 +772,7 @@ async fn a_still_person_who_loiters_raises_an_alert() {
                     loitering_seconds: 5.0,
                     ..zone("yard", &WHOLE_FRAME)
                 }],
+                regions: absorbing_soon(),
                 tracker: TrackerConfig {
                     stationary_hits: 3,
                     recheck_frames: 4,
@@ -753,7 +819,10 @@ async fn regions_per_frame_stay_within_the_cap() {
         let rig = analyse_full(
             jumping(),
             Setup {
-                max_regions,
+                regions: MotionRegionConfig {
+                    max_regions,
+                    ..Setup::default().regions
+                },
                 ..Setup::default()
             },
         )

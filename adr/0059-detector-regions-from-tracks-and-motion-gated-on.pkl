@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 58
+id = 59
 title = "Detector regions from tracks and motion, gated on the median score"
 status = "accepted"
 date = "2026-12-23"

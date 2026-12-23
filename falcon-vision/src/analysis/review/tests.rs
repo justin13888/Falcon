@@ -81,7 +81,7 @@ fn objects_within_the_gap_are_one_item() {
     assert!(g.current().is_none());
 }
 
-/// adr/0058: a still object is seen once per zone it comes to count in, and
+/// adr/0059: a still object is seen once per zone it comes to count in, and
 /// again only after it was active, so flickering in and out of a zone does
 /// not hold the item open.
 #[test]

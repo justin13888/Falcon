@@ -8,7 +8,7 @@
 //! detection. An object that stands still with nothing moving over it is not
 //! seen, or it would hold the item open for as long as it stays, unless it
 //! counts in a zone it has not counted in since it was last active
-//! (adr/0058). This module only decides; the analyzer persists every row it
+//! (adr/0059). This module only decides; the analyzer persists every row it
 //! hands back.
 
 use std::collections::{BTreeSet, HashMap};

@@ -11,7 +11,7 @@
 //! costs this camera analysis rate, never memory. Each result updates the
 //! tracker; every confirmed track matched is offered to the camera's review
 //! item with the zones it counts in (adr/0038), which leaves out a stationary
-//! one that was only re-checked (adr/0058), a newly confirmed track becomes
+//! one that was only re-checked (adr/0059), a newly confirmed track becomes
 //! one detection event under that item, and a confirmed `person` track is
 //! handed to the face stack, cropped, until it is matched or out of attempts.
 //!
@@ -238,7 +238,17 @@ impl CameraAnalyzer {
         state.luma_live = plan.luma;
         let (width, height) = (frame.width(), frame.height());
         let mut motion = if plan.luma {
-            state.regions.detect(&frame)
+            let masked = state.masks.union_for(width, height);
+            let resets = state.regions.lightswitch_resets();
+            let motion = state.regions.detect_masked(&frame, masked.as_deref());
+            if state.regions.lightswitch_resets() > resets {
+                debug!(camera_id = %self.camera_id,
+                    "lighting change; the motion background starts over");
+                counter!("falcon_vision_motion_lightswitch_resets_total",
+                    "camera" => self.camera_id.to_string())
+                .increment(1);
+            }
+            motion
         } else {
             Vec::new()
         };

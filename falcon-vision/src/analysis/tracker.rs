@@ -5,7 +5,7 @@
 //! high-confidence detections match tracks by IoU first, then
 //! low-confidence ones may keep an already matched-before track alive but
 //! never start one. A track is confirmed only once the median of its latest
-//! scores reaches the high threshold (adr/0058), so neither one strong frame
+//! scores reaches the high threshold (adr/0059), so neither one strong frame
 //! nor a run of weak ones reports an object.
 //!
 //! What this tracker adds for region-gated inference is **coverage**:
@@ -228,7 +228,7 @@ impl Tracker {
     /// The confirmed tracks matched at `pts`, each with whether it shows
     /// activity, given where that frame had `motion`. A stationary object
     /// that nothing moved over was only re-checked, which is no activity,
-    /// except in the frame that confirms it (adr/0058).
+    /// except in the frame that confirms it (adr/0059).
     pub(crate) fn sightings<'a>(
         &'a self,
         pts: Duration,

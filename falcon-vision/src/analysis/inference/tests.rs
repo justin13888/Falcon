@@ -140,7 +140,7 @@ impl BatchDetector for FillsCrop {
     }
 }
 
-/// adr/0058: an object a region's edge cuts off has its confidence capped,
+/// adr/0059: an object a region's edge cuts off has its confidence capped,
 /// told apart from one that ends at the frame's edge by the size of the
 /// frame the region was cut from.
 #[test]

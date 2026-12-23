@@ -1914,6 +1914,35 @@ export interface components {
              */
             max_regions_per_frame: number;
             /**
+             * Format: uint32
+             * @description Rows a frame is averaged down to for motion, 50 to 720.
+             */
+            motion_frame_height: number;
+            /** @description Ask for a larger luma change in a contrasty scene. */
+            motion_contrast_normalization: boolean;
+            /**
+             * Format: double
+             * @description Time without motion reports while the background is learnt, at the
+             *     start and after a lighting change; up to 60.
+             */
+            motion_calibration_seconds: number;
+            /**
+             * Format: double
+             * @description Share of the frame that changes at once when a light is switched,
+             *     0.1 to 1.
+             */
+            motion_lightswitch_fraction: number;
+            /**
+             * Format: double
+             * @description Time after which change that stays put is background; 1 to 3600.
+             */
+            motion_static_time_seconds: number;
+            /**
+             * Format: uint32
+             * @description Consecutive frames with motion before inference, 1 to 30.
+             */
+            motion_min_frames: number;
+            /**
              * Format: double
              * @description Minimum confidence to report, 0 to 1.
              */

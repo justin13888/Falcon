@@ -16,7 +16,7 @@
 //!
 //! A detection still cut off after folding shows part of an object, which a
 //! detector can score as high as a whole one, so its confidence is capped
-//! (adr/0058). The frame's own edge cuts nothing off.
+//! (adr/0059). The frame's own edge cuts nothing off.
 
 use super::frame::PixelRect;
 use crate::detector::{BoundingBox, Detection};

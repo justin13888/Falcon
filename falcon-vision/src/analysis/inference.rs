@@ -71,7 +71,7 @@ pub struct InferenceOutcome {
     /// Detections across every region, in frame coordinates, one per
     /// object: copies from overlapping regions and pieces cut at a seam
     /// are folded together, and one still cut off by a region's edge has its
-    /// confidence capped (adr/0058).
+    /// confidence capped (adr/0059).
     pub detections: Vec<Detection>,
     /// The regions that were inferred, in frame coordinates.
     pub covered: Vec<BoundingBox>,

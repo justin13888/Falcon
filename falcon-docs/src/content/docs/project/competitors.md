@@ -24,7 +24,7 @@ Disposition: **v1** means filed against the `v1` milestone. **future** means fil
 |---|---|---|
 | Analysis on the substream, record the main stream as passthrough | ZM `AnalysisSource`, Agent DVR, motionEye users | covered #35 |
 | Y-plane (luma) motion as an inference pre-filter | Frigate, ZM `YChannel`, Motion | covered #35 |
-| Motion calibration, lightswitch reject, contrast normalisation, static absorption | Frigate, Motion, ZM | v1 #68 |
+| Motion calibration, lightswitch reject, contrast normalisation, static absorption | Frigate, Motion, ZM | covered #68 |
 | Model-sized square regions, clustering, median-score false-positive gate | Frigate | v1 #69 |
 | Stationary-object skip with periodic re-check | Frigate | covered #35 (tracking), refined #69 |
 | Shed analysis fps under CPU pressure, never recording | Agent DVR, ZM `AnalysisFPSLimit` | v1 #70 |

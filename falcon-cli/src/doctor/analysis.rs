@@ -165,6 +165,10 @@ fn decode_loop(rx: &std::sync::mpsc::Receiver<(Bytes, Duration)>, min_side: u32)
     let mut sampler = FrameSampler::new(ANALYSIS_FPS);
     let mut motion = MotionRegionDetector::new(MotionRegionConfig {
         min_side,
+        // The window may be a second long, and the question is whether
+        // anything moves in it, not whether it is worth inferring.
+        calibration: Duration::ZERO,
+        min_frames: 1,
         ..MotionRegionConfig::default()
     });
     for (unit, pts) in rx {
