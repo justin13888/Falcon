@@ -28947,6 +28947,39 @@
             "format": "uint32",
             "description": "Motion regions one frame submits, 1 to 16."
           },
+          "motion_frame_height": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "Rows a frame is averaged down to for motion, 50 to 720."
+          },
+          "motion_contrast_normalization": {
+            "type": "boolean",
+            "description": "Ask for a larger luma change in a contrasty scene."
+          },
+          "motion_calibration_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Time without motion reports while the background is learnt, at the\nstart and after a lighting change; up to 60."
+          },
+          "motion_lightswitch_fraction": {
+            "type": "number",
+            "format": "double",
+            "description": "Share of the frame that changes at once when a light is switched,\n0.1 to 1."
+          },
+          "motion_static_time_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Time after which change that stays put is background; 1 to 3600."
+          },
+          "motion_min_frames": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "Consecutive frames with motion before inference, 1 to 30."
+          },
           "confidence_threshold": {
             "type": "number",
             "format": "double",
@@ -28993,6 +29026,12 @@
           "inference_threads",
           "max_batch",
           "max_regions_per_frame",
+          "motion_frame_height",
+          "motion_contrast_normalization",
+          "motion_calibration_seconds",
+          "motion_lightswitch_fraction",
+          "motion_static_time_seconds",
+          "motion_min_frames",
           "confidence_threshold",
           "event_debounce_seconds",
           "review_gap_seconds",

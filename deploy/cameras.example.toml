@@ -34,6 +34,14 @@ input_size = 320
 # inference_threads = 0
 # max_batch = 4
 # max_regions_per_frame = 3
+# What counts as motion (adr/0058); defaults shown. The per-pixel threshold
+# is each camera's own motion_luma_threshold.
+# motion_frame_height = 100             # rows a frame is averaged down to
+# motion_contrast_normalization = true  # ask for more change in a contrasty scene
+# motion_calibration = "1s"             # no motion reported at start and after a light switches
+# motion_lightswitch_fraction = 0.6     # share of the frame changing at once that is lighting
+# motion_static_time = "10s"            # change that stays put this long is background
+# motion_min_frames = 2                 # consecutive motion frames before inference
 # decode_failure_threshold = 10  # consecutive decode failures before cv:camera:{id} degrades
 
 [face]

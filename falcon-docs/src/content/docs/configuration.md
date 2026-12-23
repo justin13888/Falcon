@@ -103,7 +103,8 @@ the value is a whole number of seconds, otherwise `"<n>ms"`
 (`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
-`ingest.read_timeout`, `detection.event_debounce`,
+`ingest.read_timeout`, `detection.motion_calibration`,
+`detection.motion_static_time`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
 `audio.event_debounce`, `audio.trigger_cooldown`.
 
@@ -231,6 +232,12 @@ load with an error naming the keys.
 | `inference_threads` | `0` | `≤ 256` | cores the inference pool uses; `0` = every core but one |
 | `max_batch` | `4` | `[1, 32]` | most motion regions, across cameras, in one inference batch |
 | `max_regions_per_frame` | `3` | `[1, 16]` | most motion regions one analysed frame submits; more are merged |
+| `motion_frame_height` | `100` | `[50, 720]` | rows a frame is averaged down to before motion is looked for, as near as an integer factor comes; more finds smaller objects and lets more noise through ([cv/pipeline](cv/pipeline.md#motion-regions)) |
+| `motion_contrast_normalization` | `true` | — | ask for a larger luma change in a contrasty scene, up to twice the camera's `motion_luma_threshold`, and ignore change beyond the scene's light and dark extremes; `false` applies the threshold as it is |
+| `motion_calibration` | `1s` | `≤ 60s` | how long the motion background is learnt, with no motion reported, when analysis starts and after a lighting change |
+| `motion_lightswitch_fraction` | `0.6` | `[0.1, 1.0]` | share of the unmasked frame that must change at once to be lighting: nothing is reported and calibration starts again |
+| `motion_static_time` | `10s` | `[1s, 1h]` | change that stays put this long becomes background and stops triggering inference |
+| `motion_min_frames` | `2` | `[1, 30]` | consecutive analysed frames with motion before inference; set `1` where cameras are analysed from main-stream keyframes, which are seconds apart |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
 | `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
@@ -329,7 +336,7 @@ label, the embedded `id` is the UUID used in the database
 | `recording.schedule.windows[].start` / `end` | required | `HH:MM`, `start < end`, `end` may be `24:00` | the window's span each day; split a window across midnight in two |
 | `recording.schedule.windows[].mode` | required | as `recording.mode` | the mode inside the window |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
-| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise. The regions ask for up to twice as much in a contrasty scene (`detection.motion_contrast_normalization`) |
 | `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
 | `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
 | `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |
