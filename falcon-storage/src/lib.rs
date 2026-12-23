@@ -6,6 +6,10 @@
 //! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
 //! is the database's own before it is written to (adr/0061).
 
+/// Where database snapshots live in a store (adr/0062), beside the footage
+/// under `cameras/`.
+pub const SNAPSHOT_PREFIX: &str = "database/";
+
 mod backend;
 mod chunk;
 mod credentials;
@@ -27,8 +31,8 @@ pub use credentials::{CameraCredentials, CredentialSealer};
 pub use disk::{DiskMonitor, DiskPressure, DiskSpace, DiskUsage};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{
-    DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation, WrappedDek,
-    rotate, utc_day,
+    DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation,
+    SnapshotCipher, SnapshotPart, WrappedDek, rotate, utc_day,
 };
 pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};
 pub use identity::{

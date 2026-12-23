@@ -114,6 +114,16 @@ pub enum EncryptionError {
         wrapped_under: String,
         configured: String,
     },
+    /// A database snapshot is sealed under another master key than the
+    /// configured one, such as the one before a rotation (adr/0062).
+    #[error(
+        "snapshot {snapshot} is sealed under master key {sealed_under}, but the configured master key is {configured}"
+    )]
+    ForeignSnapshot {
+        snapshot: String,
+        sealed_under: String,
+        configured: String,
+    },
     /// Camera credentials that authenticated but do not decode: a bug, not
     /// a wrong key.
     #[error("sealed camera credentials decode to a malformed record")]
