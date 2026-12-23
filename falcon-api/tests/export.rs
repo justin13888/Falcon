@@ -7,7 +7,7 @@
 mod support;
 
 use falcon_api::PROBLEM_BASE;
-use falcon_core::{CameraId, ExportId};
+use falcon_core::{CameraId, ClipExporter as _, ExportId};
 use falcon_db::Role;
 use serde_json::{Value, json};
 use support::exports::clip_bytes;
@@ -262,6 +262,78 @@ async fn an_export_is_at_most_six_hours() {
         .await;
     res.assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
     assert!(res.problem().detail.unwrap().contains("21600 s"));
+}
+
+#[tokio::test]
+async fn a_timelapse_job_reports_how_it_is_sped_up() {
+    let (h, camera) = with_footage().await;
+    let plain = submit(&h, camera, VIEWER, TEN_MIN).await;
+    assert!(plain["timelapse"].is_null());
+    // The longest a ten-minute range may be asked to last is 599 s.
+    for timelapse in [
+        json!({ "speed": 2 }),
+        json!({ "speed": 21600 }),
+        json!({ "duration_seconds": 599 }),
+    ] {
+        let res = h
+            .client
+            .post(&format!("/api/cameras/{camera}/exports"))
+            .bearer(VIEWER)
+            .json(&json!({ "from": FROM, "to": TEN_MIN, "timelapse": timelapse }))
+            .send()
+            .await;
+        res.assert_status(202);
+        let job: Value = res.json();
+        assert_eq!(job["timelapse"], timelapse);
+        let read: Value = h
+            .client
+            .get(&format!("/api/exports/{}", id_of(&job)))
+            .bearer(VIEWER)
+            .send()
+            .await
+            .json();
+        assert_eq!(read["timelapse"], timelapse);
+    }
+}
+
+#[tokio::test]
+async fn a_timelapse_that_is_no_speed_up_is_refused() {
+    let (h, camera) = with_footage().await;
+    let create = async |timelapse: Value, to: &str| {
+        h.client
+            .post(&format!("/api/cameras/{camera}/exports"))
+            .bearer(VIEWER)
+            .json(&json!({ "from": FROM, "to": to, "timelapse": timelapse }))
+            .send()
+            .await
+    };
+    // The schema refuses a number out of bounds.
+    for timelapse in [
+        json!({ "speed": 0 }),
+        json!({ "speed": 1 }),
+        json!({ "speed": 21601 }),
+        json!({ "duration_seconds": 0 }),
+    ] {
+        create(timelapse, TEN_MIN).await.assert_status(422);
+    }
+    // One or the other, in whole numbers: not both, and not neither.
+    for timelapse in [
+        json!({ "speed": 2.5 }),
+        json!({ "speed": 2, "duration_seconds": 5 }),
+        json!({}),
+    ] {
+        let status = create(timelapse, TEN_MIN).await.status();
+        assert!((400..500).contains(&u16::from(status)), "{status}");
+    }
+    let res = create(json!({ "duration_seconds": 600 }), TEN_MIN).await;
+    res.assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
+    let detail = res.problem().detail.unwrap();
+    assert!(detail.contains("less than the range"), "{detail}");
+    // A timelapse covers no longer a range than a clip does.
+    create(json!({ "speed": 60 }), JUST_OVER_SIX_HOURS)
+        .await
+        .assert_status(400);
+    assert!(h.exports.jobs().is_empty());
 }
 
 #[tokio::test]

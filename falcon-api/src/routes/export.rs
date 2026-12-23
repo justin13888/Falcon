@@ -1,6 +1,6 @@
 //! Clip export (adr/0042): a camera's footage over a range as one
 //! progressive MP4, inline for up to 10 minutes and through an export job
-//! for up to 6 hours. Both downloads answer `Range` and `If-Range`.
+//! for up to 6 hours, which can also make a timelapse (adr/0071). Both downloads answer `Range` and `If-Range`.
 
 use std::sync::Arc;
 
@@ -150,7 +150,7 @@ fn origin(api: &ApiContext) -> &str {
 }
 
 /// Queues an export of a camera's footage over `[from, to)`, up to 6
-/// hours. Poll the job until it is ready, then download it. A full queue
+/// hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue
 /// answers 503.
 #[kynos::post("/cameras/{camera_id}/exports")]
 pub(crate) async fn create_export(
@@ -168,9 +168,14 @@ pub(crate) async fn create_export(
         from: body.from,
         to: body.to,
     };
+    let timelapse = body
+        .timelapse
+        .map(|t| t.checked(range.span()))
+        .transpose()
+        .map_err(ApiError::BadRequest)?;
     let job = api
         .exports
-        .submit(caller.actor(), range)
+        .submit(caller.actor(), range, timelapse)
         .await
         .map_err(export_error)?;
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))

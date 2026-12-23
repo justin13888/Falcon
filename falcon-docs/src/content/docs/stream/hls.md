@@ -251,6 +251,11 @@ exact range, so a seeking player's Range requests cost one scan. A job or
 reused layout holds only its sample tables; each download reads through its
 own one-fragment cache, freed when it ends.
 
+A job given `timelapse` (`speed`, or `duration_seconds`) makes a timelapse
+instead (adr/0071): the video track's keyframes alone, copied unchanged and
+placed on a 25-slots-a-second grid at their sped-up times, a keyframe whose
+slot is taken left out (`falcon-live/src/export/remux/timelapse.rs`).
+
 From its submission until it finishes, fails or is removed, a job holds its
 range so retention cannot delete it mid-scan (adr/0064,
 [retention.md](retention.md)). The hold is a 10-minute lease in the
