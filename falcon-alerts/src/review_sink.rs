@@ -1,4 +1,4 @@
-//! Publishing review items on the bus (adr/0038, adr/0071): a
+//! Publishing review items on the bus (adr/0038, adr/0072): a
 //! [`ReviewSink`] that writes through another and then publishes what it
 //! wrote, so the rule engine and the event stream see every item analysis
 //! records, and none it failed to.

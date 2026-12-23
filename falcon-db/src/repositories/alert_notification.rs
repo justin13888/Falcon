@@ -1,4 +1,4 @@
-//! Alert notifications (adr/0071): what each user was told, recorded with
+//! Alert notifications (adr/0072): what each user was told, recorded with
 //! the deliveries it owes, and the history cooldown is measured against.
 
 use async_trait::async_trait;

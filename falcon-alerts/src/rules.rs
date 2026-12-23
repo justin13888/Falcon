@@ -1,4 +1,4 @@
-//! Whether a rule matches a review item or a fault (adr/0071), and what the
+//! Whether a rule matches a review item or a fault (adr/0072), and what the
 //! notification it raises says.
 
 use std::time::Duration;

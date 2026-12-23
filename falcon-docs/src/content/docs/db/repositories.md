@@ -263,7 +263,7 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
 
-**Alerts** (migrations 0014 and 0027, adr/0071, [server/alerts](../server/alerts.md)):
+**Alerts** (migrations 0014 and 0027, adr/0072, [server/alerts](../server/alerts.md)):
 
 | Repository | Contract |
 |---|---|

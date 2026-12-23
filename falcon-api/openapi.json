@@ -34036,7 +34036,7 @@
             "required": [
               "kind"
             ],
-            "description": "A notification for the caller (adr/0071). Every other user's is\nwithheld."
+            "description": "A notification for the caller (adr/0072). Every other user's is\nwithheld."
           },
           {
             "allOf": [

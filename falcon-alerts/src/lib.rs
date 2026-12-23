@@ -1,4 +1,4 @@
-//! Falcon alerts (adr/0004, adr/0071): per-user rules over review items and
+//! Falcon alerts (adr/0004, adr/0072): per-user rules over review items and
 //! faults of the system, and delivery of the notifications they raise with
 //! no public relay in the path.
 //!

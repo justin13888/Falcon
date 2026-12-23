@@ -1,4 +1,4 @@
-//! The household's arming (adr/0071): one row, absent until first set.
+//! The household's arming (adr/0072): one row, absent until first set.
 
 use async_trait::async_trait;
 use falcon_core::{ArmingMode, ArmingState};

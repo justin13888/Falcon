@@ -95,7 +95,7 @@ pub struct Recorder {
     /// Told of every segment indexed, so gaps between them are counted
     /// (adr/0060).
     meter: Option<Arc<CameraMeter>>,
-    /// The `storage:writes` component, one cause per camera (adr/0071).
+    /// The `storage:writes` component, one cause per camera (adr/0072).
     storage_health: Option<Arc<HealthSignal>>,
 }
 
@@ -164,7 +164,7 @@ impl Recorder {
     }
 
     /// Degrade `health`, which every camera's recorder shares, while a store
-    /// fails this one's writes (adr/0071).
+    /// fails this one's writes (adr/0072).
     #[must_use]
     pub fn with_storage_health(mut self, health: Arc<HealthSignal>) -> Self {
         self.storage_health = Some(health);
@@ -1774,7 +1774,7 @@ mod tests {
         );
     }
 
-    /// `storage:writes` (adr/0071) degrades once however many recordings a
+    /// `storage:writes` (adr/0072) degrades once however many recordings a
     /// failing store ends, and recovers when a whole chunk is stored, not
     /// when only the init segment is.
     #[tokio::test]

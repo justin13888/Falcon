@@ -10,7 +10,7 @@ status: draft
 
 Tell a user, on their own devices, that a camera saw something they care
 about, or that the system stopped watching, with no third-party push
-service in the path (adr/0004). The decisions are in adr/0071.
+service in the path (adr/0004). The decisions are in adr/0072.
 
 ## Design
 

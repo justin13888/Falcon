@@ -1,4 +1,4 @@
-//! Alerting (adr/0004, adr/0071): per-user rules over review items and
+//! Alerting (adr/0004, adr/0072): per-user rules over review items and
 //! faults of the system, the household's arming mode, and the notifications
 //! and deliveries the rules produce.
 //!

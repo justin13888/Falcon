@@ -1,4 +1,4 @@
--- System-fault alerts (adr/0071). A rule names the triggers it answers to;
+-- System-fault alerts (adr/0072). A rule names the triggers it answers to;
 -- every rule there is answers to review items, as before. Its two
 -- thresholds are when a camera counts as offline and when an off-site copy
 -- counts as behind.

@@ -1,4 +1,4 @@
-//! Alerting wiring (adr/0071): the rule engine on the bus, the monitor that
+//! Alerting wiring (adr/0072): the rule engine on the bus, the monitor that
 //! puts system faults to it, and the outbox worker that delivers what it records. Analysis publishes review items
 //! through `PublishingReviewSink` (see `wire_analysis`); the API sends test
 //! notifications through the engine.

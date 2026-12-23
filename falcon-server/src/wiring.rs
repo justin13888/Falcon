@@ -158,11 +158,11 @@ pub(crate) async fn run_server(
     let clock = WallClock::shared();
     // What each running camera is doing, and whether its footage is written.
     // They outlast a generation, so a settings change neither ends a fault
-    // nor hides one (adr/0071).
+    // nor hides one (adr/0072).
     let camera_stats = CameraStats::new();
     let storage_writes = Arc::new(HealthSignal::new("storage:writes", event_bus.clone()));
     // The alert workers subscribe before any camera or sweeper starts, so
-    // they hear every review item and storage fault (adr/0071).
+    // they hear every review item and storage fault (adr/0072).
     let wire_alerts::Alerts {
         engine: alert_engine,
         handles: alert_handles,

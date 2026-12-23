@@ -1,4 +1,4 @@
-//! Watches the system for faults (adr/0071) and has the rule engine raise
+//! Watches the system for faults (adr/0072) and has the rule engine raise
 //! them: cameras that stop delivering video or whose video is not stored,
 //! stores that fail, footage evicted early, and off-site copies behind.
 //!

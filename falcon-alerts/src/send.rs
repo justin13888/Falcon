@@ -1,4 +1,4 @@
-//! Sending one delivery (adr/0071): a signed webhook POST or a UnifiedPush
+//! Sending one delivery (adr/0072): a signed webhook POST or a UnifiedPush
 //! POST to the user's self-hosted distributor, and what its answer means
 //! for the outbox.
 

@@ -396,7 +396,7 @@ leaked table holds nothing a client can present.
 
 ### Migration 0014 — alerts
 
-`0014_alerts.sql` (adr/0004, adr/0071, [server/alerts](../server/alerts.md))
+`0014_alerts.sql` (adr/0004, adr/0072, [server/alerts](../server/alerts.md))
 adds alerting. `alert_rules`: a user's filters as JSON arrays
 (`cameras_json`, `labels_json`, `zones_json`, `severities_json`,
 `arming_modes_json`; empty matches everything), `cooldown_seconds`, and
@@ -547,7 +547,7 @@ the row; a partial index lists the rows where it is false.
 
 ### Migration 0027 — fault alerts
 
-`0027_fault_alerts.sql` (adr/0071, [server/alerts](../server/alerts.md))
+`0027_fault_alerts.sql` (adr/0072, [server/alerts](../server/alerts.md))
 lets a rule answer to system faults. `alert_rules` gains `triggers_json`
 (default `["review_item"]`, what every rule did before),
 `faults_follow_arming`, `camera_offline_seconds` and

@@ -37,7 +37,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &["falcon-core", "falcon-ingest", "falcon-media"],
     ),
     // The alert-rule engine reads rules and the outbox through core ports
-    // (adr/0071); its MQTT publisher went with adr/0003.
+    // (adr/0072); its MQTT publisher went with adr/0003.
     ("falcon-alerts", &["falcon-core"]),
     (
         "falcon-live",

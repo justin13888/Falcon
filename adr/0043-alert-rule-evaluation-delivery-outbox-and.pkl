@@ -65,5 +65,5 @@ alternatives {
   }
 }
 issues { 42 }
-supersededBy = 71
+supersededBy = 72
 tags { "alerts" }

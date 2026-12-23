@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 71
+id = 72
 title = "Alert rules on review items and system faults"
 status = "accepted"
 date = "2026-12-23"

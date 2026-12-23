@@ -1,4 +1,4 @@
-//! Alert channels (adr/0071): a user's webhooks and UnifiedPush endpoints.
+//! Alert channels (adr/0072): a user's webhooks and UnifiedPush endpoints.
 //! Deleting the user deletes its channels, and deleting a channel drops
 //! the deliveries still owed to it.
 

@@ -1,4 +1,4 @@
-//! The alerting ports (adr/0029, adr/0071) over the repository bundle: the
+//! The alerting ports (adr/0029, adr/0072) over the repository bundle: the
 //! adapter the composition root hands `falcon-alerts`, so the rule engine
 //! and the outbox worker never depend on this crate.
 

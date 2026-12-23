@@ -1,4 +1,4 @@
-//! Alert rules (adr/0071): which review items a user is told about, and
+//! Alert rules (adr/0072): which review items a user is told about, and
 //! when. Deleting the user deletes its rules.
 
 use async_trait::async_trait;

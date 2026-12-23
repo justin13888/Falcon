@@ -1,4 +1,4 @@
-//! Alerting end to end over the real repositories (adr/0071): a review
+//! Alerting end to end over the real repositories (adr/0072): a review
 //! item matched by a rule, or a camera that goes and returns, becomes a
 //! notification on the bus and two deliveries, a signed webhook to a fake receiver and a UnifiedPush
 //! message to a fake ntfy, the latter retried after its distributor fails

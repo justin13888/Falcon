@@ -1,4 +1,4 @@
-//! Alerts (adr/0004, adr/0071): a user's rules over review items and
+//! Alerts (adr/0004, adr/0072): a user's rules over review items and
 //! system faults, where their notifications go, the household's arming mode, and the
 //! notifications raised.
 //!

@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0027_fault_alerts.sql (adr/0071). Storage
+-- PostgreSQL twin of sqlite/0027_fault_alerts.sql (adr/0072). Storage
 -- forms: 0001_init.sql.
 ALTER TABLE alert_rules ADD COLUMN triggers_json TEXT NOT NULL DEFAULT '["review_item"]';
 ALTER TABLE alert_rules ADD COLUMN faults_follow_arming BOOLEAN NOT NULL DEFAULT FALSE;

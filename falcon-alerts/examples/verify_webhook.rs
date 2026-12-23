@@ -4,7 +4,7 @@
 //! cargo run -p falcon-alerts --example verify_webhook
 //! ```
 //!
-//! Falcon signs every webhook request (adr/0071) with the channel's secret:
+//! Falcon signs every webhook request (adr/0072) with the channel's secret:
 //! `X-Falcon-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`.
 //! A receiver recomputes the HMAC over the exact bytes it received,
 //! compares in constant time, and refuses a timestamp far from its own

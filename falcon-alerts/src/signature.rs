@@ -1,4 +1,4 @@
-//! Webhook signatures (adr/0071).
+//! Webhook signatures (adr/0072).
 //!
 //! Each webhook request carries `X-Falcon-Signature: t=<unix seconds>,
 //! v1=<hex>`, where the hex is HMAC-SHA256, keyed by the channel's secret,

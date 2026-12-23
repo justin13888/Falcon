@@ -40,7 +40,7 @@ pub(super) struct Lasting<'a> {
     pub(super) exports: &'a Arc<dyn ClipExporter>,
     pub(super) alerts: &'a Arc<dyn AlertNotifier>,
     pub(super) disk_monitor: &'a Option<Arc<DiskMonitor>>,
-    /// Lasting, as the fault monitor that reads them is (adr/0071).
+    /// Lasting, as the fault monitor that reads them is (adr/0072).
     pub(super) camera_stats: &'a CameraStats,
     pub(super) storage_writes: &'a Arc<HealthSignal>,
     pub(super) reloads: &'a mpsc::Sender<Reload>,

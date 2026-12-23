@@ -1,4 +1,4 @@
-//! Row codecs shared by the alerting repositories (adr/0071): JSON list
+//! Row codecs shared by the alerting repositories (adr/0072): JSON list
 //! columns, ids, and the channel, notification and delivery rows the
 //! notification repository and the outbox both read.
 

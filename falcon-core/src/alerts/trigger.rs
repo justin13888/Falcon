@@ -1,4 +1,4 @@
-//! What a rule may ask to hear about (adr/0071): review items, and faults
+//! What a rule may ask to hear about (adr/0072): review items, and faults
 //! of the system itself.
 
 use std::time::Duration;

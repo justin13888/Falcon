@@ -95,7 +95,7 @@ pub(crate) struct CameraRegistryDeps {
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
     /// The `storage:writes` health component every recorder reports to
-    /// (adr/0071); `stop` clears the camera's cause.
+    /// (adr/0072); `stop` clears the camera's cause.
     pub storage_writes: Arc<HealthSignal>,
     /// Each running camera's latest main keyframe, for the snapshot
     /// endpoint (adr/0065).
@@ -634,7 +634,7 @@ mod tests {
         assert!(registry.deps.stats.snapshot(id).is_none());
     }
 
-    /// adr/0071: a camera stopped while its store failed does not leave
+    /// adr/0072: a camera stopped while its store failed does not leave
     /// `storage:writes` degraded, and another camera's failure stands.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stopped_camera_leaves_no_storage_fault_behind() {

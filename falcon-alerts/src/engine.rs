@@ -1,4 +1,4 @@
-//! The rule engine (adr/0071): every review item the bus carries, and every
+//! The rule engine (adr/0072): every review item the bus carries, and every
 //! fault [`crate::FaultMonitor`] finds, is checked against every enabled
 //! rule, and each user whose rule matches is notified once of it, through
 //! SSE and their channels.

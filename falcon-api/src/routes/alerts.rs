@@ -1,4 +1,4 @@
-//! `/api/alerts` (adr/0004, adr/0071): the caller's alert rules, the
+//! `/api/alerts` (adr/0004, adr/0072): the caller's alert rules, the
 //! channels its notifications go to, the notifications raised, a test
 //! notification, and the household's arming mode.
 //!

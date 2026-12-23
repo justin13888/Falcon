@@ -1,4 +1,4 @@
-//! `/api/alerts` (adr/0071): rules, channels, notifications, the test
+//! `/api/alerts` (adr/0072): rules, channels, notifications, the test
 //! notification and arming, each owned by one account and bounded by its
 //! camera grants (adr/0039).
 
