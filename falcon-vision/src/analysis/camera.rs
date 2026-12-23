@@ -4,15 +4,16 @@
 //! The analyzer is an async task fed access units through an
 //! [`AnalysisFeed`]. It decodes every access unit with one persistent
 //! decoder on a blocking thread, keeps the frames the sampler admits, and
-//! runs motion analysis on each. A frame with motion submits its region
-//! crops to the shared [`InferenceScheduler`]; while that request is out,
-//! later frames still update the motion background but are not inferred,
-//! so a saturated pool costs this camera analysis rate, never memory. Each
-//! result updates the tracker; every confirmed track seen joins the
-//! camera's review item with the zones it counts in (adr/0038), a newly
-//! confirmed track becomes one detection event under that item, and a
-//! confirmed `person` track is handed to the face stack, cropped, until it
-//! is matched or out of attempts.
+//! runs motion analysis on each. A frame with motion, or with a tracked
+//! object to look for, submits its region crops to the shared
+//! [`InferenceScheduler`]; while that request is out, later frames still
+//! update the motion background but are not inferred, so a saturated pool
+//! costs this camera analysis rate, never memory. Each result updates the
+//! tracker; every confirmed track matched is offered to the camera's review
+//! item with the zones it counts in (adr/0038), which leaves out a stationary
+//! one that was only re-checked (adr/0059), a newly confirmed track becomes
+//! one detection event under that item, and a confirmed `person` track is
+//! handed to the face stack, cropped, until it is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference nor the face stack (adr/0038).
@@ -37,10 +38,10 @@ use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
 use super::emit::{AnalysisOutputs, Emitter};
 use super::faces::FaceStack;
 use super::feed::AnalysisAccessUnit;
-use super::frame::YuvFrame;
+use super::frame::{PixelRect, YuvFrame};
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
 use super::mask::FrameMask;
-use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
+use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use super::zones::ZoneEvaluator;
@@ -87,6 +88,8 @@ const CAUSE_CODEC: &str = "codec";
 struct Inflight {
     rx: oneshot::Receiver<Result<InferenceOutcome, InferenceError>>,
     frame: YuvFrame,
+    /// Where the frame had motion.
+    motion: Vec<PixelRect>,
     received_at: Timestamp,
 }
 
@@ -233,10 +236,11 @@ impl CameraAnalyzer {
             state.regions.reset();
         }
         state.luma_live = plan.luma;
-        let mut regions = if plan.luma {
-            let masked = state.masks.union_for(frame.width(), frame.height());
+        let (width, height) = (frame.width(), frame.height());
+        let mut motion = if plan.luma {
+            let masked = state.masks.union_for(width, height);
             let resets = state.regions.lightswitch_resets();
-            let regions = state.regions.detect_masked(&frame, masked.as_deref());
+            let motion = state.regions.detect_masked(&frame, masked.as_deref());
             if state.regions.lightswitch_resets() > resets {
                 debug!(camera_id = %self.camera_id,
                     "lighting change; the motion background starts over");
@@ -244,18 +248,28 @@ impl CameraAnalyzer {
                     "camera" => self.camera_id.to_string())
                 .increment(1);
             }
-            regions
+            motion
         } else {
             Vec::new()
         };
-        if regions.is_empty() && plan.tiles {
-            regions = full_frame_tiles(
-                frame.width(),
-                frame.height(),
+        let regions = if motion.is_empty() && plan.tiles {
+            // The device does not say where it saw motion.
+            motion = vec![PixelRect::new(0, 0, width, height)];
+            full_frame_tiles(
+                width,
+                height,
                 self.scheduler.input_size(),
                 self.config.regions.max_regions,
-            );
-        }
+            )
+        } else {
+            let looks = state.tracker.looks(&motion);
+            let targets = RegionTargets {
+                tracks: &looks.now,
+                motion: &motion,
+                rechecks: &looks.rechecks,
+            };
+            state.regions.regions(&targets, width, height)
+        };
         if regions.is_empty() {
             return;
         }
@@ -265,15 +279,13 @@ impl CameraAnalyzer {
         }
         let crops: Vec<RegionCrop> = regions
             .into_iter()
-            .map(|rect| RegionCrop {
-                rect,
-                pixels: frame.crop_rgb(rect),
-            })
+            .map(|rect| RegionCrop::cut(&frame, rect))
             .collect();
         let rx = self.scheduler.submit(self.camera_id, crops);
         state.inflight = Some(Inflight {
             rx,
             frame,
+            motion,
             received_at,
         });
     }
@@ -302,19 +314,19 @@ impl CameraAnalyzer {
         let events = state
             .tracker
             .update(pts, &outcome.covered, &outcome.detections);
-        // Every confirmed object matched in this frame joins the camera's
-        // review item, with the zones it counts in (adr/0038). This runs
-        // before newly confirmed tracks are reported, so their detections
-        // name the item.
+        // Every confirmed object matched in this frame has its zones
+        // evaluated, active or not: a still one keeps loitering (adr/0038).
+        // This runs before newly confirmed tracks are reported, so their
+        // detections name the item they join.
         let (width, height) = (inflight.frame.width(), inflight.frame.height());
         let seen: Vec<SeenObject> = state
             .tracker
-            .tracks()
-            .iter()
-            .filter(|t| t.confirmed && t.last_seen == pts)
-            .map(|t| SeenObject {
+            .sightings(pts, &inflight.motion)
+            .map(|(t, active)| SeenObject {
+                track_id: t.id,
                 label: t.label.clone(),
                 zones: state.zones.evaluate(t, width, height, pts),
+                active,
             })
             .collect();
         let (recording_id, segment_id) = state.emitter.footage(&self.outputs);
@@ -342,6 +354,7 @@ impl CameraAnalyzer {
                 TrackEvent::Lost(track) => {
                     state.face_attempts.remove(&track.id);
                     state.zones.forget(track.id);
+                    state.review.forget(track.id);
                 }
             }
         }

@@ -92,6 +92,7 @@ impl Harness {
 fn crop(tag: u32, x: u32, y: u32) -> RegionCrop {
     RegionCrop {
         rect: PixelRect::new(x, y, tag, 8),
+        frame: (640, 360),
         pixels: RgbImage::new(tag, 8),
     }
 }
@@ -112,6 +113,55 @@ fn detections_come_back_in_frame_coordinates() {
     assert_eq!((b.xmin, b.ymin, b.xmax, b.ymax), (101.0, 52.0, 103.0, 54.0));
     assert_eq!(outcome.covered.len(), 1);
     assert_eq!(outcome.covered[0].xmin, 100.0);
+}
+
+/// Detects one object filling each crop.
+struct FillsCrop;
+
+impl BatchDetector for FillsCrop {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        let filling = |c: &RgbImage| Detection {
+            label: "car".into(),
+            confidence: 0.9,
+            bbox: BoundingBox {
+                xmin: 0.0,
+                ymin: 0.0,
+                xmax: c.width() as f32,
+                ymax: c.height() as f32,
+            },
+        };
+        Ok(crops.iter().map(|c| vec![filling(c)]).collect())
+    }
+    fn input_size(&self) -> u32 {
+        320
+    }
+    fn name(&self) -> &'static str {
+        "fills"
+    }
+}
+
+/// adr/0059: an object a region's edge cuts off has its confidence capped,
+/// told apart from one that ends at the frame's edge by the size of the
+/// frame the region was cut from.
+#[test]
+fn a_cut_off_detection_is_capped_by_the_frame_it_came_from() {
+    let scheduler =
+        InferenceScheduler::start(Arc::new(FillsCrop), InferenceSchedulerConfig::default())
+            .unwrap();
+    let frame = YuvFrame::solid(640, 360, 0, Duration::ZERO);
+    let cases = [
+        ("cut on the right", PixelRect::new(0, 0, 320, 360), 0.6),
+        ("cut at the bottom", PixelRect::new(0, 0, 640, 200), 0.6),
+        ("cut on the left", PixelRect::new(320, 0, 320, 360), 0.6),
+        ("cut at the top", PixelRect::new(0, 160, 640, 200), 0.6),
+        ("the whole frame", PixelRect::new(0, 0, 640, 360), 0.9),
+    ];
+    for (name, rect, expected) in cases {
+        let crops = vec![RegionCrop::cut(&frame, rect)];
+        let outcome = wait(scheduler.submit(CameraId::new(), crops)).unwrap();
+        assert_eq!(outcome.detections.len(), 1, "{name}");
+        assert_eq!(outcome.detections[0].confidence, expected, "{name}");
+    }
 }
 
 /// A camera with many regions cannot starve one with a single region: the

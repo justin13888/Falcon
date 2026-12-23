@@ -17,8 +17,18 @@ fn at(secs: i64) -> Timestamp {
 
 fn seen(label: &str, zones: &[&str]) -> SeenObject {
     SeenObject {
+        track_id: 1,
         label: label.into(),
         zones: zones.iter().map(|z| (*z).to_string()).collect(),
+        active: true,
+    }
+}
+
+/// The same object only re-checked where it stands.
+fn still(label: &str, zones: &[&str]) -> SeenObject {
+    SeenObject {
+        active: false,
+        ..seen(label, zones)
     }
 }
 
@@ -69,6 +79,55 @@ fn objects_within_the_gap_are_one_item() {
     assert_eq!(closed[0].id, id);
     assert_eq!(closed[0].ended_at, Some(at(40)));
     assert!(g.current().is_none());
+}
+
+/// adr/0059: a still object is seen once per zone it comes to count in, and
+/// again only after it was active, so flickering in and out of a zone does
+/// not hold the item open.
+#[test]
+fn a_still_object_is_seen_once_per_zone() {
+    let mut g = grouper(true);
+    let mut observe = |secs, object| g.observe(at(secs), &[object], ReviewFootage::default());
+    assert!(observe(0, still("car", &[])).is_empty(), "opens nothing");
+    assert_eq!(observe(1, seen("car", &[])).len(), 1);
+
+    let alert = observe(10, still("car", &["yard"]));
+    assert_eq!(alert.len(), 1, "a new zone reaches the open item");
+    assert_eq!(alert[0].severity, ReviewSeverity::Alert);
+    assert_eq!(alert[0].zones, vec!["yard".to_string()]);
+
+    assert!(observe(20, still("car", &[])).is_empty());
+    assert!(observe(30, still("car", &["yard"])).is_empty());
+    let closed = observe(40, still("car", &["yard"]));
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].ended_at, Some(at(10)), "held open by no re-check");
+
+    let gate = observe(50, still("car", &["gate", "yard"]));
+    assert_eq!(gate.len(), 1, "another zone opens a new item");
+    assert_eq!(gate[0].severity, ReviewSeverity::Alert);
+
+    assert!(observe(60, seen("car", &[])).is_empty(), "it moved off");
+    let back = observe(100, still("car", &["yard"]));
+    assert_eq!(back.len(), 2, "the old item closes and a new one opens");
+    assert_eq!(back[1].severity, ReviewSeverity::Alert);
+
+    // Active and counting already: standing still there is nothing new.
+    assert!(observe(110, seen("car", &["yard"])).is_empty());
+    assert_eq!(
+        observe(141, still("car", &["yard"])).len(),
+        1,
+        "only closes"
+    );
+}
+
+/// What was counted for a lost track is forgotten with it.
+#[test]
+fn a_lost_track_is_forgotten() {
+    let mut g = grouper(true);
+    let _ = g.observe(at(0), &[still("car", &["yard"])], ReviewFootage::default());
+    assert_eq!(g.counted.len(), 1);
+    g.forget(1);
+    assert!(g.counted.is_empty());
 }
 
 /// An object seen after the gap starts a new item, closing the old one

@@ -30,7 +30,9 @@ taxonomy shared by all of `falcon-cv`.
 
 ## Motion regions
 
-Inference runs only on regions where the analysis stream moved
+Inference runs only on regions around tracked objects
+([ADR 0059](/developer/decisions/0059-detector-regions-from-tracks-and-motion-gated-on/))
+and where the analysis stream moved
 (`falcon-vision/src/analysis/regions.rs`,
 [ADR 0058](/developer/decisions/0058-motion-regions-ignore-lighting-noise-and-static/)).
 For each sampled frame:
@@ -46,7 +48,8 @@ For each sampled frame:
    learns.
 4. Change that stays put for `motion_static_time` becomes background.
 5. After `motion_min_frames` frames in a row with motion, the changed areas
-   become square regions, at most `max_regions_per_frame`.
+   that no tracked object's region covers get regions too, at most
+   `max_regions_per_frame` in all.
 
 The knobs are `[detection]` settings
 ([configuration](../configuration.md)); the per-pixel threshold is each

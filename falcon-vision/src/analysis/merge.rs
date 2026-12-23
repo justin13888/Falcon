@@ -13,6 +13,10 @@
 //! one lies mostly inside the other, or when both are cut off by their own
 //! region's edge and abut along that cut. Detections from the same region
 //! are never folded: the detector already decided those are distinct.
+//!
+//! A detection still cut off after folding shows part of an object, which a
+//! detector can score as high as a whole one, so its confidence is capped
+//! (adr/0059). The frame's own edge cuts nothing off.
 
 use super::frame::PixelRect;
 use crate::detector::{BoundingBox, Detection};
@@ -30,10 +34,18 @@ const SEAM_SLACK: f32 = 2.0;
 /// must share for them to be one object cut in two.
 const SEAM_OVERLAP: f32 = 0.5;
 
-/// Fold `found`, each detection paired with the region it was inferred
-/// in, into one detection per object: a group's box is the union of its
-/// members and its confidence their highest.
-pub(crate) fn merge_across_regions(mut found: Vec<(Detection, PixelRect)>) -> Vec<Detection> {
+/// Most confidence a detection cut off by a region's edge keeps: enough to
+/// follow an object, short of a detection that saw all of it.
+const CUT_CONFIDENCE: f32 = 0.6;
+
+/// Fold `found`, each detection paired with the region of a `frame` (width,
+/// height) it was inferred in, into one detection per object: a group's box
+/// is the union of its members and its confidence their highest, capped at
+/// [`CUT_CONFIDENCE`] when no member shows where the object ends.
+pub(crate) fn merge_across_regions(
+    mut found: Vec<(Detection, PixelRect)>,
+    frame: (u32, u32),
+) -> Vec<Detection> {
     found.sort_by(|a, b| b.0.confidence.total_cmp(&a.0.confidence));
     let mut groups: Vec<Group> = Vec::with_capacity(found.len());
     for (detection, region) in found {
@@ -49,7 +61,7 @@ pub(crate) fn merge_across_regions(mut found: Vec<(Detection, PixelRect)>) -> Ve
             });
         }
     }
-    groups.into_iter().map(|g| g.merged).collect()
+    groups.into_iter().map(|g| g.finish(frame)).collect()
 }
 
 struct Group {
@@ -79,6 +91,44 @@ impl Group {
         };
         self.merged.confidence = self.merged.confidence.max(detection.confidence);
         self.members.push((detection.bbox, region));
+    }
+
+    fn finish(self, frame: (u32, u32)) -> Detection {
+        let cut = self.is_cut(frame);
+        let mut merged = self.merged;
+        if cut {
+            merged.confidence = merged.confidence.min(CUT_CONFIDENCE);
+        }
+        merged
+    }
+
+    /// Whether the merged box ends, on some side, only where regions do.
+    fn is_cut(&self, (width, height): (u32, u32)) -> bool {
+        let m = &self.merged.bbox;
+        let near = |x: f32, edge: u32| (x - edge as f32).abs() <= SEAM_SLACK;
+        // Per member and side: whether it reaches the merged box's side, and
+        // whether its region cut it off there.
+        let sides = |(b, r): &(BoundingBox, PixelRect)| {
+            [
+                (b.xmin - m.xmin, r.x > 0 && near(b.xmin, r.x)),
+                (b.ymin - m.ymin, r.y > 0 && near(b.ymin, r.y)),
+                (
+                    m.xmax - b.xmax,
+                    r.right() < width && near(b.xmax, r.right()),
+                ),
+                (
+                    m.ymax - b.ymax,
+                    r.bottom() < height && near(b.ymax, r.bottom()),
+                ),
+            ]
+        };
+        let mut ends = [false; 4];
+        for member in &self.members {
+            for (end, (short, cut)) in ends.iter_mut().zip(sides(member)) {
+                *end |= short <= SEAM_SLACK && !cut;
+            }
+        }
+        ends.contains(&false)
     }
 }
 
