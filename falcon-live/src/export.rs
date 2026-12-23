@@ -8,6 +8,8 @@
 //! sample bytes into place. Nothing is written to disk, and any byte range
 //! of the file can be read on its own, so a download answers `Range`.
 //!
+//! A timelapse (adr/0070) is laid out the same way from the keyframes alone.
+//!
 //! [`ExportQueue`] runs long scans one at a time behind a bounded queue.
 
 mod queue;
@@ -18,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use falcon_core::{CameraId, ClipBody, ClipRange, PortError, RecordingId};
+use falcon_core::{CameraId, ClipBody, ClipRange, PortError, RecordingId, Timelapse};
 use falcon_db::{RecordingRepo, Segment, SegmentRepo, SegmentWindow};
 use falcon_storage::{ChunkStore, FragmentRange, StorageError, StorageKey};
 use jiff::SignedDuration;
@@ -128,7 +130,7 @@ impl Exporter {
         Ok(Init::parse(&bytes).ok())
     }
 
-    /// Scan `range` and lay its clip out. `None` when the range holds no
+    /// Scan `range` and lay its clip, or its `timelapse`, out. `None` when the range holds no
     /// footage, or `cancelled` was set before the scan ended.
     ///
     /// A recording whose init segment is missing or unreadable, and a
@@ -137,13 +139,14 @@ impl Exporter {
     pub(crate) async fn scan(
         &self,
         range: ClipRange,
+        timelapse: Option<Timelapse>,
         progress: Progress<'_>,
         cancelled: &AtomicBool,
     ) -> Result<Option<Clip>, LiveError> {
         let rows = self.fragments(range).await?;
         let total = rows.len() as u64;
         progress(0, total);
-        let mut builder = ClipBuilder::new();
+        let mut builder = ClipBuilder::new(timelapse);
         let mut fragments: Vec<FragmentRef> = Vec::new();
         let mut current: Option<(RecordingId, bool)> = None;
         let mut hasher = DefaultHasher::new();
@@ -200,10 +203,12 @@ impl Exporter {
         let Some(layout) = builder.finish(created) else {
             return Ok(None);
         };
+        // Two speeds can lay out equal headers over different keyframes.
+        timelapse.hash(&mut hasher);
         layout.header.hash(&mut hasher);
         Ok(Some(Clip::open(Arc::new(ClipFile {
             etag: format!("{:016x}", hasher.finish()),
-            filename: filename(range),
+            filename: filename(range, timelapse),
             layout,
             fragments,
             media: Arc::clone(&self.media),
@@ -220,14 +225,20 @@ fn fragment_end(s: &Segment) -> jiff::Timestamp {
         .unwrap_or(s.started_at)
 }
 
-/// `falcon-<camera>-<from>-<to>.mp4`, the times in UTC to the second.
-fn filename(range: ClipRange) -> String {
+/// `falcon-<camera>-<from>-<to>.mp4`, the times in UTC to the second;
+/// `-timelapse.mp4` for a timelapse.
+fn filename(range: ClipRange, timelapse: Option<Timelapse>) -> String {
     let fmt = |t: jiff::Timestamp| t.strftime("%Y%m%dT%H%M%SZ").to_string();
     format!(
-        "falcon-{}-{}-{}.mp4",
+        "falcon-{}-{}-{}{}.mp4",
         range.camera_id,
         fmt(range.from),
-        fmt(range.to)
+        fmt(range.to),
+        if timelapse.is_some() {
+            "-timelapse"
+        } else {
+            ""
+        }
     )
 }
 

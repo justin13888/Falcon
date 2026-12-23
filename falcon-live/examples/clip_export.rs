@@ -1,8 +1,9 @@
-//! Export a range of stored footage as one progressive MP4.
+//! Export a range of stored footage as one progressive MP4, and as a
+//! timelapse of it.
 //!
 //! ```text
 //! cargo run -p falcon-live --example clip_export -- /tmp/clip.mp4
-//! ffprobe /tmp/clip.mp4
+//! ffprobe /tmp/clip.mp4 /tmp/clip.mp4.timelapse.mp4
 //! ```
 //!
 //! The recorder stores footage as fMP4 fragments appended to minute-long
@@ -16,16 +17,22 @@
 //!    only the fragment it falls in. Nothing is written to disk, and an
 //!    HTTP download can resume with `Range`.
 //!
+//! A timelapse is an export job (adr/0070): the same two passes, keeping
+//! only the keyframes and retiming them.
+//!
 //! The access units here are synthetic, so the file demuxes but a decoder
 //! shows no picture.
 
 #![allow(clippy::print_stdout)]
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{BufMut as _, Bytes, BytesMut};
-use falcon_core::{CameraId, CameraState, ClipExporter as _, ClipRange, SegmentId};
+use falcon_core::{
+    CameraId, CameraState, ClipBody, ClipExporter as _, ClipRange, SegmentId, Timelapse,
+};
 use falcon_db::{
     Camera, CameraRepo as _, Chunk, ChunkRepo as _, ChunkState, Pool, RecordingRepo as _, Segment,
     SegmentRepo as _, SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo,
@@ -125,25 +132,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .seal(&chunk_key, start + SignedDuration::from_secs(3), size, true)
         .await?;
 
-    // Export the whole range and read it back the way a download does.
+    // Export the whole range inline.
     let exports = ExportQueue::new(
         Exporter::new(media, segments, recordings),
         Arc::new(SqlxHoldRepo::new(pool)),
         QueueLimits::default(),
     );
-    let clip = exports
-        .clip(ClipRange {
-            camera_id: camera,
-            from: start,
-            to: start + SignedDuration::from_secs(3),
-        })
-        .await?;
+    let range = ClipRange {
+        camera_id: camera,
+        from: start,
+        to: start + SignedDuration::from_secs(3),
+    };
+    save(&out, exports.clip(range).await?.as_ref()).await?;
+
+    // The same range at twice the speed, through the job queue's worker.
+    let twice = Timelapse::Speed(NonZeroU32::MIN.saturating_add(1));
+    let job = exports.submit("example".into(), range, Some(twice)).await?;
+    let worker = Arc::clone(&exports);
+    worker.run(tokio::time::sleep(Duration::from_secs(1))).await;
+    let timelapse = exports.download(job.id).ok_or("the job did not finish")?;
+    save(&format!("{out}.timelapse.mp4"), timelapse.as_ref()).await
+}
+
+/// Write `clip` to the file `out`, read the way a download reads it.
+async fn save(out: &str, clip: &dyn ClipBody) -> Result<(), Box<dyn std::error::Error>> {
     let mut file = Vec::with_capacity(usize::try_from(clip.len())?);
     while (file.len() as u64) < clip.len() {
         let first = file.len() as u64;
         file.extend_from_slice(&clip.read(first, clip.len() - 1).await?);
     }
-    std::fs::write(&out, &file)?;
+    std::fs::write(out, &file)?;
     println!("wrote {out}: {} bytes, {}", file.len(), clip.filename());
     Ok(())
 }

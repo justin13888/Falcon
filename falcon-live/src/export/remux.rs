@@ -13,17 +13,22 @@
 //! and video stay aligned across recordings that carried different amounts
 //! of each. A later recording on another timescale is rescaled into the
 //! clip track's.
+//!
+//! A timelapse keeps the first recording's video track only, and of it only
+//! the keyframes; see `timelapse.rs`.
 
 mod fragment;
 mod parse;
 /// Also the footage generator and demuxer the exporter's tests use.
 #[cfg(test)]
 pub(crate) mod tests;
+mod timelapse;
 mod write;
 
 use std::collections::HashMap;
 
 use bytes::Bytes;
+use falcon_core::Timelapse;
 use jiff::Timestamp;
 
 pub use fragment::{FragmentError, FragmentSample, fragment_samples};
@@ -170,11 +175,16 @@ pub(crate) struct ClipBuilder {
     chunks: Vec<ChunkRef>,
     /// Movie time the current recording started at, in nanoseconds.
     recording_start_ns: u128,
+    timelapse: Option<Timelapse>,
 }
 
 impl ClipBuilder {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// A builder of a clip, or of a `timelapse`.
+    pub(crate) fn new(timelapse: Option<Timelapse>) -> Self {
+        Self {
+            timelapse,
+            ..Self::default()
+        }
     }
 
     /// Start a recording whose fragments follow. The first recording's
@@ -182,29 +192,33 @@ impl ClipBuilder {
     /// track with the same id and handler, and its other tracks are dropped.
     /// A contributing track on another timescale (audio whose sample rate
     /// changed) has its durations and offsets rescaled to the clip track's.
+    /// A timelapse has one track, the first video track recorded.
     pub(crate) fn begin_recording(&mut self, init: &Init) {
         self.align();
-        let first = self.tracks.is_empty() && self.current.is_none();
+        let first = self.tracks.is_empty();
         let mut map = RecordingMap {
             defaults: init.defaults.clone(),
             ..RecordingMap::default()
         };
         for t in &init.tracks {
-            let out = if first {
-                self.tracks.push(Track {
-                    init: t.clone(),
-                    entries: Vec::new(),
-                    samples: Vec::new(),
-                    chunks: Vec::new(),
-                    start_ns: None,
-                    media_ticks: 0,
-                });
-                Some(self.tracks.len() - 1)
-            } else {
-                self.tracks
-                    .iter()
-                    .position(|o| o.init.id == t.id && o.init.handler == t.handler)
-            };
+            let out =
+                if self.timelapse.is_some() && (&t.handler != b"vide" || !map.tracks.is_empty()) {
+                    None
+                } else if first {
+                    self.tracks.push(Track {
+                        init: t.clone(),
+                        entries: Vec::new(),
+                        samples: Vec::new(),
+                        chunks: Vec::new(),
+                        start_ns: None,
+                        media_ticks: 0,
+                    });
+                    Some(self.tracks.len() - 1)
+                } else {
+                    self.tracks
+                        .iter()
+                        .position(|o| o.init.id == t.id && o.init.handler == t.handler)
+                };
             let Some(out) = out else { continue };
             let Some(track) = self.tracks.get_mut(out) else {
                 continue;
@@ -287,6 +301,10 @@ impl ClipBuilder {
                 }
             }
             track.start_ns.get_or_insert(self.recording_start_ns);
+            if self.timelapse.is_some() {
+                timelapse::add_keyframes(track, &mut self.chunks, fragment, &run, entry);
+                continue;
+            }
             let count = u32::try_from(run.samples.len()).unwrap_or(u32::MAX);
             track.chunks.push((self.chunks.len(), count, entry));
             track.media_ticks += run
@@ -305,7 +323,10 @@ impl ClipBuilder {
     }
 
     /// Lay the file out. `None` when no sample was added.
-    pub(crate) fn finish(self, created: Timestamp) -> Option<ClipLayout> {
+    pub(crate) fn finish(mut self, created: Timestamp) -> Option<ClipLayout> {
+        if let (Some(t), Some(track)) = (self.timelapse, self.tracks.first_mut()) {
+            timelapse::retime(track, &mut self.chunks, t);
+        }
         let tracks: Vec<&Track> = self
             .tracks
             .iter()

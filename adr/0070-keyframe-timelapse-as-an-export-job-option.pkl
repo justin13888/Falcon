@@ -1,0 +1,49 @@
+amends "Adr.pkl"
+
+id = 70
+title = "Keyframe timelapse as an export job option"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "Looking over hours of footage takes hours; other NVRs export a sped-up timelapse of a range (#78)."
+  "Decoding and encoding hours of video is too slow for the CPU-only hosts Falcon targets, but every keyframe decodes alone and is already stored compressed."
+  "Record 42 lays a clip out from sample tables and copies the samples' bytes, so leaving samples out and changing their durations costs nothing more."
+}
+decision {
+  "`POST /api/cameras/{camera_id}/exports` takes an optional `timelapse`; the job queue, its 6-hour limit, its footage hold and the download are record 42's and 64's, unchanged. An inline clip has no timelapse."
+  "`timelapse` is either `speed`, a whole factor from 2 to 21600, or `duration_seconds`, at least 1 and less than the range lasts. An export job reports the one it was given."
+  "The file holds the video track's keyframes alone, their recorded bytes copied: no decode, no re-encode. There is no audio."
+  "Speed and duration count footage time: gaps are closed up first, as record 42 does. Footage shorter than the duration asked for plays at the speed it was recorded, never slower."
+  "Frames sit on a grid of 25 slots a second, each keyframe in the slot nearest its sped-up time. A keyframe whose slot is taken is left out, so the rate never passes 25 fps; an empty slot holds the frame before it."
+}
+consequences {
+  "A timelapse is as smooth as the camera's keyframe interval allows: at one keyframe every 2 s, a speed of 50 reaches 25 fps and a speed of 10 shows 5."
+  "Every fragment in the range is still read and opened twice, once to scan and once to download, even where few of its keyframes are kept."
+  "A frame is shown up to 20 ms from its exact sped-up time, and the error does not add up over the file."
+  "An H.265 keyframe that is a CRA picture, not an IDR, keeps a picture order count written for the frames left out. Whether every player shows such a timelapse in order is not tested."
+  "A camera on motion-only recording gives a timelapse of its motion, not of the day."
+}
+alternatives {
+  new {
+    option = "Keep every Nth keyframe, N the smallest whole stride under the cap"
+    rejectedBecause =
+      "Just over the cap the rate falls to half of it, and unevenly spaced keyframes can still pass the cap for a stretch."
+  }
+  new {
+    option = "Give every kept keyframe the same duration"
+    rejectedBecause =
+      "Keyframe intervals vary, by camera setting and at each reconnect, so the speed would vary through the file."
+  }
+  new {
+    option = "Speed up wall-clock time, holding the last frame through gaps"
+    rejectedBecause =
+      "A camera that records on motion would give a file of mostly still frames, and the two kinds of export would treat gaps differently."
+  }
+  new {
+    option = "Decode and re-encode, as Frigate does through ffmpeg"
+    rejectedBecause =
+      "It costs a decoder and an encoder on hosts with no CPU to spare, for footage whose keyframes already play alone."
+  }
+}
+issues { 78 }
+tags { "storage"; "api" }

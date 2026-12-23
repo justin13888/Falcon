@@ -9,6 +9,7 @@
     clippy::indexing_slicing
 )]
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bytes::{BufMut as _, Bytes, BytesMut};
@@ -315,8 +316,11 @@ fn params(sps_tail: u8, audio: bool, sample_rate: u32) -> StreamParameters {
     }
 }
 
-/// One fragment's worth of footage: video frames at 30 fps, each `sizes`
-/// long, a keyframe first; and, with audio, 20 ms of G.711 per 20 ms of
+/// A frame at least this long is a keyframe wherever it is in its fragment.
+const KEYFRAME_SIZE: usize = 100;
+
+/// One fragment's worth of footage: video frames 33 ms apart, each `sizes`
+/// long, a keyframe first and at every [`KEYFRAME_SIZE`]; and, with audio, 20 ms of G.711 per 20 ms of
 /// the first `audio_ms`, at the recording's `audio_rate`.
 #[derive(Debug, Clone)]
 pub(crate) struct Fragment {
@@ -375,7 +379,7 @@ pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
             let mut frames = Vec::new();
             let start_ms = t;
             for (i, &size) in frag.sizes.iter().enumerate() {
-                let key = i == 0;
+                let key = i == 0 || size >= KEYFRAME_SIZE;
                 // No zero byte: Annex-B parsing would read zeros as a
                 // start code or trailing padding and change the NALs.
                 let body: Vec<u8> = (0..size)
@@ -434,7 +438,12 @@ pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
 /// Remux `footage` and assemble the file the way a download does: the
 /// header, then each chunk's bytes copied out of its fragment.
 fn export(footage: &Footage) -> Vec<u8> {
-    let mut builder = ClipBuilder::new();
+    export_as(footage, None)
+}
+
+/// [`export`], as a `timelapse`.
+fn export_as(footage: &Footage, timelapse: Option<Timelapse>) -> Vec<u8> {
+    let mut builder = ClipBuilder::new(timelapse);
     let mut current = None;
     for (i, (r, bytes)) in footage.fragments.iter().enumerate() {
         if current != Some(*r) {
@@ -501,6 +510,65 @@ pub(crate) fn assert_holds(file: &[u8], footage: &Footage, kept: &[usize]) {
         }
         at += frames;
     }
+    assert_eq!(got, want);
+}
+
+/// How long each frame of the footage lasts.
+const FRAME_MS: u64 = 33;
+
+impl Footage {
+    /// Each keyframe's sample bytes and when it was recorded, in
+    /// milliseconds of footage.
+    fn keyframes(&self) -> Vec<(u64, Vec<u8>)> {
+        (0u64..)
+            .zip(&self.expected.video)
+            .filter(|(_, (_, key))| *key)
+            .map(|(i, (data, _))| (i * FRAME_MS, data.clone()))
+            .collect()
+    }
+}
+
+pub(crate) fn speed(times: u32) -> Timelapse {
+    Timelapse::Speed(NonZeroU32::new(times).unwrap())
+}
+
+fn seconds(s: u32) -> Timelapse {
+    Timelapse::Seconds(NonZeroU32::new(s).unwrap())
+}
+
+/// Assert `file` is a timelapse of `footage`: one video track of sync
+/// samples alone, each a recorded keyframe byte for byte, whose timestamps
+/// rise by at least a 25th of a second. Returns each frame's data and its
+/// start and duration in milliseconds.
+fn timelapse_frames(file: &[u8], footage: &Footage) -> Vec<(Vec<u8>, u64, u64)> {
+    let d = demux(file);
+    assert_eq!(d.tracks.len(), 1, "no audio");
+    let v = video(&d);
+    assert_eq!(v.timescale, 1000);
+    assert_eq!(v.empty_edit, 0);
+    assert_eq!(d.movie_duration, v.mdhd_duration);
+    let keyframes = footage.keyframes();
+    let mut at = 0u64;
+    let mut frames = Vec::new();
+    for s in &v.samples {
+        assert!(s.sync, "sync samples only");
+        assert_eq!(s.cto, 0);
+        assert!(s.duration >= 40, "at most 25 fps: {} ms", s.duration);
+        assert!(keyframes.iter().any(|(_, data)| *data == s.data));
+        let duration = u64::from(s.duration);
+        frames.push((s.data.clone(), at, duration));
+        at += duration;
+    }
+    frames
+}
+
+/// Assert `file` is a timelapse showing every keyframe of `footage`.
+pub(crate) fn assert_shows_every_keyframe(file: &[u8], footage: &Footage) {
+    let got: Vec<Vec<u8>> = timelapse_frames(file, footage)
+        .into_iter()
+        .map(|(data, ..)| data)
+        .collect();
+    let want: Vec<Vec<u8>> = footage.keyframes().into_iter().map(|(_, d)| d).collect();
     assert_eq!(got, want);
 }
 
@@ -694,7 +762,7 @@ fn an_audio_track_with_no_samples_in_its_first_recording_starts_late() {
 #[test]
 fn a_fragment_before_any_init_is_refused() {
     let footage = record(&[one(&[10])]);
-    let mut builder = ClipBuilder::new();
+    let mut builder = ClipBuilder::new(None);
     assert_eq!(
         builder.add_fragment(0, &footage.fragments[0].1),
         Err(RemuxError::NoInit)
@@ -711,7 +779,7 @@ fn a_run_pointing_outside_its_mdat_is_refused_and_adds_nothing() {
     let short = u32::try_from(bad.len() - mdat - 3).unwrap();
     bad[mdat..mdat + 4].copy_from_slice(&short.to_be_bytes());
     bad.truncate(bad.len() - 3);
-    let mut builder = ClipBuilder::new();
+    let mut builder = ClipBuilder::new(None);
     builder.begin_recording(&Init::parse(&footage.inits[0]).unwrap());
     assert!(matches!(
         builder.add_fragment(0, &bad),
@@ -749,7 +817,7 @@ fn fragment_samples_refuses_a_run_outside_its_mdat_and_a_missing_init() {
 #[test]
 fn chunk_at_maps_file_offsets_to_chunks() {
     let footage = record(&[one(&[10, 3]), one(&[11])]);
-    let mut builder = ClipBuilder::new();
+    let mut builder = ClipBuilder::new(None);
     for (i, (r, bytes)) in footage.fragments.iter().enumerate() {
         builder.begin_recording(&Init::parse(&footage.inits[*r]).unwrap());
         builder.add_fragment(i, bytes).unwrap();
@@ -769,7 +837,7 @@ fn chunk_at_maps_file_offsets_to_chunks() {
 #[test]
 fn the_creation_time_is_the_clips_start_in_the_mp4_epoch() {
     let footage = record(&[one(&[10])]);
-    let mut builder = ClipBuilder::new();
+    let mut builder = ClipBuilder::new(None);
     builder.begin_recording(&Init::parse(&footage.inits[0]).unwrap());
     builder.add_fragment(0, &footage.fragments[0].1).unwrap();
     let layout = builder
@@ -779,13 +847,117 @@ fn the_creation_time_is_the_clips_start_in_the_mp4_epoch() {
     assert_eq!(be64(&layout.header, mvhd + 4), 2_082_844_801);
 }
 
+/// `n` fragments of `frames` frames each, about `frames` × 33 ms apart.
+fn evenly(n: usize, frames: usize) -> Footage {
+    let sizes = vec![9; frames];
+    record(&[video_only(&vec![&sizes[..]; n])])
+}
+
+#[test]
+fn a_timelapse_plays_every_keyframe_at_the_speed_asked() {
+    // A keyframe every 990 ms: 198 ms apart at 5 times the speed.
+    let footage = evenly(10, 30);
+    let file = export_as(&footage, Some(speed(5)));
+    assert_shows_every_keyframe(&file, &footage);
+    for (i, (_, start, duration)) in (0u64..).zip(timelapse_frames(&file, &footage)) {
+        assert_eq!((start, duration), (i * 200, 200));
+    }
+}
+
+#[test]
+fn a_keyframe_inside_a_fragment_is_shown_and_the_audio_left_out() {
+    let footage = record(&[Recording {
+        sps_tail: 0,
+        audio: true,
+        audio_rate: 8000,
+        fragments: vec![Fragment {
+            sizes: vec![20, 4, 4, 100, 5, 5, 101],
+            audio_ms: 200,
+        }],
+    }]);
+    assert_eq!(footage.keyframes().len(), 3);
+    let file = export_as(&footage, Some(speed(2)));
+    assert_shows_every_keyframe(&file, &footage);
+}
+
+#[test]
+fn a_timelapse_over_the_rate_cap_leaves_keyframes_out() {
+    // Every frame a keyframe, 33 ms apart: 60 fps at twice the speed.
+    let footage = evenly(100, 1);
+    let frames = timelapse_frames(&export_as(&footage, Some(speed(2))), &footage);
+    // 3.3 s of footage in 1.65 s holds 41 frames at 25 fps.
+    assert_eq!(frames.len(), 41);
+    assert!(frames.iter().all(|&(_, _, duration)| duration == 40));
+}
+
+#[test]
+fn keyframes_that_arrive_unevenly_near_the_cap_are_not_dropped() {
+    // 957 and 1023 ms apart in turn: about 25 fps at 25 times the speed.
+    let (short, long) = ([9; 29], [9; 31]);
+    let fragments: Vec<&[usize]> = (0..20)
+        .map(|i| if i % 2 == 0 { &short[..] } else { &long[..] })
+        .collect();
+    let footage = record(&[video_only(&fragments)]);
+    let file = export_as(&footage, Some(speed(25)));
+    assert_shows_every_keyframe(&file, &footage);
+}
+
+#[test]
+fn a_target_duration_is_met_exactly_and_never_slows_footage_down() {
+    let footage = evenly(10, 30);
+    let length = |t| {
+        let frames = timelapse_frames(&export_as(&footage, Some(t)), &footage);
+        frames.iter().map(|&(_, _, d)| d).sum::<u64>()
+    };
+    assert_eq!(length(seconds(2)), 2000);
+    assert_eq!(length(seconds(9)), 9000);
+    // 9.9 s of footage, to the nearest 25th of a second.
+    assert_eq!(length(seconds(100)), 9920);
+    // Too fast to show more than one frame, which still shows for a while.
+    assert_eq!(length(speed(21_600)), 40);
+}
+
+#[test]
+fn a_timelapse_spans_recordings_and_their_codec_configurations() {
+    let footage = record(&[
+        video_only(&[&[20; 10], &[21; 10]]),
+        Recording {
+            sps_tail: 7,
+            ..video_only(&[&[22; 10], &[23; 10]])
+        },
+    ]);
+    let file = export_as(&footage, Some(speed(3)));
+    assert_shows_every_keyframe(&file, &footage);
+    let d = demux(&file);
+    let entries: Vec<u32> = video(&d).samples.iter().map(|s| s.entry).collect();
+    assert_eq!(entries, [1, 1, 2, 2]);
+}
+
+#[test]
+fn footage_with_no_video_has_no_timelapse() {
+    let footage = record(&[one(&[20, 4])]);
+    let mut init = Init::parse(&footage.inits[0]).unwrap();
+    init.tracks[0].handler = *b"soun";
+    let mut builder = ClipBuilder::new(Some(speed(2)));
+    builder.begin_recording(&init);
+    builder.add_fragment(0, &footage.fragments[0].1).unwrap();
+    assert!(builder.finish(jiff::Timestamp::UNIX_EPOCH).is_none());
+}
+
+fn timelapse_strategy() -> impl Strategy<Value = Timelapse> {
+    prop_oneof![(1u32..200).prop_map(speed), (1u32..4).prop_map(seconds)]
+}
+
 fn recording_strategy() -> impl Strategy<Value = Recording> {
     (
         0u8..3,
         any::<bool>(),
         prop_oneof![Just(8000u32), Just(16_000u32)],
         prop::collection::vec(
-            (prop::collection::vec(1usize..64, 1..8), 0u64..300)
+            (
+                prop::collection::vec(prop_oneof![4 => 1usize..64, 1 => 100usize..120], 1..8),
+                0u64..300,
+            )
                 .prop_map(|(sizes, audio_ms)| Fragment { sizes, audio_ms }),
             1..4,
         ),
@@ -836,11 +1008,40 @@ proptest! {
         }
     }
 
+    /// Whatever the footage and speed, a timelapse holds only recorded
+    /// keyframes, in order from the first, at most 25 a second, each within
+    /// half a frame of its sped-up time, and lasts as long as asked.
+    #[test]
+    fn every_timelapse_shows_keyframes_at_their_sped_up_time(
+        recordings in prop::collection::vec(recording_strategy(), 1..4),
+        timelapse in timelapse_strategy(),
+    ) {
+        let footage = record(&recordings);
+        let frames = timelapse_frames(&export_as(&footage, Some(timelapse)), &footage);
+        let recorded = footage.expected.video.len() as f64 * FRAME_MS as f64;
+        let factor = match timelapse {
+            Timelapse::Speed(s) => f64::from(s.get()),
+            Timelapse::Seconds(s) => (recorded / (f64::from(s.get()) * 1000.0)).max(1.0),
+        };
+        let keyframes = footage.keyframes();
+        prop_assert_eq!(&frames[0].0, &keyframes[0].1);
+        let mut rest = keyframes.iter();
+        for (data, start, _) in &frames {
+            prop_assert!(
+                rest.any(|(at, d)| d == data
+                    && (*at as f64 / factor - *start as f64).abs() <= 20.001),
+                "a frame at {} ms shows no later keyframe recorded then", start
+            );
+        }
+        let length: u64 = frames.iter().map(|&(_, _, d)| d).sum();
+        prop_assert!(length == 40 || (length as f64 - recorded / factor).abs() <= 20.001);
+    }
+
     /// Arbitrary bytes are refused, never a panic.
     #[test]
     fn arbitrary_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
         let _ = Init::parse(&bytes);
-        let mut builder = ClipBuilder::new();
+        let mut builder = ClipBuilder::new(None);
         let footage_init = Init {
             tracks: Vec::new(),
             defaults: std::collections::HashMap::new(),

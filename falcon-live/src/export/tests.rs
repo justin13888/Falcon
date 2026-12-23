@@ -22,7 +22,9 @@ use falcon_storage::{
 };
 use jiff::{SignedDuration, Timestamp};
 
-use super::remux::tests::{Footage, Recording, assert_holds, recorded, video_only};
+use super::remux::tests::{
+    Footage, Recording, assert_holds, assert_shows_every_keyframe, recorded, speed, video_only,
+};
 use super::*;
 use crate::test_helpers::{insert_camera, media};
 
@@ -203,7 +205,12 @@ impl Rig {
 
     async fn scan(&self, from: i64, to: i64) -> Option<Clip> {
         self.exporter
-            .scan(self.range(from, to), &|_, _| {}, &AtomicBool::new(false))
+            .scan(
+                self.range(from, to),
+                None,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
             .await
             .unwrap()
     }
@@ -264,7 +271,7 @@ async fn exports_encrypted(stored: Stored) -> Rig {
 
     let queue = rig.queue(QueueLimits::default());
     let job = queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     queue.run_next().await;
@@ -475,7 +482,7 @@ async fn a_job_runs_to_ready_and_downloads_its_clip() {
     let rig = rig(&two_recordings(), 2).await;
     let queue = rig.queue(QueueLimits::default());
     let job = queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     assert_eq!(job.state, ExportState::Queued);
@@ -497,12 +504,42 @@ async fn a_job_runs_to_ready_and_downloads_its_clip() {
     assert_eq!(queue.jobs(), vec![done]);
 }
 
+/// adr/0070. The footage's payloads are no decodable video, so a decoder or
+/// encoder anywhere on the way would fail the job rather than return them.
+#[tokio::test]
+async fn a_timelapse_job_downloads_the_recorded_keyframes_alone() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(0, 60), Some(speed(2)))
+        .await
+        .unwrap();
+    assert_eq!(job.timelapse, Some(speed(2)));
+    queue.run_next().await;
+    let body = queue.download(job.id).expect("ready");
+    let mut file = Vec::new();
+    while (file.len() as u64) < body.len() {
+        let first = file.len() as u64;
+        file.extend_from_slice(&body.read(first, body.len() - 1).await.unwrap());
+    }
+    assert_shows_every_keyframe(&file, &rig.footage);
+    assert!(
+        body.filename().ends_with("Z-timelapse.mp4"),
+        "{}",
+        body.filename()
+    );
+
+    let clip = queue.clip(rig.range(0, 60)).await.unwrap();
+    assert_ne!(clip.etag(), body.etag());
+    assert!(clip.len() > body.len());
+}
+
 #[tokio::test]
 async fn a_retained_clip_holds_no_fragment_a_download_read() {
     let rig = rig(&two_recordings(), 2).await;
     let queue = rig.queue(QueueLimits::default());
     let job = queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     queue.run_next().await;
@@ -533,7 +570,7 @@ async fn a_job_over_a_range_with_no_footage_fails() {
     let rig = rig(&two_recordings(), 2).await;
     let queue = rig.queue(QueueLimits::default());
     let job = queue
-        .submit("user:a".into(), rig.range(100, 200))
+        .submit("user:a".into(), rig.range(100, 200), None)
         .await
         .unwrap();
     queue.run_next().await;
@@ -555,28 +592,28 @@ async fn the_queue_refuses_a_job_past_its_waiting_limit() {
     };
     let queue = rig.queue(limits);
     let first = queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     assert!(matches!(
-        queue.submit("user:a".into(), rig.range(0, 60)).await,
+        queue.submit("user:a".into(), rig.range(0, 60), None).await,
         Err(ExportError::QueueFull)
     ));
     // Removing a waiting job cancels it and frees its place.
     assert_eq!(queue.remove(first.id).await.unwrap().id, first.id);
     assert!(queue.job(first.id).is_none());
     queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     // A running job no longer waits.
     queue.run_next().await;
     queue
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     assert_eq!(queue.jobs().len(), 3);
@@ -590,7 +627,7 @@ async fn finished_jobs_expire_and_are_bounded() {
         ..QueueLimits::default()
     });
     let job = expiring
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     expiring.run_next().await;
@@ -601,12 +638,12 @@ async fn finished_jobs_expire_and_are_bounded() {
         ..QueueLimits::default()
     });
     let old = bounded
-        .submit("user:a".into(), rig.range(0, 60))
+        .submit("user:a".into(), rig.range(0, 60), None)
         .await
         .unwrap();
     bounded.run_next().await;
     let new = bounded
-        .submit("user:a".into(), rig.range(0, 5))
+        .submit("user:a".into(), rig.range(0, 5), None)
         .await
         .unwrap();
     bounded.run_next().await;
@@ -623,7 +660,7 @@ async fn a_cancelled_scan_stops_without_a_clip() {
     let cancelled = AtomicBool::new(true);
     let clip = rig
         .exporter
-        .scan(rig.range(0, 60), &|_, _| {}, &cancelled)
+        .scan(rig.range(0, 60), None, &|_, _| {}, &cancelled)
         .await
         .unwrap();
     assert!(clip.is_none());
@@ -638,7 +675,7 @@ async fn a_job_holds_its_range_until_it_finishes() {
     let rig = rig(&two_recordings(), 1).await;
     let queue = rig.queue(QueueLimits::default());
     let job = queue
-        .submit("user:a".into(), rig.range(3, 5))
+        .submit("user:a".into(), rig.range(3, 5), None)
         .await
         .unwrap();
     assert_eq!(rig.held().await, [false, true, true, false, false]);
@@ -648,7 +685,7 @@ async fn a_job_holds_its_range_until_it_finishes() {
 
     delete_inits(&rig).await;
     let job = queue
-        .submit("user:a".into(), rig.range(3, 5))
+        .submit("user:a".into(), rig.range(3, 5), None)
         .await
         .unwrap();
     assert_eq!(rig.held().await, [false, true, true, false, false]);
@@ -677,7 +714,7 @@ async fn a_job_whose_hold_cannot_be_written_is_refused() {
         QueueLimits::default(),
     );
     assert!(matches!(
-        queue.submit("user:a".into(), rig.range(3, 5)).await,
+        queue.submit("user:a".into(), rig.range(3, 5), None).await,
         Err(ExportError::Failed(_))
     ));
     assert!(queue.jobs().is_empty());
@@ -693,11 +730,11 @@ async fn a_removed_or_refused_job_holds_nothing() {
         ..QueueLimits::default()
     });
     let job = queue
-        .submit("user:a".into(), rig.range(3, 5))
+        .submit("user:a".into(), rig.range(3, 5), None)
         .await
         .unwrap();
     assert!(matches!(
-        queue.submit("user:a".into(), rig.range(7, 9)).await,
+        queue.submit("user:a".into(), rig.range(7, 9), None).await,
         Err(ExportError::QueueFull)
     ));
     assert_eq!(rig.held().await, [false, true, true, false, false]);
@@ -706,8 +743,8 @@ async fn a_removed_or_refused_job_holds_nothing() {
 
     // Submissions racing for the last place: the loser lets go.
     let (a, b) = tokio::join!(
-        queue.submit("user:a".into(), rig.range(3, 5)),
-        queue.submit("user:a".into(), rig.range(7, 9)),
+        queue.submit("user:a".into(), rig.range(3, 5), None),
+        queue.submit("user:a".into(), rig.range(7, 9), None),
     );
     let kept = match (a, b) {
         (Ok(_), Err(ExportError::QueueFull)) => [false, true, true, false, false],
@@ -724,12 +761,12 @@ async fn unfinished_jobs_renew_their_holds() {
     let rig = rig(&two_recordings(), 1).await;
     let queue = rig.queue(QueueLimits::default());
     let done = queue
-        .submit("user:a".into(), rig.range(7, 9))
+        .submit("user:a".into(), rig.range(7, 9), None)
         .await
         .unwrap();
     queue.run_next().await;
     let waiting = queue
-        .submit("user:a".into(), rig.range(3, 5))
+        .submit("user:a".into(), rig.range(3, 5), None)
         .await
         .unwrap();
     // As if no renewal had run for a whole lease.
@@ -800,11 +837,11 @@ async fn a_restarted_worker_fails_the_job_its_panic_left_running() {
         QueueLimits::default(),
     );
     let broken = queue
-        .submit("user:a".into(), rig.range(3, 5))
+        .submit("user:a".into(), rig.range(3, 5), None)
         .await
         .unwrap();
     let next = queue
-        .submit("user:a".into(), rig.range(7, 9))
+        .submit("user:a".into(), rig.range(7, 9), None)
         .await
         .unwrap();
 
@@ -842,7 +879,7 @@ async fn an_export_of_an_unknown_camera_has_no_footage() {
         ..rig.range(0, 60)
     };
     assert!(matches!(
-        queue.submit("user:a".into(), range).await,
+        queue.submit("user:a".into(), range, None).await,
         Err(ExportError::NoFootage)
     ));
 }
