@@ -98,10 +98,13 @@ impl Snapshotter {
         info!(%snapshot, "database snapshot stored");
         set_last_success(now);
 
-        let mut kept = self.archive.list().await?;
-        let excess = kept.len().saturating_sub(self.config.keep as usize);
-        for old in kept.drain(..excess) {
-            self.archive.remove(&old).await?;
+        // Never the one just stored, even where the clock stepped back and
+        // the others are dated after it.
+        let mut others = self.archive.list().await?;
+        others.retain(|found| found.name != snapshot);
+        let excess = (others.len() + 1).saturating_sub(self.config.keep as usize);
+        for old in others.iter().take(excess) {
+            self.archive.remove(old).await?;
         }
         Ok(())
     }
