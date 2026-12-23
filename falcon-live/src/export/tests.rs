@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicBool;
 
 use falcon_core::{CameraId, ClipExporter as _, ClipRange, ExportError, ExportState};
 use falcon_db::{
-    Chunk, ChunkRepo as _, ChunkState, Pool, RecordingRepo, Segment, SegmentRepo, SqlxCameraRepo,
-    SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+    Chunk, ChunkRepo, ChunkState, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
+    SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxSegmentRepo,
 };
 use falcon_storage::{
     ContentType, EncryptionError, Envelope, KeyVault, MemoryDekStore, OpendalStorage, SecretKey,
@@ -31,6 +31,8 @@ use crate::test_helpers::{insert_camera, media};
 /// [`t0`] and is indexed as lasting 2 s.
 struct Rig {
     exporter: Exporter,
+    chunks: Arc<dyn ChunkRepo>,
+    holds: Arc<dyn HoldRepo>,
     media: Arc<ChunkStore>,
     camera: CameraId,
     footage: Footage,
@@ -168,6 +170,8 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
     }
     Rig {
         exporter: Exporter::new(Arc::clone(&media), segments, recordings_repo),
+        chunks: Arc::new(chunks),
+        holds: Arc::new(SqlxHoldRepo::new(pool)),
         media,
         camera,
         footage,
@@ -176,6 +180,19 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
 }
 
 impl Rig {
+    fn queue(&self, limits: QueueLimits) -> Arc<ExportQueue> {
+        ExportQueue::new(self.exporter.clone(), self.holds.clone(), limits)
+    }
+
+    /// Whether a retention hold pins each fragment's chunk.
+    async fn held(&self) -> Vec<bool> {
+        let mut held = Vec::new();
+        for key in &self.keys {
+            held.push(self.chunks.is_held(key).await.unwrap());
+        }
+        held
+    }
+
     fn range(&self, from: i64, to: i64) -> ClipRange {
         ClipRange {
             camera_id: self.camera,
@@ -245,8 +262,11 @@ async fn exports_encrypted(stored: Stored) -> Rig {
     let clip = rig.scan(0, 60).await.expect("footage in range");
     assert_holds(&read_all(&clip, 1000).await, &rig.footage, &[0, 1, 2, 3, 4]);
 
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
-    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     queue.run_next().await;
     let body = queue.download(job.id).expect("ready");
     let mut file = Vec::new();
@@ -302,7 +322,7 @@ async fn only_fragments_overlapping_the_range_are_exported() {
 #[tokio::test]
 async fn a_repeated_inline_clip_reuses_its_scan() {
     let rig = rig(&two_recordings(), 2).await;
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let queue = rig.queue(QueueLimits::default());
     let first = queue.clip(rig.range(0, 60)).await.unwrap();
     // With every init segment gone, a new scan would find no footage; a
     // player's next Range request still gets the clip it started on.
@@ -332,24 +352,18 @@ async fn delete_inits(rig: &Rig) {
 #[tokio::test]
 async fn inline_scans_past_the_limit_are_refused_but_reuse_is_not() {
     let rig = rig(&two_recordings(), 2).await;
-    let one = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            inline: 1,
-            ..QueueLimits::default()
-        },
-    );
+    let one = rig.queue(QueueLimits {
+        inline: 1,
+        ..QueueLimits::default()
+    });
     // A finished scan gives its permit back.
     one.clip(rig.range(0, 60)).await.unwrap();
     one.clip(rig.range(0, 5)).await.unwrap();
 
-    let none = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            inline: 0,
-            ..QueueLimits::default()
-        },
-    );
+    let none = rig.queue(QueueLimits {
+        inline: 0,
+        ..QueueLimits::default()
+    });
     assert!(matches!(
         none.clip(rig.range(0, 60)).await,
         Err(ExportError::Busy)
@@ -366,20 +380,14 @@ async fn inline_scans_past_the_limit_are_refused_but_reuse_is_not() {
 #[tokio::test]
 async fn reused_inline_layouts_are_bounded_and_expire() {
     let rig = rig(&two_recordings(), 2).await;
-    let bounded = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            recent: 1,
-            ..QueueLimits::default()
-        },
-    );
-    let expiring = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            recent_ttl: SignedDuration::ZERO,
-            ..QueueLimits::default()
-        },
-    );
+    let bounded = rig.queue(QueueLimits {
+        recent: 1,
+        ..QueueLimits::default()
+    });
+    let expiring = rig.queue(QueueLimits {
+        recent_ttl: SignedDuration::ZERO,
+        ..QueueLimits::default()
+    });
     bounded.clip(rig.range(0, 60)).await.unwrap();
     bounded.clip(rig.range(0, 5)).await.unwrap();
     expiring.clip(rig.range(0, 60)).await.unwrap();
@@ -403,7 +411,7 @@ async fn a_range_with_no_footage_has_no_clip() {
     let rig = rig(&two_recordings(), 2).await;
     assert!(rig.scan(-100, -50).await.is_none());
     assert!(rig.scan(100, 200).await.is_none());
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let queue = rig.queue(QueueLimits::default());
     assert!(matches!(
         queue.clip(rig.range(100, 200)).await,
         Err(ExportError::NoFootage)
@@ -465,8 +473,11 @@ async fn footage_deleted_after_the_scan_fails_the_read_not_the_header() {
 #[tokio::test]
 async fn a_job_runs_to_ready_and_downloads_its_clip() {
     let rig = rig(&two_recordings(), 2).await;
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
-    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     assert_eq!(job.state, ExportState::Queued);
     assert!(queue.download(job.id).is_none(), "nothing to download yet");
     queue.run_next().await;
@@ -489,8 +500,11 @@ async fn a_job_runs_to_ready_and_downloads_its_clip() {
 #[tokio::test]
 async fn a_retained_clip_holds_no_fragment_a_download_read() {
     let rig = rig(&two_recordings(), 2).await;
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
-    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     queue.run_next().await;
     // The job's layout is the scan's: the payload starts after its header.
     let payload = rig.scan(0, 60).await.unwrap().file.layout.header.len() as u64;
@@ -517,8 +531,11 @@ async fn a_retained_clip_holds_no_fragment_a_download_read() {
 #[tokio::test]
 async fn a_job_over_a_range_with_no_footage_fails() {
     let rig = rig(&two_recordings(), 2).await;
-    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
-    let job = queue.submit("user:a".into(), rig.range(100, 200)).unwrap();
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(100, 200))
+        .await
+        .unwrap();
     queue.run_next().await;
     assert_eq!(
         queue.job(job.id).unwrap().state,
@@ -536,47 +553,62 @@ async fn the_queue_refuses_a_job_past_its_waiting_limit() {
         waiting: 2,
         ..QueueLimits::default()
     };
-    let queue = ExportQueue::new(rig.exporter.clone(), limits);
-    let first = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
-    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let queue = rig.queue(limits);
+    let first = queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
+    queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     assert!(matches!(
-        queue.submit("user:a".into(), rig.range(0, 60)),
+        queue.submit("user:a".into(), rig.range(0, 60)).await,
         Err(ExportError::QueueFull)
     ));
     // Removing a waiting job cancels it and frees its place.
-    assert_eq!(queue.remove(first.id).unwrap().id, first.id);
+    assert_eq!(queue.remove(first.id).await.unwrap().id, first.id);
     assert!(queue.job(first.id).is_none());
-    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     // A running job no longer waits.
     queue.run_next().await;
-    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    queue
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     assert_eq!(queue.jobs().len(), 3);
 }
 
 #[tokio::test]
 async fn finished_jobs_expire_and_are_bounded() {
     let rig = rig(&two_recordings(), 2).await;
-    let expiring = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            ttl: SignedDuration::ZERO,
-            ..QueueLimits::default()
-        },
-    );
-    let job = expiring.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let expiring = rig.queue(QueueLimits {
+        ttl: SignedDuration::ZERO,
+        ..QueueLimits::default()
+    });
+    let job = expiring
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     expiring.run_next().await;
     assert!(expiring.job(job.id).is_none(), "expired as it finished");
 
-    let bounded = ExportQueue::new(
-        rig.exporter.clone(),
-        QueueLimits {
-            retained: 1,
-            ..QueueLimits::default()
-        },
-    );
-    let old = bounded.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    let bounded = rig.queue(QueueLimits {
+        retained: 1,
+        ..QueueLimits::default()
+    });
+    let old = bounded
+        .submit("user:a".into(), rig.range(0, 60))
+        .await
+        .unwrap();
     bounded.run_next().await;
-    let new = bounded.submit("user:a".into(), rig.range(0, 5)).unwrap();
+    let new = bounded
+        .submit("user:a".into(), rig.range(0, 5))
+        .await
+        .unwrap();
     bounded.run_next().await;
     assert!(
         bounded.job(old.id).is_none(),
@@ -595,4 +627,222 @@ async fn a_cancelled_scan_stops_without_a_clip() {
         .await
         .unwrap();
     assert!(clip.is_none());
+}
+
+/// adr/0064: a job's footage cannot be deleted from its submission until it
+/// finishes, whether or not it found any, and nothing outside its range is
+/// held.
+#[tokio::test]
+async fn a_job_holds_its_range_until_it_finishes() {
+    // Chunks of one fragment: [0, 2], [2, 4], [4, 6], [6, 8], [8, 10].
+    let rig = rig(&two_recordings(), 1).await;
+    let queue = rig.queue(QueueLimits::default());
+    let job = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    assert_eq!(rig.held().await, [false, true, true, false, false]);
+    queue.run_next().await;
+    assert!(queue.job(job.id).unwrap().finished_at.is_some());
+    assert_eq!(rig.held().await, [false; 5], "ready");
+
+    delete_inits(&rig).await;
+    let job = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    assert_eq!(rig.held().await, [false, true, true, false, false]);
+    queue.run_next().await;
+    assert!(matches!(
+        queue.job(job.id).unwrap().state,
+        ExportState::Failed { .. }
+    ));
+    assert_eq!(rig.held().await, [false; 5], "failed");
+}
+
+/// A job whose hold cannot be written is refused, not run unheld.
+#[tokio::test]
+async fn a_job_whose_hold_cannot_be_written_is_refused() {
+    let rig = rig(&two_recordings(), 1).await;
+    let mut holds = falcon_db::MockHoldRepo::new();
+    holds.expect_hold_export().returning(|_, _, _, _| {
+        Err(falcon_db::DbError::Conflict {
+            entity: "hold",
+            key: "export".into(),
+        })
+    });
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    assert!(matches!(
+        queue.submit("user:a".into(), rig.range(3, 5)).await,
+        Err(ExportError::Failed(_))
+    ));
+    assert!(queue.jobs().is_empty());
+}
+
+/// Removing an unfinished job releases its footage, and a refused one never
+/// holds any.
+#[tokio::test]
+async fn a_removed_or_refused_job_holds_nothing() {
+    let rig = rig(&two_recordings(), 1).await;
+    let queue = rig.queue(QueueLimits {
+        waiting: 1,
+        ..QueueLimits::default()
+    });
+    let job = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    assert!(matches!(
+        queue.submit("user:a".into(), rig.range(7, 9)).await,
+        Err(ExportError::QueueFull)
+    ));
+    assert_eq!(rig.held().await, [false, true, true, false, false]);
+    queue.remove(job.id).await.unwrap();
+    assert_eq!(rig.held().await, [false; 5]);
+
+    // Submissions racing for the last place: the loser lets go.
+    let (a, b) = tokio::join!(
+        queue.submit("user:a".into(), rig.range(3, 5)),
+        queue.submit("user:a".into(), rig.range(7, 9)),
+    );
+    let kept = match (a, b) {
+        (Ok(_), Err(ExportError::QueueFull)) => [false, true, true, false, false],
+        (Err(ExportError::QueueFull), Ok(_)) => [false, false, false, true, true],
+        other => panic!("one place for two jobs: {other:?}"),
+    };
+    assert_eq!(rig.held().await, kept);
+}
+
+/// The worker keeps an unfinished job's hold from lapsing, however long the
+/// job waits; a finished one's is not taken again.
+#[tokio::test]
+async fn unfinished_jobs_renew_their_holds() {
+    let rig = rig(&two_recordings(), 1).await;
+    let queue = rig.queue(QueueLimits::default());
+    let done = queue
+        .submit("user:a".into(), rig.range(7, 9))
+        .await
+        .unwrap();
+    queue.run_next().await;
+    let waiting = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    // As if no renewal had run for a whole lease.
+    let past = Timestamp::now() - SignedDuration::from_secs(1);
+    rig.holds
+        .renew_exports(&[done.id, waiting.id], past)
+        .await
+        .unwrap();
+    assert_eq!(rig.held().await, [false; 5]);
+    queue.renew_holds().await;
+    assert_eq!(rig.held().await, [false, true, true, false, false]);
+}
+
+/// The running worker is what renews them.
+#[tokio::test]
+async fn the_worker_renews_holds_until_shutdown() {
+    let rig = rig(&two_recordings(), 1).await;
+    let mut holds = falcon_db::MockHoldRepo::new();
+    let (renewed, mut renewals) = tokio::sync::mpsc::unbounded_channel();
+    holds.expect_renew_exports().returning(move |_, until| {
+        renewed.send(until).unwrap();
+        Ok(())
+    });
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    tokio::time::pause();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = tokio::spawn(queue.run(async {
+        let _ = stopped.await;
+    }));
+    for _ in 0..2 {
+        let until = renewals.recv().await.unwrap();
+        assert!(until > Timestamp::now() + SignedDuration::from_mins(9));
+    }
+    stop.send(()).unwrap();
+    worker.await.unwrap();
+}
+
+/// A scan that panics fails its job when the worker is restarted, and lets
+/// its footage go; the jobs behind it still run.
+#[tokio::test]
+async fn a_restarted_worker_fails_the_job_its_panic_left_running() {
+    let rig = rig(&two_recordings(), 1).await;
+    let mut segments = falcon_db::MockSegmentRepo::new();
+    segments
+        .expect_list_for_camera_in_window()
+        .times(1)
+        .returning(|_, _, _, _| panic!("the first scan panics"));
+    segments
+        .expect_list_for_camera_in_window()
+        .returning(|_, _, _, _| Ok(Vec::new()));
+    let mut holds = falcon_db::MockHoldRepo::new();
+    holds.expect_hold_export().returning(|_, _, _, _| Ok(()));
+    let (released, mut releases) = tokio::sync::mpsc::unbounded_channel();
+    holds.expect_release_export().returning(move |id| {
+        released.send(id).unwrap();
+        Ok(())
+    });
+    let queue = ExportQueue::new(
+        Exporter {
+            segments: Arc::new(segments),
+            ..rig.exporter.clone()
+        },
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let broken = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    let next = queue
+        .submit("user:a".into(), rig.range(7, 9))
+        .await
+        .unwrap();
+
+    let crashed = tokio::spawn(queue.clone().run(std::future::pending::<()>())).await;
+    assert!(crashed.unwrap_err().is_panic());
+    assert!(matches!(
+        queue.job(broken.id).unwrap().state,
+        ExportState::Running { .. }
+    ));
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = tokio::spawn(queue.clone().run(async {
+        let _ = stopped.await;
+    }));
+    assert_eq!(releases.recv().await, Some(broken.id));
+    assert_eq!(releases.recv().await, Some(next.id));
+    stop.send(()).unwrap();
+    worker.await.unwrap();
+    let failed = queue.job(broken.id).unwrap();
+    assert_eq!(
+        failed.state,
+        ExportState::Failed {
+            reason: "the export was interrupted".into()
+        }
+    );
+    assert!(failed.finished_at.is_some() && failed.expires_at > failed.finished_at);
+}
+
+#[tokio::test]
+async fn an_export_of_an_unknown_camera_has_no_footage() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = rig.queue(QueueLimits::default());
+    let range = ClipRange {
+        camera_id: CameraId::new(),
+        ..rig.range(0, 60)
+    };
+    assert!(matches!(
+        queue.submit("user:a".into(), range).await,
+        Err(ExportError::NoFootage)
+    ));
 }

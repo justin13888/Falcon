@@ -20,8 +20,8 @@ use crate::discovery::DiscoveryError;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
 use crate::types::{
-    AuditEntry, BuildIdentity, CameraFootage, CameraHealth, DiscoveredCamera, ForecastOutcome,
-    StorageDisk, StorageForecast, StorageHealth, SystemHealth,
+    AuditEntry, BuildIdentity, CameraFootage, CameraHealth, DiscoveredCamera, FootageWarning,
+    ForecastOutcome, StorageDisk, StorageForecast, StorageHealth, SystemHealth,
 };
 
 /// How long a discovery probe listens when the request does not say.
@@ -155,16 +155,24 @@ pub(crate) async fn storage_health(
         };
         let forecast = Footage::new(continuous, event, &settings);
         footage.push(forecast);
+        let held_bytes = continuous.held.saturating_add(event.held);
+        let quota_bytes = (settings.quota_bytes > 0).then_some(settings.quota_bytes);
         cameras.push(CameraFootage {
             camera_id: camera.id.as_uuid(),
             name: camera.name,
             kept_bytes: continuous.bytes.saturating_add(event.bytes),
-            quota_bytes: (settings.quota_bytes > 0).then_some(settings.quota_bytes),
+            held_bytes,
+            quota_bytes,
             bytes_per_day: continuous
                 .per_day
                 .zip(event.per_day)
                 .map(|(continuous, event)| continuous + event),
             quota_forecast: forecast.quota_forecast().map(|f| present(f, now)),
+            warnings: quota_bytes
+                .filter(|quota| held_bytes > *quota)
+                .map(|_| FootageWarning::HeldExceedsQuota)
+                .into_iter()
+                .collect(),
         });
     }
 
@@ -238,7 +246,12 @@ async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<P
 /// Both the quota and disk pressure delete oldest first, the quota taking
 /// events only once no continuous footage is left. So continuous footage
 /// that reaches back to `start` shows neither tier was cut short, and event
-/// footage that does speaks for itself alone.
+/// footage that does speaks for itself alone. Held chunks show nothing:
+/// they stay whatever is deleted around them (adr/0064).
+///
+/// The quota counts held footage tiered `discard`, which only its hold
+/// keeps, so it is added to the continuous bytes; it is no growth, since
+/// nothing more of it is kept.
 fn kept_bytes(
     tiers: &[TierUsage],
     policy: &Policy,
@@ -246,21 +259,27 @@ fn kept_bytes(
     until: Timestamp,
 ) -> (TierBytes, TierBytes) {
     let observed = until.duration_since(start);
-    let reaches_back =
-        |t: &TierUsage| t.oldest_ended_at.duration_since(start) <= observed / GROWTH_START_FRACTION;
+    let reaches_back = |t: &TierUsage| {
+        t.oldest_unheld_at
+            .is_some_and(|at| at.duration_since(start) <= observed / GROWTH_START_FRACTION)
+    };
+    // Held footage from before `start` and nothing else reads as no footage
+    // does: the camera records none of the tier.
+    let idle = |t: &TierUsage| t.oldest_unheld_at.is_none() && t.window_bytes == 0;
     let growth = |added: u64, whole: bool| {
         (whole && observed >= GROWTH_MIN).then(|| per_day(added, observed))
     };
     if matches!(policy, Policy::Unreadable) {
         let sum = |of: fn(&TierUsage) -> u64| tiers.iter().map(of).fold(0, u64::saturating_add);
-        let whole = tiers.is_empty() || tiers.iter().any(reaches_back);
+        let whole = tiers.iter().all(idle) || tiers.iter().any(reaches_back);
         let all = TierBytes {
             bytes: sum(|t| t.bytes),
+            held: sum(|t| t.held_bytes),
             per_day: growth(sum(|t| t.window_bytes), whole),
         };
         let none = TierBytes {
-            bytes: 0,
             per_day: Some(0.0),
+            ..TierBytes::default()
         };
         return (all, none);
     }
@@ -268,18 +287,23 @@ fn kept_bytes(
     let bytes = |usage: Option<&TierUsage>, untouched: bool| {
         usage.map_or_else(
             || TierBytes {
-                bytes: 0,
                 per_day: growth(0, true),
+                ..TierBytes::default()
             },
             |t| TierBytes {
                 bytes: t.bytes,
-                per_day: growth(t.window_bytes, untouched || reaches_back(t)),
+                held: t.held_bytes,
+                per_day: growth(t.window_bytes, untouched || idle(t) || reaches_back(t)),
             },
         )
     };
     let continuous = find(ChunkTier::Continuous);
+    let discarded = find(ChunkTier::Discard).map_or(0, |t| t.held_bytes);
+    let mut kept = bytes(continuous, false);
+    kept.bytes = kept.bytes.saturating_add(discarded);
+    kept.held = kept.held.saturating_add(discarded);
     (
-        bytes(continuous, false),
+        kept,
         bytes(find(ChunkTier::Event), continuous.is_some_and(reaches_back)),
     )
 }

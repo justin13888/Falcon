@@ -28,21 +28,22 @@ struct Tier {
     bytes: f64,
     /// Bytes added a day.
     growth: f64,
-    /// The most it holds once expiry keeps pace with recording; infinite
-    /// when kept forever.
+    /// The most it holds once expiry keeps pace with recording, on top of
+    /// what a hold keeps from expiring; infinite when kept forever.
     settles_at: f64,
 }
 
 impl Tier {
     #[allow(clippy::cast_precision_loss)]
-    fn new(bytes: u64, growth: f64, keep_days: u32) -> Self {
+    fn new(kept: TierBytes, keep_days: u32) -> Self {
+        let growth = kept.per_day.unwrap_or(0.0);
         Self {
-            bytes: bytes as f64,
+            bytes: kept.bytes as f64,
             growth,
             settles_at: if keep_days == 0 {
                 f64::INFINITY
             } else {
-                growth * f64::from(keep_days)
+                growth * f64::from(keep_days) + kept.held as f64
             },
         }
     }
@@ -71,6 +72,8 @@ pub(super) struct Footage {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct TierBytes {
     pub bytes: u64,
+    /// The part of `bytes` under a hold, which never expires (adr/0064).
+    pub held: u64,
     pub per_day: Option<f64>,
 }
 
@@ -88,10 +91,9 @@ impl Footage {
         } else {
             settings.continuous_days.max(settings.event_days)
         };
-        let tier = |t: TierBytes, days| Tier::new(t.bytes, t.per_day.unwrap_or(0.0), days);
         Self {
-            continuous: tier(continuous, settings.continuous_days),
-            event: tier(event, event_days),
+            continuous: Tier::new(continuous, settings.continuous_days),
+            event: Tier::new(event, event_days),
             quota: (settings.quota_bytes > 0).then_some(settings.quota_bytes as f64),
             observed: continuous.per_day.is_some() && event.per_day.is_some(),
         }
@@ -190,6 +192,7 @@ mod tests {
     fn tier(bytes: u64, per_day: u64) -> TierBytes {
         TierBytes {
             bytes,
+            held: 0,
             per_day: Some(per_day as f64),
         }
     }
@@ -223,6 +226,23 @@ mod tests {
         assert_fills(kept(30).quota_forecast(), 4.0);
     }
 
+    /// Held footage never expires, so a camera settles that much higher: a
+    /// week at 5 GB a day fits a 40 GB quota alone, but not beside 10 GB
+    /// held.
+    #[test]
+    fn held_footage_stays_on_top_of_the_day_window() {
+        let forecast = |held| {
+            let kept = TierBytes {
+                held: held * GB,
+                ..tier(10 * GB, 5 * GB)
+            };
+            Footage::new(kept, tier(0, 0), &settings(7, 7, 40 * GB)).quota_forecast()
+        };
+        assert_eq!(forecast(0), Some(Forecast::Stable));
+        assert_eq!(forecast(4), Some(Forecast::Stable));
+        assert_fills(forecast(10), 6.0);
+    }
+
     /// Continuous footage settles at 2 GB; event footage goes on for its
     /// own, longer window, or for ever when either window is.
     #[test]
@@ -237,7 +257,11 @@ mod tests {
     fn a_reached_quota_is_full_and_an_unmeasured_camera_unknown() {
         let new = TierBytes::default();
         let at = |bytes, per_day| {
-            let continuous = TierBytes { bytes, per_day };
+            let continuous = TierBytes {
+                bytes,
+                per_day,
+                held: 0,
+            };
             Footage::new(continuous, new, &settings(0, 0, GB)).quota_forecast()
         };
         assert_eq!(at(GB, None), Some(Forecast::Full));
@@ -275,6 +299,7 @@ mod tests {
             let kept = TierBytes {
                 bytes,
                 per_day: None,
+                held: 0,
             };
             Footage::new(kept, tier(0, 0), &settings(0, 0, quota))
         };

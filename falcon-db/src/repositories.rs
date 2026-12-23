@@ -24,6 +24,7 @@ mod data_key;
 mod detection;
 mod face;
 mod grant;
+mod hold;
 mod journal;
 mod recording;
 mod replication;
@@ -54,6 +55,7 @@ pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use grant::{GrantRepo, SqlxGrantRepo};
+pub use hold::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use replication::{
@@ -98,6 +100,8 @@ pub use detection::MockDetectionRepo;
 pub use face::MockFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use grant::MockGrantRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use hold::MockHoldRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use journal::MockEventJournalRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -156,6 +160,8 @@ pub struct Repositories {
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
     pub reviews: Arc<dyn ReviewRepo>,
+    /// Footage nothing may delete (adr/0064).
+    pub holds: Arc<dyn HoldRepo>,
     pub users: Arc<dyn UserRepo>,
     pub grants: Arc<dyn GrantRepo>,
     pub sessions: Arc<dyn SessionRepo>,
@@ -194,6 +200,7 @@ impl Repositories {
             audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
             journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
             reviews: Arc::new(SqlxReviewRepo::new(pool.clone())),
+            holds: Arc::new(SqlxHoldRepo::new(pool.clone())),
             users: Arc::new(SqlxUserRepo::new(pool.clone())),
             grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
             sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),

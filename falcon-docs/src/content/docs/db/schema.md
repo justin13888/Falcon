@@ -492,6 +492,15 @@ storage_key)`): `op` (`copy`/`delete`), `backfill`, `queued_at`,
 `version` and `last_error`. Replacing an operation raises `version`, so an
 attempt already running cannot settle the newer one.
 
+### Migration 0021 — retention holds
+
+`0021_retention_holds.sql` (adr/0064, [stream/retention](../stream/retention.md))
+adds `retention_holds`: `camera_id`, then either `review_item_id` or a range
+(`started_at`, `ended_at`), `created_by` and `created_at`. A held review
+item's span is read from `review_items` at each check, never copied. The row
+an export job writes also sets `export_id` and `expires_at`, the end of the
+lease the job renews. `CHECK`s keep each pair together.
+
 ### Migration 0022 — stills
 
 `0022_stills.sql` (adr/0065, [cv/pipeline](../cv/pipeline.md)) adds
@@ -514,6 +523,8 @@ The row is written before its object and deleted after it.
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
+| `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
+| `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |

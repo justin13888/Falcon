@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
 
+use super::hold::held_chunk;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::row::DbRow;
@@ -22,8 +23,12 @@ pub struct TierUsage {
     pub bytes: u64,
     /// The part of `bytes` in chunks that ended in the asked window.
     pub window_bytes: u64,
-    /// When the oldest of these chunks ended.
-    pub oldest_ended_at: Timestamp,
+    /// The part of `bytes` in chunks a retention hold pins (adr/0064).
+    pub held_bytes: u64,
+    /// When the oldest of these chunks no hold pins ended; `None` when all
+    /// are held. A held chunk outlives what retention deletes around it, so
+    /// its age says nothing about the rest.
+    pub oldest_unheld_at: Option<Timestamp>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -45,12 +50,17 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError>;
     /// Chunks still open: at boot, the ones a crash left behind.
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
-    /// Every camera's sealed chunks, oldest end first: the disk-pressure
-    /// eviction's feed.
+    /// Whether an active retention hold pins the chunk (adr/0064): asked
+    /// just before each deletion, since the feeds below were read earlier.
+    async fn is_held(&self, key: &str) -> Result<bool, DbError>;
+    /// Every camera's sealed chunks no retention hold pins (adr/0064),
+    /// oldest end first: the disk-pressure eviction's feed.
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
     /// One camera's sealed chunks of `tier` that ended before
     /// `ended_before`, oldest end first: retention's feed for tiering
-    /// (`Pending`) and for each tier's expiry (adr/0044).
+    /// (`Pending`) and for each tier's expiry (adr/0044). A chunk a
+    /// retention hold pins is left out of an expiry feed, but tiered like
+    /// any other, so it counts towards the quota (adr/0064).
     async fn list_sealed_in_tier(
         &self,
         camera_id: CameraId,
@@ -79,8 +89,9 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// The bytes of the camera's tiered chunks: what its quota counts. A
     /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
-    /// Every camera's sealed bytes by tier, and how many of them ended in
-    /// `(after, until]`, and its oldest: what storage forecasts are made from (adr/0060).
+    /// Every camera's sealed bytes by tier, how many of them ended in
+    /// `(after, until]` and how many are held, and its oldest unheld: what
+    /// storage forecasts are made from (adr/0060, adr/0064).
     /// Reads every chunk row.
     async fn usage_by_tier(
         &self,
@@ -89,7 +100,8 @@ pub trait ChunkRepo: Send + Sync + 'static {
     ) -> Result<Vec<TierUsage>, DbError>;
     /// The camera's tiered chunks in quota-eviction order: every non-event
     /// chunk oldest end first, then the event chunks oldest end first. A
-    /// chunk awaiting its tier is never a candidate (adr/0044).
+    /// chunk awaiting its tier, or pinned by a retention hold, is never a
+    /// candidate (adr/0044, adr/0064).
     async fn list_quota_candidates(
         &self,
         camera_id: CameraId,
@@ -203,14 +215,29 @@ impl ChunkRepo for SqlxChunkRepo {
         .collect())
     }
 
+    #[instrument(skip(self), fields(key))]
+    async fn is_held(&self, key: &str) -> Result<bool, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query(concat!(
+            "SELECT storage_key FROM chunks WHERE storage_key = $1 AND ",
+            held_chunk!("$2")
+        ))
+        .bind(key)
+        .bind(SqlTimestamp(Timestamp::now()))
+        .fetch_optional(p)
+        .await?
+        .is_some()))
+    }
+
     #[instrument(skip(self), fields(limit))]
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError> {
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM chunks WHERE state = 'sealed' \
-             ORDER BY ended_at ASC LIMIT $1"
+            " FROM chunks WHERE state = 'sealed' AND NOT ",
+            held_chunk!("$1"),
+            " ORDER BY ended_at ASC LIMIT $2"
         ))
+        .bind(SqlTimestamp(Timestamp::now()))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?
@@ -232,11 +259,14 @@ impl ChunkRepo for SqlxChunkRepo {
             columns!(),
             " FROM chunks \
              WHERE camera_id = $1 AND state = 'sealed' AND tier = $2 AND ended_at < $3 \
-             ORDER BY ended_at ASC LIMIT $4"
+             AND (tier = 'pending' OR NOT ",
+            held_chunk!("$4"),
+            ") ORDER BY ended_at ASC LIMIT $5"
         ))
         .bind(camera_id.to_string())
         .bind(tier.as_str())
         .bind(SqlTimestamp(ended_before))
+        .bind(SqlTimestamp(Timestamp::now()))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?
@@ -324,14 +354,19 @@ impl ChunkRepo for SqlxChunkRepo {
         after: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<TierUsage>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT camera_id, tier, CAST(SUM(size_bytes) AS BIGINT) AS bytes, \
              CAST(SUM(CASE WHEN ended_at > $1 AND ended_at <= $2 THEN size_bytes ELSE 0 END) \
-             AS BIGINT) AS window_bytes, MIN(ended_at) AS oldest_ended_at \
-             FROM chunks WHERE state = 'sealed' GROUP BY camera_id, tier"
-        )
+             AS BIGINT) AS window_bytes, \
+             CAST(SUM(CASE WHEN held THEN size_bytes ELSE 0 END) AS BIGINT) AS held_bytes, \
+             MIN(CASE WHEN held THEN NULL ELSE ended_at END) AS oldest_unheld_at \
+             FROM (SELECT camera_id, tier, size_bytes, ended_at, ",
+            held_chunk!("$3"),
+            " AS held FROM chunks WHERE state = 'sealed') AS c GROUP BY camera_id, tier"
+        ))
         .bind(SqlTimestamp(after))
         .bind(SqlTimestamp(until))
+        .bind(SqlTimestamp(Timestamp::now()))
         .fetch_all(p)
         .await?
         .iter()
@@ -349,9 +384,12 @@ impl ChunkRepo for SqlxChunkRepo {
             "SELECT ",
             columns!(),
             " FROM chunks WHERE camera_id = $1 AND state = 'sealed' AND tier <> 'pending' \
-             ORDER BY CASE WHEN tier = 'event' THEN 1 ELSE 0 END ASC, ended_at ASC LIMIT $2"
+             AND NOT ",
+            held_chunk!("$2"),
+            " ORDER BY CASE WHEN tier = 'event' THEN 1 ELSE 0 END ASC, ended_at ASC LIMIT $3"
         ))
         .bind(camera_id.to_string())
+        .bind(SqlTimestamp(Timestamp::now()))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?
@@ -399,7 +437,10 @@ fn row_to_usage(row: &impl DbRow) -> Result<TierUsage, DbError> {
         tier: parse_tier(row)?,
         bytes: bytes("bytes")?,
         window_bytes: bytes("window_bytes")?,
-        oldest_ended_at: row.column::<SqlTimestamp>("oldest_ended_at")?.0,
+        held_bytes: bytes("held_bytes")?,
+        oldest_unheld_at: row
+            .column::<Option<SqlTimestamp>>("oldest_unheld_at")?
+            .map(|t| t.0),
     })
 }
 
@@ -429,11 +470,16 @@ mod tests {
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
+    use crate::repositories::hold::{Hold, HoldRepo, SqlxHoldRepo};
     use crate::repositories::recording::{RecordingRepo, SqlxRecordingRepo};
+    use crate::repositories::review::{ReviewRepo, SqlxReviewRepo};
     use crate::repositories::segment::{SegmentRepo, SqlxSegmentRepo};
     use crate::testing::contract_tests;
     use crate::types::{Camera, Segment};
-    use falcon_core::{CameraState, SegmentId};
+    use falcon_core::{
+        CameraState, ClipRange, ExportId, HoldId, ReviewItemId, ReviewItemRow, ReviewSeverity,
+        SegmentId,
+    };
 
     contract_tests!(
         open_seal_get_round_trip,
@@ -443,6 +489,7 @@ mod tests {
         late_motion_marks_only_pending_sealed_chunks_ending_after_it,
         quota_counts_tiered_bytes_and_evicts_events_last,
         usage_is_split_by_camera_and_tier_and_windowed_by_end,
+        held_chunks_leave_every_deletion_feed,
         delete_cascades_to_the_fragment_index,
     );
 
@@ -829,9 +876,12 @@ mod tests {
 
     /// Usage sums each camera's sealed chunks per tier, and its window takes
     /// a chunk by its end, exclusive of the start and inclusive of the end.
+    /// Held bytes are counted once however many holds pin them, and the
+    /// oldest is the oldest no hold pins.
     async fn usage_is_split_by_camera_and_tier_and_windowed_by_end(pool: Pool) {
         let (pool, cam, rec) = setup(pool).await;
         let (_, other, other_rec) = setup(pool.clone()).await;
+        let holds = SqlxHoldRepo::new(pool.clone());
         let repo = SqlxChunkRepo::new(pool);
         let base = Timestamp::now() - SignedDuration::from_hours(1);
         let min = |m: i64| base + SignedDuration::from_mins(m);
@@ -849,23 +899,187 @@ mod tests {
         sealed(&repo, (other, other_rec), 0, min(1), 7, false).await;
         repo.open(&chunk(cam, rec, 9, min(9))).await.unwrap();
 
-        let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
-        usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+        let usage = || async {
+            let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
+            usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+            usage
+        };
         let row = |camera_id, tier, bytes, window_bytes, oldest| TierUsage {
             camera_id,
             tier,
             bytes,
             window_bytes,
-            oldest_ended_at: min(oldest),
+            held_bytes: 0,
+            oldest_unheld_at: Some(min(oldest)),
         };
         assert_eq!(
-            usage,
+            usage().await,
             [
                 row(cam, ChunkTier::Event, 1_000, 0, 4),
                 row(cam, ChunkTier::Continuous, 111, 110, 1),
                 row(other, ChunkTier::Pending, 7, 7, 2),
             ]
         );
+
+        // Chunk 0 held twice over, and all of the event footage.
+        for second in [30, 30, 210] {
+            let at = base + SignedDuration::from_secs(second);
+            holds
+                .create(&Hold {
+                    id: HoldId::new(),
+                    camera_id: cam,
+                    review_item_id: None,
+                    from: at,
+                    to: Some(at),
+                    created_by: "user:a".into(),
+                    created_at: base,
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            usage().await,
+            [
+                TierUsage {
+                    held_bytes: 1_000,
+                    oldest_unheld_at: None,
+                    ..row(cam, ChunkTier::Event, 1_000, 0, 4)
+                },
+                TierUsage {
+                    held_bytes: 1,
+                    ..row(cam, ChunkTier::Continuous, 111, 110, 2)
+                },
+                row(other, ChunkTier::Pending, 7, 7, 2),
+            ]
+        );
+    }
+
+    /// A hold takes each chunk it touches out of every feed retention
+    /// deletes from, while it is still tiered and counted. It holds on its
+    /// own camera only, an open review item's to no end, an export's until
+    /// its lease ends.
+    async fn held_chunks_leave_every_deletion_feed(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
+        let (_, other, other_rec) = setup(pool.clone()).await;
+        let repo = SqlxChunkRepo::new(pool.clone());
+        let holds = SqlxHoldRepo::new(pool.clone());
+        let now = Timestamp::now();
+        let base = now - SignedDuration::from_hours(1);
+        let min = |m: i64| base + SignedDuration::from_mins(m);
+        // Chunk n spans [2n, 2n + 1], so no two touch.
+        let mut c = Vec::new();
+        for n in 0..5u32 {
+            c.push(sealed(&repo, (cam, rec), n, min(i64::from(n) * 2), 1, false).await);
+        }
+        let elsewhere = sealed(&repo, (other, other_rec), 0, min(2), 1, false).await;
+
+        // What each feed lists of the camera's chunks, which must agree.
+        let free = || {
+            let (repo, c) = (repo.clone(), c.clone());
+            async move {
+                let of = |listed: Vec<Chunk>| -> Vec<bool> {
+                    c.iter()
+                        .map(|c| listed.iter().any(|l| l.storage_key == c.storage_key))
+                        .collect()
+                };
+                for c in &c {
+                    repo.set_tier(&c.storage_key, ChunkTier::Pending)
+                        .await
+                        .unwrap();
+                }
+                let tiering = repo
+                    .list_sealed_in_tier(cam, ChunkTier::Pending, now, 10)
+                    .await
+                    .unwrap();
+                assert_eq!(of(tiering), [true; 5], "every chunk is tiered");
+                for c in &c {
+                    repo.set_tier(&c.storage_key, ChunkTier::Continuous)
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(repo.tiered_bytes(cam).await.unwrap(), 5);
+                let evictable = of(repo.list_oldest_sealed(10).await.unwrap());
+                let expired = repo
+                    .list_sealed_in_tier(cam, ChunkTier::Continuous, now, 10)
+                    .await
+                    .unwrap();
+                assert_eq!(of(expired), evictable);
+                let quota = repo.list_quota_candidates(cam, 10).await.unwrap();
+                assert_eq!(of(quota), evictable);
+                for (c, &free) in c.iter().zip(&evictable) {
+                    assert_eq!(repo.is_held(&c.storage_key).await.unwrap(), !free);
+                }
+                evictable
+            }
+        };
+        assert_eq!(free().await, [true; 5]);
+
+        // From inside chunk 1 to the instant chunk 2 starts.
+        let secs = SignedDuration::from_secs;
+        let range = Hold {
+            id: HoldId::new(),
+            camera_id: cam,
+            review_item_id: None,
+            from: min(2) + secs(30),
+            to: Some(min(4)),
+            created_by: "user:a".into(),
+            created_at: now,
+        };
+        holds.create(&range).await.unwrap();
+        assert_eq!(free().await, [true, false, false, true, true]);
+        assert!(!repo.is_held(&elsewhere.storage_key).await.unwrap());
+        assert!(!repo.is_held("nope").await.unwrap());
+
+        let mut item = ReviewItemRow {
+            id: ReviewItemId::new(),
+            camera_id: cam,
+            severity: ReviewSeverity::Alert,
+            started_at: min(6) + secs(30),
+            ended_at: None,
+            labels: Vec::new(),
+            zones: Vec::new(),
+            recording_id: None,
+            segment_id: None,
+            acknowledged_at: None,
+            bookmarked_at: None,
+            false_positive_at: Some(now),
+        };
+        let reviews = SqlxReviewRepo::new(pool);
+        reviews.upsert(&item).await.unwrap();
+        let held_item = Hold {
+            id: HoldId::new(),
+            review_item_id: Some(item.id),
+            ..range.clone()
+        };
+        holds.create(&held_item).await.unwrap();
+        assert_eq!(free().await, [true, false, false, false, false]);
+        item.ended_at = Some(min(6) + secs(40));
+        reviews.upsert(&item).await.unwrap();
+        assert_eq!(free().await, [true, false, false, false, true]);
+
+        // Releasing one leaves the other.
+        holds.delete(range.id).await.unwrap();
+        assert_eq!(free().await, [true, true, true, false, true]);
+        holds.delete(held_item.id).await.unwrap();
+
+        let export = ExportId::new();
+        let clip = ClipRange {
+            camera_id: cam,
+            from: min(0),
+            to: min(1),
+        };
+        let hour = SignedDuration::from_hours(1);
+        holds
+            .hold_export(export, clip, "user:a", now + hour)
+            .await
+            .unwrap();
+        assert_eq!(free().await, [false, true, true, true, true]);
+        holds.renew_exports(&[export], now - hour).await.unwrap();
+        assert_eq!(free().await, [true; 5], "the lease lapsed");
+        holds.renew_exports(&[export], now + hour).await.unwrap();
+        assert_eq!(free().await, [false, true, true, true, true]);
+        holds.release_export(export).await.unwrap();
+        assert_eq!(free().await, [true; 5]);
     }
 
     /// Deleting a chunk deletes its fragment rows with it.

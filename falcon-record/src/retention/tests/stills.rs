@@ -164,3 +164,37 @@ async fn a_still_whose_object_never_arrived_is_forgotten() {
     sweeper.sweep_at(now()).await.unwrap();
     assert!(!f.has(&still).await);
 }
+
+/// A held event keeps its footage and its pictures (adr/0064).
+#[tokio::test]
+async fn a_hold_keeps_stills_until_it_is_released() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let sweeper = f
+        .sweeper(vec![(cam.0, settings(RecordingMode::Continuous, 7, 30))])
+        .with_stills(f.stills());
+    let old = now() - days(40);
+    f.sealed(cam, 1, old).await;
+    let snapshot = f.still(cam.0, StillKind::Snapshot, old, old).await;
+    let preview = f.still(cam.0, StillKind::Preview, old - mins(3), old).await;
+    let holds = SqlxHoldRepo::new(f.pool.clone());
+    let hold = Hold {
+        id: HoldId::new(),
+        camera_id: cam.0,
+        review_item_id: None,
+        from: old - mins(1),
+        to: Some(old),
+        created_by: "user:a".into(),
+        created_at: now(),
+    };
+    holds.create(&hold).await.unwrap();
+
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(f.has(&snapshot).await);
+    assert!(f.has(&preview).await);
+
+    holds.delete(hold.id).await.unwrap();
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(!f.has(&snapshot).await);
+    assert!(!f.has(&preview).await);
+}

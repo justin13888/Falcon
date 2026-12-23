@@ -55,6 +55,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /version` | main | `version` | **none, deliberately** | `200` JSON `{version, revision, license, sourceUrl}`. Falcon is AGPL-3.0-only and is reached over a network, so licence section 13 owes every remote user the Corresponding Source of the version they are talking to; an offer that first demands credentials is not an offer. Carries a version, a build revision (`null` unless the build set `FALCON_GIT_SHA`), a licence identifier and a URL — no configuration, no camera, no deployment detail |
 | `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0060) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
+| `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
@@ -187,7 +188,11 @@ its day window's worth, then stays level, so a store in its steady state is
 | `unknown` | under two hours of history, or the footage held does not reach back over the measured day, so some may have been deleted; for the disk, of any camera not already held by its quota |
 | `stable` | the limit is not reached within a year |
 | `fills` | it is reached at `fills_at` |
-| `full` | it is reached: the oldest footage is being deleted, or, on a disk with `storage.disk_evict_enabled = false`, the disk goes on filling |
+| `full` | it is reached: the oldest footage no hold keeps is being deleted, or, on a disk with `storage.disk_evict_enabled = false`, the disk goes on filling |
+
+Footage under a retention hold (`held_bytes`) counts towards the quota and
+never expires, so a camera settles that much higher (adr/0064). When it
+alone exceeds the quota, the camera's `warnings` has `held_exceeds_quota`.
 
 The disk's limit is `storage.disk_min_free_bytes`, where eviction starts
 unless disabled, not zero. Retention skips a camera whose recording settings

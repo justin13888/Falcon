@@ -6,12 +6,14 @@ use std::collections::HashMap;
 
 use bytes::Bytes;
 use falcon_core::{
-    CameraId, ClockTime, RecordingId, RecordingMode, RecordingSchedule, ReviewItemId,
-    ReviewItemRow, ReviewSeverity, ScheduleWindow, SegmentId, UtcOffset, Weekday,
+    CameraId, ClipRange, ClockTime, ExportId, HoldId, RecordingId, RecordingMode,
+    RecordingSchedule, ReviewItemId, ReviewItemRow, ReviewSeverity, ScheduleWindow, SegmentId,
+    UtcOffset, Weekday,
 };
 use falcon_db::{
-    CameraRepo, ChunkState, Pool, RecordingRepo, Segment, SegmentRepo, SqlxCameraRepo,
-    SqlxChunkRepo, SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo,
+    CameraRepo, ChunkState, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
+    SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxReviewRepo,
+    SqlxSegmentRepo,
 };
 use falcon_storage::{ContentType, OpendalStorage};
 
@@ -680,15 +682,38 @@ async fn quota_promotions_spend_the_budget_and_make_progress() {
     assert_eq!(kept, [false, false, false, true, true], "oldest events go");
 }
 
-/// A chunk repository that counts the quota's candidate listings and
-/// delegates everything to the fixture's.
-struct CountingChunks {
+/// A chunk repository that delegates everything to the fixture's, counting
+/// the quota's candidate listings.
+struct WatchedChunks {
     inner: Arc<dyn ChunkRepo>,
     quota_lists: AtomicUsize,
+    /// A hold to place right after the first deletion listing, so that the
+    /// listing names chunks held by the time they are reached.
+    late_hold: parking_lot::Mutex<Option<(SqlxHoldRepo, Hold)>>,
+}
+
+impl WatchedChunks {
+    fn new(f: &Fixture, late_hold: Option<Hold>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: f.chunks.clone(),
+            quota_lists: AtomicUsize::new(0),
+            late_hold: parking_lot::Mutex::new(
+                late_hold.map(|h| (SqlxHoldRepo::new(f.pool.clone()), h)),
+            ),
+        })
+    }
+
+    async fn listed(&self, chunks: Vec<Chunk>) -> Vec<Chunk> {
+        let late = self.late_hold.lock().take();
+        if let Some((holds, hold)) = late {
+            holds.create(&hold).await.unwrap();
+        }
+        chunks
+    }
 }
 
 #[async_trait::async_trait]
-impl ChunkRepo for CountingChunks {
+impl ChunkRepo for WatchedChunks {
     async fn open(&self, chunk: &Chunk) -> Result<(), falcon_db::DbError> {
         self.inner.open(chunk).await
     }
@@ -707,8 +732,13 @@ impl ChunkRepo for CountingChunks {
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.inner.list_open(limit).await
     }
+    async fn is_held(&self, key: &str) -> Result<bool, falcon_db::DbError> {
+        self.inner.is_held(key).await
+    }
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
-        self.inner.list_oldest_sealed(limit).await
+        Ok(self
+            .listed(self.inner.list_oldest_sealed(limit).await?)
+            .await)
     }
     async fn mark_motion_after(
         &self,
@@ -755,7 +785,9 @@ impl ChunkRepo for CountingChunks {
         limit: u32,
     ) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.quota_lists.fetch_add(1, Ordering::SeqCst);
-        self.inner.list_quota_candidates(camera_id, limit).await
+        Ok(self
+            .listed(self.inner.list_quota_candidates(camera_id, limit).await?)
+            .await)
     }
     async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
         self.inner.delete(key).await
@@ -784,10 +816,7 @@ async fn quota_promotions_rank_within_the_listed_batch() {
         f.review(cam.0, chunk.0.started_at, Some(chunk.0.ended_at))
             .await;
     }
-    let chunks = Arc::new(CountingChunks {
-        inner: f.chunks.clone(),
-        quota_lists: AtomicUsize::new(0),
-    });
+    let chunks = WatchedChunks::new(&f, None);
     let sweeper = RetentionSweeper::new(
         RetentionConfig::new(Duration::from_secs(60)),
         Arc::new(StaticPolicies(vec![(
@@ -1283,4 +1312,329 @@ async fn nothing_is_deleted_from_a_store_that_does_not_match() {
 
     store.adopt().await.unwrap();
     assert!(sweeper.evict_if_pressured().await.unwrap() > 0);
+}
+
+/// Retention holds (adr/0064).
+mod holds {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    impl Fixture {
+        fn holds(&self) -> SqlxHoldRepo {
+            SqlxHoldRepo::new(self.pool.clone())
+        }
+
+        async fn hold(&self, camera_id: CameraId, from: Timestamp, to: Timestamp) -> HoldId {
+            let hold = range_hold(camera_id, from, to);
+            self.holds().create(&hold).await.unwrap();
+            hold.id
+        }
+    }
+
+    fn range_hold(camera_id: CameraId, from: Timestamp, to: Timestamp) -> Hold {
+        Hold {
+            id: HoldId::new(),
+            camera_id,
+            review_item_id: None,
+            from,
+            to: Some(to),
+            created_by: "user:a".into(),
+            created_at: now(),
+        }
+    }
+
+    /// Eviction whose disk never recovers: it takes everything it may.
+    fn evicting(sweeper: RetentionSweeper) -> RetentionSweeper {
+        let bus = Arc::new(falcon_core::BroadcastEventBus::new(64));
+        sweeper.with_eviction(
+            FakePressure::new(0, 0),
+            EvictionConfig {
+                watermark_bytes: 1000,
+                hysteresis_bytes: 0,
+            },
+            HealthSignal::new("storage:disk", bus),
+        )
+    }
+
+    /// Releasing a hold makes its chunks eligible at the very next pass, on
+    /// each path that deletes: the discard tier, a day window, the quota and
+    /// disk pressure.
+    #[tokio::test]
+    async fn a_released_chunk_goes_at_the_next_pass_on_every_path() {
+        let discard = settings(RecordingMode::Events, 0, 0);
+        let expired = settings(RecordingMode::Continuous, 1, 1);
+        let over_quota = RecordingSettings {
+            quota_bytes: 50,
+            ..settings(RecordingMode::Continuous, 0, 0)
+        };
+        for (path, s) in [
+            ("discard", Some(discard)),
+            ("expiry", Some(expired)),
+            ("quota", Some(over_quota)),
+            ("pressure", None),
+        ] {
+            let f = Fixture::new().await;
+            let cam = f.camera().await;
+            let held = f.sealed(cam, 0, now() - days(3)).await;
+            let free = f.sealed(cam, 1, now() - days(2)).await;
+            let hold = f.hold(cam.0, held.0.started_at, held.0.ended_at).await;
+            let pressure = s.is_none();
+            let s = s.unwrap_or_else(RecordingSettings::keep_forever);
+            let sweeper = evicting(f.sweeper(vec![(cam.0, s)]));
+            let pass = || async {
+                if pressure {
+                    sweeper.evict_if_pressured().await.unwrap()
+                } else {
+                    sweeper.sweep_at(now()).await.unwrap().deleted
+                }
+            };
+            assert_eq!(pass().await, 1, "{path}");
+            assert!(!f.exists(&free).await, "{path}");
+            assert_eq!(pass().await, 0, "{path}: nothing left to delete");
+            assert!(f.exists(&held).await, "{path}: held");
+
+            f.holds().delete(hold).await.unwrap();
+            assert_eq!(pass().await, 1, "{path}");
+            assert!(!f.exists(&held).await, "{path}: released");
+        }
+    }
+
+    /// Held bytes count towards the quota: a hold displaces the camera's
+    /// other footage instead of adding to its share.
+    #[tokio::test]
+    async fn held_bytes_count_towards_the_quota() {
+        let f = Fixture::new().await;
+        let cam = f.camera().await;
+        let mut c = Vec::new();
+        for i in 0..4u64 {
+            c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+        }
+        f.hold(cam.0, c[0].0.started_at, c[1].0.ended_at).await;
+        // Four chunks of 100 bytes, two of them held.
+        let s = RecordingSettings {
+            quota_bytes: 300,
+            ..settings(RecordingMode::Continuous, 0, 0)
+        };
+        let report = f.sweeper(vec![(cam.0, s)]).sweep_at(now()).await.unwrap();
+        assert_eq!((report.tiered, report.deleted), (4, 1));
+        let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
+        assert_eq!(kept, [true, true, false, true]);
+    }
+
+    /// A hold placed after a pass listed its chunks still stops the
+    /// deletion of one it has not reached.
+    #[tokio::test]
+    async fn a_hold_placed_after_the_listing_is_honoured() {
+        let f = Fixture::new().await;
+        let cam = f.camera().await;
+        let listed = f.sealed(cam, 0, now() - days(3)).await;
+        let sweeper = f.sweeper(Vec::new());
+        f.hold(cam.0, listed.0.started_at, listed.0.ended_at).await;
+        assert_eq!(sweeper.delete_logged(&listed.0).await, Deletion::Held);
+        assert!(f.exists(&listed).await);
+    }
+
+    /// A chunk the quota pass finds held after listing it is passed over, and
+    /// the pass goes on to the next ones until the camera fits.
+    #[tokio::test]
+    async fn the_quota_pass_goes_on_past_a_chunk_held_since_its_listing() {
+        let f = Fixture::new().await;
+        let cam = f.camera().await;
+        let mut c = Vec::new();
+        for i in 0..4u64 {
+            c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+        }
+        let late = range_hold(cam.0, c[0].0.started_at, c[0].0.ended_at);
+        // Four chunks of 100 bytes: two must go.
+        let s = RecordingSettings {
+            quota_bytes: 200,
+            ..settings(RecordingMode::Continuous, 0, 0)
+        };
+        let mut sweeper = f.sweeper(vec![(cam.0, s)]);
+        let chunks = WatchedChunks::new(&f, Some(late));
+        sweeper.chunks = chunks.clone();
+        let report = sweeper.sweep_at(now()).await.unwrap();
+        assert_eq!(report.deleted, 2, "{report:?}");
+        assert_eq!(chunks.quota_lists.load(Ordering::SeqCst), 1, "one listing");
+        let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
+        assert_eq!(kept, [true, false, false, true]);
+    }
+
+    /// Eviction likewise: the held chunk stays, is not counted as evicted,
+    /// and the rest of the batch still goes.
+    #[tokio::test]
+    async fn eviction_goes_on_past_a_chunk_held_since_its_listing() {
+        // The first batch, of two chunks, clears the target.
+        let mut e = eviction_fixture(FakePressure::new(500, 2000), 1000, 500).await;
+        let oldest = &e.sealed[0].0;
+        let late = range_hold(oldest.camera_id, oldest.started_at, oldest.ended_at);
+        e.sweeper.chunks = WatchedChunks::new(&e.f, Some(late));
+        assert_eq!(e.sweeper.evict_if_pressured().await.unwrap(), 1);
+        let kept: Vec<bool> =
+            futures::future::join_all(e.sealed.iter().map(|s| e.f.exists(s))).await;
+        assert_eq!(kept, [true, false, true, true, true, true]);
+    }
+
+    /// Who holds a span, `at` minutes into the day for `len` of them.
+    #[derive(Debug, Clone, Copy)]
+    enum Holder {
+        Range,
+        Item,
+        /// An item analysis has not closed, so its span has no end.
+        OpenItem,
+        Export,
+    }
+
+    fn holder() -> impl Strategy<Value = Holder> {
+        prop_oneof![
+            Just(Holder::Range),
+            Just(Holder::Item),
+            Just(Holder::OpenItem),
+            Just(Holder::Export),
+        ]
+    }
+
+    fn mode() -> impl Strategy<Value = RecordingMode> {
+        prop_oneof![
+            Just(RecordingMode::Continuous),
+            Just(RecordingMode::Motion),
+            Just(RecordingMode::Events),
+        ]
+    }
+
+    fn tier() -> impl Strategy<Value = ChunkTier> {
+        prop_oneof![
+            Just(ChunkTier::Pending),
+            Just(ChunkTier::Discard),
+            Just(ChunkTier::Continuous),
+            Just(ChunkTier::Event),
+        ]
+    }
+
+    proptest! {
+        // Each case is a database of its own.
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Whatever the tiers, windows, quota and holds, no sweep and no
+        /// eviction deletes a chunk an active hold touches, while a disk
+        /// that stays full takes every other one; and once the holds are
+        /// released, those go too.
+        #[test]
+        fn no_pass_deletes_a_held_chunk(
+            // Minute `i` of a day three days ago, of one of two cameras.
+            chunks in proptest::collection::vec((any::<bool>(), tier(), any::<bool>()), 1..12),
+            holds in proptest::collection::vec(
+                (any::<bool>(), holder(), 0i64..720, 0i64..240), 0..5),
+            mode in mode(),
+            (continuous_days, event_days) in (0u32..5, 0u32..5),
+            quota_bytes in 0u64..800,
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let f = Fixture::new().await;
+                let cams = [f.camera().await, f.camera().await];
+                let secs = SignedDuration::from_secs;
+                let day = now() - days(3);
+                let mut seeded = Vec::new();
+                for (i, &(cam, tier, motion)) in (0u64..).zip(&chunks) {
+                    let ended_at = day + mins(i as i64 + 1);
+                    let c = f
+                        .chunk(cams[usize::from(cam)], i, ended_at, ChunkState::Sealed, motion)
+                        .await;
+                    f.chunks.set_tier(&c.0.storage_key, tier).await.unwrap();
+                    seeded.push(c);
+                }
+                // The spans held, an open one to no end.
+                let mut spans = Vec::new();
+                let (mut created, mut exports) = (Vec::new(), Vec::new());
+                for &(cam, holder, at, len) in &holds {
+                    let camera_id = cams[usize::from(cam)].0;
+                    let (from, to) = (day + secs(at), day + secs(at + len));
+                    let end = (!matches!(holder, Holder::OpenItem)).then_some(to);
+                    match holder {
+                        Holder::Range => created.push(f.hold(camera_id, from, to).await),
+                        Holder::Item | Holder::OpenItem => {
+                            let item = ReviewItemRow {
+                                id: ReviewItemId::new(),
+                                camera_id,
+                                severity: ReviewSeverity::Alert,
+                                started_at: from,
+                                ended_at: end,
+                                labels: Vec::new(),
+                                zones: Vec::new(),
+                                recording_id: None,
+                                segment_id: None,
+                                acknowledged_at: None,
+                                bookmarked_at: None,
+                                // Not event footage: only the hold keeps it.
+                                false_positive_at: Some(now()),
+                            };
+                            f.reviews.upsert(&item).await.unwrap();
+                            let hold = Hold {
+                                id: HoldId::new(),
+                                camera_id,
+                                review_item_id: Some(item.id),
+                                from,
+                                to: end,
+                                created_by: "user:a".into(),
+                                created_at: now(),
+                            };
+                            f.holds().create(&hold).await.unwrap();
+                            created.push(hold.id);
+                        }
+                        Holder::Export => {
+                            let export = ExportId::new();
+                            let lease = Timestamp::now() + SignedDuration::from_hours(1);
+                            let range = ClipRange { camera_id, from, to };
+                            f.holds()
+                                .hold_export(export, range, "user:a", lease)
+                                .await
+                                .unwrap();
+                            exports.push(export);
+                        }
+                    }
+                    spans.push((camera_id, from, end));
+                }
+                let held = |c: &Chunk| {
+                    spans.iter().any(|&(camera, from, to)| {
+                        camera == c.camera_id
+                            && from <= c.ended_at
+                            && to.is_none_or(|to| to >= c.started_at)
+                    })
+                };
+
+                let s = RecordingSettings {
+                    quota_bytes,
+                    ..settings(mode, continuous_days, event_days)
+                };
+                let policies = cams.iter().map(|c| (c.0, s.clone())).collect();
+                let sweeper = evicting(f.sweeper(policies));
+                for _ in 0..2 {
+                    sweeper.sweep_at(now()).await.unwrap();
+                    for c in seeded.iter().filter(|c| held(&c.0)) {
+                        assert!(f.exists(c).await, "a sweep deleted held {:?}", c.0);
+                    }
+                }
+                sweeper.evict_if_pressured().await.unwrap();
+                for c in &seeded {
+                    assert_eq!(f.exists(c).await, held(&c.0), "eviction: {:?}", c.0);
+                }
+
+                for id in created {
+                    f.holds().delete(id).await.unwrap();
+                }
+                for export in exports {
+                    f.holds().release_export(export).await.unwrap();
+                }
+                sweeper.evict_if_pressured().await.unwrap();
+                for c in &seeded {
+                    assert!(!f.exists(c).await, "released: {:?}", c.0);
+                }
+            });
+        }
+    }
 }

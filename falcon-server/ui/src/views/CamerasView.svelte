@@ -142,7 +142,7 @@
   async function remove(camera: AdminCamera) {
     if (
       !confirm(
-        `Remove camera "${camera.name}"? Its chain stops; recorded footage stays until retention.`,
+        `Remove camera "${camera.name}"? Its chain stops and its recorded footage is deleted.`,
       )
     ) {
       return;

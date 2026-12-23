@@ -17,6 +17,7 @@ decision {
   "Encoding and storing run on a task per camera behind a queue of 4. A full queue or a failed store drops the still and counts it; analysis never waits."
   "A still is a row in `stills` and an object under `stills/`, sealed under the camera's data key (record 51) whenever footage is. The row is written before its object and deleted after it, so no object is ever unnamed."
   "Snapshots and thumbnails are kept as long as the camera's event footage. A preview is kept while its camera has any footage from its time. A deleted camera's stills are deleted."
+  "A retention hold (record 64) keeps the snapshots and thumbnails of its review item and those its span touches."
   "`GET /api/cameras/{id}/snapshot` decodes the main stream's latest keyframe when asked, applies the masks and stores nothing. One is decoded at a time, and a keyframe's JPEG is reused until the next."
   "An H.265 main stream is refused with 422, which points to the stored stills."
 }

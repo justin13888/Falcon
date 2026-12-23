@@ -10,6 +10,7 @@ use sqlx::{Database, QueryBuilder};
 use tracing::instrument;
 use uuid::Uuid;
 
+use super::hold::held;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::row::DbRow;
@@ -45,13 +46,17 @@ pub trait StillRepo: Send + Sync + 'static {
         offset: u32,
     ) -> Result<Vec<StillRow>, DbError>;
     /// The camera's snapshots and thumbnails that ended before
-    /// `ended_before`, oldest first: retention's feed for their day window.
+    /// `ended_before` and no retention hold pins (adr/0064), oldest first:
+    /// retention's feed for their day window. A hold pins the stills of its
+    /// review item and those its span touches.
     async fn list_event_stills(
         &self,
         camera_id: CameraId,
         ended_before: Timestamp,
         limit: u32,
     ) -> Result<Vec<StillRow>, DbError>;
+    /// Whether a retention hold pins the still now.
+    async fn is_held(&self, id: StillId) -> Result<bool, DbError>;
     /// Previews that ended before `ended_before` whose camera has no
     /// footage left from their time, oldest first.
     async fn list_previews_without_footage(
@@ -90,6 +95,20 @@ macro_rules! select {
                     s.ended_at, s.width, s.height, s.tiles_json, s.storage_key, s.size_bytes
              FROM stills s ",
             $tail
+        )
+    };
+}
+
+/// Whether an active hold pins the still `s`, as SQL. A held item's own
+/// stills are pinned by name too: a frame's time and the item's may differ
+/// by a moment.
+macro_rules! held_still {
+    ($now:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM retention_holds i
+                      WHERE i.review_item_id = s.review_item_id) OR ",
+            held!("s", $now),
+            ")"
         )
     };
 }
@@ -168,19 +187,36 @@ impl StillRepo for SqlxStillRepo {
         ended_before: Timestamp,
         limit: u32,
     ) -> Result<Vec<StillRow>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(select!(
-            "WHERE s.camera_id = $1 AND s.kind IN ('snapshot', 'thumbnail')
-               AND s.ended_at < $2
-             ORDER BY s.ended_at LIMIT $3"
+        on_pool!(self.pool, |p| sqlx::query(concat!(
+            select!(
+                "WHERE s.camera_id = $1 AND s.kind IN ('snapshot', 'thumbnail')
+                   AND s.ended_at < $2 AND NOT "
+            ),
+            held_still!("$3"),
+            " ORDER BY s.ended_at LIMIT $4"
         ))
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(ended_before))
+        .bind(SqlTimestamp(Timestamp::now()))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?
         .iter()
         .map(row_to_still)
         .collect())
+    }
+
+    #[instrument(skip(self), fields(still_id = %id))]
+    async fn is_held(&self, id: StillId) -> Result<bool, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query(concat!(
+            "SELECT s.id FROM stills s WHERE s.id = $1 AND ",
+            held_still!("$2")
+        ))
+        .bind(id.to_string())
+        .bind(SqlTimestamp(Timestamp::now()))
+        .fetch_optional(p)
+        .await?
+        .is_some()))
     }
 
     #[instrument(skip(self))]
@@ -313,12 +349,13 @@ fn row_to_still(row: &impl DbRow) -> Result<StillRow, DbError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use falcon_core::{PreviewTiles, RecordingId};
+    use falcon_core::{HoldId, PreviewTiles, RecordingId, ReviewItemRow, ReviewSeverity};
     use jiff::SignedDuration;
 
     use super::*;
     use crate::repositories::{
-        CameraRepo, ChunkRepo, RecordingRepo, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo,
+        CameraRepo, ChunkRepo, Hold, HoldRepo, RecordingRepo, ReviewRepo, SqlxCameraRepo,
+        SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxReviewRepo,
     };
     use crate::testing::contract_tests;
     use crate::types::{Chunk, ChunkState, ChunkTier};
@@ -327,6 +364,7 @@ mod tests {
         a_still_round_trips_and_deletes,
         list_filters_and_orders_newest_first,
         event_stills_expire_by_camera_and_age,
+        held_event_stills_do_not_expire,
         a_preview_lives_as_long_as_any_footage_it_overlaps,
         stills_of_a_deleted_camera_are_listed,
     );
@@ -495,6 +533,64 @@ mod tests {
         };
         assert_eq!(due(10).await, [older.id, old.id]);
         assert_eq!(due(1).await, [older.id]);
+    }
+
+    /// A held event keeps its pictures (adr/0064), and so does a held range.
+    async fn held_event_stills_do_not_expire(pool: Pool) {
+        let repo = SqlxStillRepo::new(pool.clone());
+        let holds = SqlxHoldRepo::new(pool.clone());
+        let cam = camera(&pool).await;
+        let item = ReviewItemRow {
+            id: ReviewItemId::new(),
+            camera_id: cam,
+            severity: ReviewSeverity::Alert,
+            started_at: at(0),
+            ended_at: Some(at(1)),
+            labels: vec!["person".into()],
+            zones: Vec::new(),
+            recording_id: None,
+            segment_id: None,
+            acknowledged_at: None,
+            bookmarked_at: None,
+            false_positive_at: None,
+        };
+        SqlxReviewRepo::new(pool).upsert(&item).await.unwrap();
+        // The item's snapshot, a moment before the item, and a thumbnail of
+        // another item, inside a held range.
+        let early = at(0) - SignedDuration::from_millis(40);
+        let named = StillRow {
+            review_item_id: Some(item.id),
+            ..still(cam, StillKind::Snapshot, early, early)
+        };
+        let ranged = still(cam, StillKind::Thumbnail, at(10), at(10));
+        let free = still(cam, StillKind::Snapshot, at(20), at(20));
+        for row in [&named, &ranged, &free] {
+            repo.insert(row).await.unwrap();
+        }
+        let hold = |review_item_id, from, to| Hold {
+            id: HoldId::new(),
+            camera_id: cam,
+            review_item_id,
+            from,
+            to: Some(to),
+            created_by: "user:u".into(),
+            created_at: at(0),
+        };
+        let on_item = hold(Some(item.id), at(0), at(1));
+        let on_range = hold(None, at(9), at(11));
+        for hold in [&on_item, &on_range] {
+            holds.create(hold).await.unwrap();
+        }
+        let due = async || ids(repo.list_event_stills(cam, at(30), 9).await.unwrap());
+        assert_eq!(due().await, [free.id]);
+        assert!(repo.is_held(named.id).await.unwrap());
+        assert!(repo.is_held(ranged.id).await.unwrap());
+        assert!(!repo.is_held(free.id).await.unwrap());
+
+        for hold in [on_item, on_range] {
+            holds.delete(hold.id).await.unwrap();
+        }
+        assert_eq!(due().await, [named.id, ranged.id, free.id]);
     }
 
     /// Seed a chunk over `[from, to]`; `to` of `None` leaves it open.

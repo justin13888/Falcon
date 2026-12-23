@@ -1,6 +1,7 @@
 //! Retention of still frames (adr/0065): the part of a sweep that keeps
 //! snapshots and thumbnails as long as their camera's event footage and
-//! previews as long as the footage they show.
+//! previews as long as the footage they show. A retention hold (adr/0064)
+//! keeps its event's stills, and its footage's previews with the footage.
 
 use falcon_core::{CameraId, RecordingSettings, StillRow};
 use falcon_db::{ChunkTier, StillRepo};
@@ -36,7 +37,12 @@ impl RetentionSweeper {
             let expired = stills
                 .list_event_stills(*camera_id, before(now, age), EVENT_STILLS_PER_SWEEP)
                 .await?;
-            deleted += self.delete_stills(stills, expired).await;
+            for still in expired {
+                // Asked again, as for a chunk: a hold may have come since.
+                if !stills.is_held(still.id).await? {
+                    deleted += self.delete_stills(stills, vec![still]).await;
+                }
+            }
         }
         // Footage reaches the database after the frames analysis saw, so
         // neither is judged before a chunk would be.

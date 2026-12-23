@@ -11,6 +11,7 @@ mod cameras;
 mod events;
 mod export;
 mod faces;
+mod holds;
 mod identity;
 mod playback;
 mod review;
@@ -36,6 +37,7 @@ pub use events::{
 };
 pub use export::{CreateExport, Export, ExportStatus};
 pub use faces::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
+pub use holds::{CreateHold, Hold};
 pub use identity::{
     Account, AccountRole, ApiTokenInfo, CameraGrants, ChangePassword, CreateAccount,
     CreateApiToken, CreatedApiToken, CredentialType, Login, LoginSession, LoginTransport, Me,
@@ -53,6 +55,6 @@ pub use settings::{
 pub use stills::{PreviewTiles, Still, StillKind};
 pub use system::{
     AnalysisRate, AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth,
-    DiscoveredCamera, ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast,
-    StorageHealth,
+    DiscoveredCamera, FootageWarning, ForecastOutcome, HealthStatus, Latency, StorageDisk,
+    StorageForecast, StorageHealth,
 };

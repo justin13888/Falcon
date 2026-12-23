@@ -176,7 +176,7 @@ pub struct StorageHealth {
     /// footage goes to object storage.
     pub disks: Vec<StorageDisk>,
     /// Free space (`storage.disk_min_free_bytes`) below which the oldest
-    /// footage is evicted, or, with `storage.disk_evict_enabled` off, the
+    /// footage no hold keeps is evicted, or, with `storage.disk_evict_enabled` off, the
     /// disk goes on filling; null without a disk.
     pub min_free_bytes: Option<u64>,
     /// When the primary disk's free space reaches `min_free_bytes`; null
@@ -218,6 +218,9 @@ pub struct CameraFootage {
     /// recording settings cannot be read: retention skips it, so all its
     /// footage stays and is counted.
     pub kept_bytes: u64,
+    /// The part of `kept_bytes` a hold keeps, a running export's included.
+    /// It counts towards the quota but is never deleted for it.
+    pub held_bytes: u64,
     /// Null when the camera has no quota.
     pub quota_bytes: Option<u64>,
     /// Footage kept a day, measured over the last one. Null until the
@@ -227,6 +230,18 @@ pub struct CameraFootage {
     pub bytes_per_day: Option<f64>,
     /// When `kept_bytes` reaches `quota_bytes`; null without a quota.
     pub quota_forecast: Option<StorageForecast>,
+    /// What needs attention; empty when nothing does.
+    pub warnings: Vec<FootageWarning>,
+}
+
+/// Something about a camera's footage a person should act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum FootageWarning {
+    /// `held_bytes` alone exceed `quota_bytes`. Nothing can bring the camera
+    /// within its quota, and all its other footage is deleted trying: delete
+    /// holds, or raise the quota.
+    HeldExceedsQuota,
 }
 
 /// Where storage is heading at the last day's rate, under the retention
@@ -248,8 +263,8 @@ pub enum ForecastOutcome {
     Stable,
     /// At `fills_at`.
     Fills,
-    /// Already. The oldest footage is deleted to stay within it, except on
-    /// a disk with `storage.disk_evict_enabled` off, which goes on filling.
+    /// Already. The oldest footage no hold keeps is deleted to stay within
+    /// it, except on a disk with `storage.disk_evict_enabled` off, which goes on filling.
     Full,
 }
 

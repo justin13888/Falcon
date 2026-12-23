@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use falcon_api::{
     DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, PROBLEM_BASE, StorageDisks,
 };
-use falcon_core::{BuildInfo, CameraId, EventId, RecordingSettings};
+use falcon_core::{BuildInfo, CameraId, EventId, HoldId, RecordingSettings};
 use falcon_db::{
-    Chunk, ChunkState, ChunkTier, DbError, MockCameraRepo, Role, SystemEventRow,
+    Chunk, ChunkState, ChunkTier, DbError, Hold, MockCameraRepo, Role, SystemEventRow,
     SystemEventSeverity,
 };
 use falcon_storage::DiskMonitor;
@@ -418,6 +418,86 @@ async fn growth_is_unknown_once_retention_may_have_cut_the_day_short() {
         assert_eq!(outcome, expected, "{name}");
     }
     h.client.assert_conformance();
+}
+
+/// Hold what `camera` recorded around `hours` ago.
+async fn hold(h: &Harness, camera: CameraId, hours: i64) {
+    let at = Timestamp::now() - SignedDuration::from_hours(hours);
+    let minute = SignedDuration::from_mins(1);
+    let hold = Hold {
+        id: HoldId::new(),
+        camera_id: camera,
+        review_item_id: None,
+        from: at - minute,
+        to: Some(at + minute),
+        created_by: "user:a".into(),
+        created_at: Timestamp::now(),
+    };
+    h.infra.repos.holds.create(&hold).await.unwrap();
+}
+
+/// Held footage counts towards the quota, whatever its tier, and is warned
+/// about once it alone exceeds it.
+#[tokio::test]
+async fn held_footage_counts_and_warns_past_the_quota() {
+    use ChunkTier::{Continuous, Discard, Event, Pending};
+    let h = Harness::new().await;
+    let over = old_camera(&h, "a-over", 100).await;
+    footage(&h, over, Continuous, 100, 60).await;
+    footage(&h, over, Discard, 100, 41).await;
+    // Neither tiered yet nor held: not counted, and not held.
+    footage(&h, over, Pending, 100, 7).await;
+    footage(&h, over, Discard, 50, 7).await;
+    hold(&h, over, 100).await;
+    let exact = old_camera(&h, "b-exact", 100).await;
+    footage(&h, exact, Event, 100, 100).await;
+    hold(&h, exact, 100).await;
+    let free = old_camera(&h, "c-free", 100).await;
+    footage(&h, free, Continuous, 100, 200).await;
+    let unlimited = old_camera(&h, "d-unlimited", 0).await;
+    footage(&h, unlimited, Continuous, 100, 200).await;
+    hold(&h, unlimited, 100).await;
+
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    for (i, kept, held, warnings) in [
+        (0, 101, 101, serde_json::json!(["held_exceeds_quota"])),
+        (1, 100, 100, serde_json::json!([])),
+        (2, 200, 0, serde_json::json!([])),
+        (3, 200, 200, serde_json::json!([])),
+    ] {
+        let camera = &health["cameras"][i];
+        let name = &camera["name"];
+        assert_eq!(camera["kept_bytes"], kept, "{name}");
+        assert_eq!(camera["held_bytes"], held, "{name}");
+        assert_eq!(camera["warnings"], warnings, "{name}");
+    }
+    for i in 0..3 {
+        let forecast = &health["cameras"][i]["quota_forecast"];
+        assert_eq!(forecast["outcome"], "full");
+    }
+    h.client.assert_conformance();
+}
+
+/// A held chunk outlives what the quota deleted around it, so it never
+/// proves a day whole; on its own it does not hide that nothing is recorded.
+#[tokio::test]
+async fn held_footage_is_no_evidence_of_growth() {
+    use ChunkTier::{Continuous, Event};
+    let h = Harness::new().await;
+    let trimmed = old_camera(&h, "a-trimmed", 1_000_000).await;
+    footage(&h, trimmed, Continuous, 100, 50).await;
+    footage(&h, trimmed, Continuous, 5, 50).await;
+    hold(&h, trimmed, 100).await;
+    // Nothing continuous is recorded any more; the events are.
+    let events = old_camera(&h, "b-events", 1_000_000).await;
+    footage(&h, events, Continuous, 200, 50).await;
+    hold(&h, events, 200).await;
+    footage(&h, events, Event, 100, 50).await;
+    footage(&h, events, Event, 5, 50).await;
+
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    assert!(health["cameras"][0]["bytes_per_day"].is_null());
+    assert_eq!(health["cameras"][1]["bytes_per_day"].as_f64(), Some(50.0));
 }
 
 /// Retention skips a camera whose recording settings it cannot read, so its
