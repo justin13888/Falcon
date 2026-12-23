@@ -1,17 +1,20 @@
 //! Storage wiring: the backend stack, the stores' identity checks
-//! (adr/0061) and the disk monitor.
+//! (adr/0061), off-site replication (adr/0063) and the disk monitor.
 
 use std::sync::Arc;
 
 use falcon_api::StorageDisks;
 use falcon_core::{
-    EventBus, FalconConfig, GracefulShutdown, HealthSignal, StorageBackendConfig, spawn_supervised,
+    Clock, EventBus, FalconConfig, GracefulShutdown, HealthSignal, StorageBackendConfig,
+    spawn_supervised,
 };
 use falcon_db::Repositories;
+use falcon_record::{DbOutbox, ReplicaTarget, Replicator};
 use falcon_storage::{
     ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, GuardedStorage,
     RedundantStorage, Spool, Storage, StorageError, StoreIdentities, StoreRole, StoreStatus,
 };
+use jiff::Timestamp;
 use tokio::task::JoinHandle;
 
 use super::WiringError;
@@ -27,7 +30,7 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 const STORE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The storage stack, seen two ways.
-pub(super) struct StorageStack {
+pub(crate) struct StorageStack {
     /// Whole objects (`/readyz`, retention and orphan deletes and
     /// listings), sealed whole when encryption is on.
     pub storage: Arc<dyn Storage>,
@@ -41,9 +44,11 @@ pub(super) struct StorageStack {
     /// The envelope footage is sealed through, when encryption is on: the
     /// key provisioner makes its data keys a day ahead.
     pub envelope: Option<Arc<Envelope>>,
+    /// The off-site stores [`spawn_replicators`] keeps up to date.
+    pub replicas: Vec<ReplicaTarget>,
 }
 
-pub(super) async fn build_storage(
+pub(crate) async fn build_storage(
     config: &FalconConfig,
     repos: &Repositories,
 ) -> Result<StorageStack, WiringError> {
@@ -70,8 +75,18 @@ pub(super) async fn build_storage(
     }
     let mut replicas = Vec::new();
     for cfg in &config.storage.replicas {
-        replicas.push(guarded(StoreRole::Replica, cfg)?);
+        replicas.push(ReplicaTarget {
+            location: crate::backup::location(cfg)?,
+            storage: guarded(StoreRole::Replica, cfg)?,
+        });
     }
+    // Before anything is stored, so no write is owed to an old set of
+    // targets (adr/0063). A replica no longer configured is owed nothing.
+    let targets: Vec<String> = replicas.iter().map(|r| r.location.clone()).collect();
+    repos
+        .replication
+        .set_targets(&targets, Timestamp::now())
+        .await?;
     let identities = StoreIdentities::new(identities);
     // A refused store is reported and refuses writes; it does not stop the
     // server, which may record to the others (adr/0061).
@@ -79,12 +94,12 @@ pub(super) async fn build_storage(
     let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
         primary
     } else {
-        Arc::new(RedundantStorage::new(
-            primary,
-            fallbacks,
-            replicas,
-            config.storage.fallback_budget,
-        ))
+        let base = RedundantStorage::new(primary, fallbacks, config.storage.fallback_budget);
+        Arc::new(if replicas.is_empty() {
+            base
+        } else {
+            base.with_outbox(Arc::new(DbOutbox::new(repos.replication.clone())))
+        })
     };
     let media = ChunkStore::new(base.clone(), spool(config)).with_identities(identities);
     // One envelope, so footage and credentials share the master key read
@@ -104,6 +119,7 @@ pub(super) async fn build_storage(
             media: Arc::new(media.with_encryption(envelope.clone())),
             sealer,
             envelope: Some(envelope),
+            replicas,
         })
     } else {
         Ok(StorageStack {
@@ -111,6 +127,7 @@ pub(super) async fn build_storage(
             media: Arc::new(media),
             sealer,
             envelope: None,
+            replicas,
         })
     }
 }
@@ -154,6 +171,36 @@ pub(super) fn spawn_store_monitor(
         }
     });
     Some(handle)
+}
+
+/// Start one `replicator` task per off-site target (adr/0063), copying what
+/// it is owed from the raw stack below `media`. Each is a cause of its own on
+/// the `storage:replication` health component.
+pub(crate) fn spawn_replicators(
+    replicas: Vec<ReplicaTarget>,
+    media: &ChunkStore,
+    repos: &Repositories,
+    event_bus: &Arc<dyn EventBus>,
+    clock: &Arc<dyn Clock>,
+    shutdown: &GracefulShutdown,
+) -> Vec<JoinHandle<()>> {
+    let health = Arc::new(HealthSignal::new("storage:replication", event_bus.clone()));
+    let spawn = |target| {
+        let replicator = Arc::new(Replicator::new(
+            target,
+            media.storage().clone(),
+            media.identities().clone(),
+            repos.replication.clone(),
+            health.clone(),
+            clock.clone(),
+        ));
+        let cancel = shutdown.child_token();
+        spawn_supervised("replicator", shutdown.clone(), move || {
+            let (replicator, cancel) = (replicator.clone(), cancel.clone());
+            async move { replicator.run(cancel).await }
+        })
+    };
+    replicas.into_iter().map(spawn).collect()
 }
 
 /// Degrade `health` for each refused store, and recover it for each

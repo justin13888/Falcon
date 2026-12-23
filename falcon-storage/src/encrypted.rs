@@ -51,6 +51,10 @@ impl Storage for EncryptedStorage {
         self.inner.name()
     }
 
+    async fn owe_replicas(&self, key: &StorageKey) -> Result<(), StorageError> {
+        self.inner.owe_replicas(key).await
+    }
+
     #[instrument(skip(self, body))]
     async fn put(
         &self,

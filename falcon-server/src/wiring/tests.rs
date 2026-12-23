@@ -905,6 +905,68 @@ fn database_failure_maps_to_wiring_error() {
     );
 }
 
+/// adr/0063: what the storage stack writes and deletes reaches a configured
+/// replica through the outbox, and a replica taken out of the configuration
+/// is owed nothing more.
+#[tokio::test]
+async fn writes_reach_a_replica_through_the_outbox() {
+    use falcon_core::StorageBackendConfig;
+    use falcon_storage::{ContentType, StorageKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = testkit::ConfigBuilder::in_memory()
+        .storage_filesystem(dir.path().join("segments"))
+        .build();
+    let replica = dir.path().join("replica");
+    config.storage.replicas = vec![StorageBackendConfig::Filesystem {
+        root: replica.clone(),
+    }];
+    let target = format!("fs:{}", replica.display());
+    let repos = Repositories::from_pool(Pool::connect_in_memory_for_tests().await.unwrap());
+    let stack = super::wire_storage::build_storage(&config, &repos)
+        .await
+        .unwrap();
+    let key = StorageKey::new("cameras/c/a.chunk").unwrap();
+    let body = bytes::Bytes::from_static(b"footage");
+    stack
+        .storage
+        .put(&key, body, ContentType::octet_stream())
+        .await
+        .unwrap();
+    assert_eq!(repos.replication.status(&target).await.unwrap().copies, 1);
+
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let shutdown = GracefulShutdown::new();
+    let handles = super::wire_storage::spawn_replicators(
+        stack.replicas,
+        &stack.media,
+        &repos,
+        &bus,
+        &falcon_core::WallClock::shared(),
+        &shutdown,
+    );
+    assert_eq!(handles.len(), 1);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while repos.replication.status(&target).await.unwrap().copies > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "never replicated");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(replica.join("cameras/c/a.chunk").exists());
+    shutdown.trigger();
+    assert_eq!(
+        falcon_core::await_with_timeout(handles, std::time::Duration::from_secs(10)).await,
+        0
+    );
+
+    stack.storage.delete(&key).await.unwrap();
+    assert_eq!(repos.replication.status(&target).await.unwrap().deletes, 1);
+    config.storage.replicas.clear();
+    super::wire_storage::build_storage(&config, &repos)
+        .await
+        .unwrap();
+    assert_eq!(repos.replication.status(&target).await.unwrap().deletes, 0);
+}
+
 /// Issue #72: a server whose primary store belongs to another installation
 /// starts, records to its fallback, writes nothing to the primary, and
 /// reports the store on the bus until it is adopted.

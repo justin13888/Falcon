@@ -102,7 +102,8 @@ error, not an arithmetic wrap. Serialization round-trips to `"<n>s"` when
 the value is a whole number of seconds, otherwise `"<n>ms"`
 (`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
-`storage.orphan_sweep_interval`, `ingest.connect_timeout`,
+`storage.orphan_sweep_interval`, `storage.snapshots.interval`,
+`ingest.connect_timeout`,
 `ingest.read_timeout`, `detection.motion_calibration`,
 `detection.motion_static_time`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
@@ -142,7 +143,7 @@ the proxies that actually front the process
 |---|---|---|
 | `primary` | `{ kind = "filesystem", root = "data/segments" }` | segments are durable iff this write (or a fallback within budget) succeeds |
 | `fallbacks` | `[]` | synchronous fallbacks tried in order when `primary` fails |
-| `replicas` | `[]` | async replicas; failures logged, never block recording |
+| `replicas` | `[]` | off-site copies of all footage and of database snapshots, retried until each replica has them and never blocking recording ([storage/redundancy](storage/redundancy.md)) |
 | `fallback_budget` | `10s` | wall-clock budget for the primary→fallback chain |
 | `encryption` | disabled | at-rest encryption, below |
 | `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk, streamed from the spool file. `2s`–`5m` |
@@ -155,6 +156,16 @@ the proxies that actually front the process
 | `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
 | `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding every camera's `recording` settings, but never a retention hold — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
 | `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | margin above the watermark at which eviction stops |
+
+`[storage.snapshots]`: sealed snapshots of a SQLite database, taken only while
+a replica is configured
+([operations/backup-restore](operations/backup-restore.md)):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | take them. The master key is read from `storage.encryption.key_vault` even with `storage.encryption.enabled = false` |
+| `interval` | `1h` | time between snapshots, at least `1m`. Footage newer than the last one is not indexed after a restore |
+| `keep` | `24` | snapshots kept, at least 1 |
 
 Backend tables are internally tagged with `kind`
 (`falcon-core/src/config.rs:177-197`); `kind()` returns the same strings

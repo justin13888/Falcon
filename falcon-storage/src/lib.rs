@@ -1,10 +1,14 @@
 //! Falcon storage: a backend-agnostic [`Storage`] trait, filesystem and S3
-//! (via `opendal`) implementations, redundant fan-out with synchronous
-//! fallbacks plus best-effort async replicas, envelope encryption under
+//! (via `opendal`) implementations, redundant writes with synchronous
+//! fallbacks and an outbox for off-site replicas, envelope encryption under
 //! per-camera, per-day data keys (adr/0051), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
 //! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
 //! is the database's own before it is written to (adr/0061).
+
+/// Where database snapshots live in a store (adr/0063), beside the footage
+/// under `cameras/`.
+pub const SNAPSHOT_PREFIX: &str = "database/";
 
 mod backend;
 mod chunk;
@@ -27,8 +31,8 @@ pub use credentials::{CameraCredentials, CredentialSealer};
 pub use disk::{DiskMonitor, DiskPressure, DiskSpace, DiskUsage};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{
-    DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation, WrappedDek,
-    rotate, utc_day,
+    DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation,
+    SnapshotCipher, SnapshotPart, WrappedDek, rotate, utc_day,
 };
 pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};
 pub use identity::{
@@ -38,7 +42,7 @@ pub use identity::{
 pub use key_vault::{
     EnvKeyVault, FileKeyVault, KekId, KeyVault, SecretKey, build as build_key_vault,
 };
-pub use redundant::RedundantStorage;
+pub use redundant::{RedundantStorage, ReplicaOutbox};
 pub use storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 
 #[cfg(any(test, feature = "mocks"))]

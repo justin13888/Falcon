@@ -46,9 +46,9 @@ ones most often proposed as features:
   process, disk, and failure domain it is meant to survive; ZFS/Btrfs
   snapshots, LVM, and volume-level backup tooling do not share that
   domain. Falcon's contribution is what only Falcon can provide:
-  encrypted asynchronous replicas of segment objects
-  ([storage/redundancy](storage/redundancy.md)) and a documented restore
-  runbook ([operations/backup-restore](operations/backup-restore.md)).
+  off-site replicas of footage and its SQLite database
+  ([storage/redundancy](storage/redundancy.md)) and the commands to check and
+  restore them ([operations/backup-restore](operations/backup-restore.md)).
 
 ### T2 — Minimal dependencies; every dependency earns its place
 

@@ -24,6 +24,7 @@
 //! Rotating the KEK ([`rotate`]) re-wraps the DEKs and leaves every sealed
 //! payload as it is.
 
+mod backup;
 mod rotate;
 mod store;
 #[cfg(test)]
@@ -42,6 +43,7 @@ use jiff::tz::TimeZone;
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, instrument};
 
+pub use backup::{SnapshotCipher, SnapshotPart};
 pub use rotate::{Rotation, rotate};
 pub use store::{DekId, DekStore, MemoryDekStore, WrappedDek};
 use wrap::{unwrap, wrap};

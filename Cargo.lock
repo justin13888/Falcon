@@ -1592,6 +1592,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1624,6 +1625,7 @@ dependencies = [
  "image",
  "include_dir",
  "jiff 1.0.2",
+ "metrics",
  "parking_lot 0.13.0",
  "rand 0.10.4",
  "reqwest",
@@ -1634,6 +1636,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml 1.2.2+spec-1.1.0",
  "tower",
  "tower-http 0.7.1",
  "tracing",

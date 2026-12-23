@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs, ModelsArgs};
 
+use crate::backup::BackupCommand;
 use crate::keys::KeysCommand;
 use crate::store::StoreCommand;
 
@@ -57,6 +58,11 @@ pub(crate) enum Command {
     /// `falcon store init` begins an empty one in place of a lost one.
     #[command(subcommand)]
     Store(StoreCommand),
+    /// Check and use the off-site replicas (adr/0063): `falcon backup
+    /// verify` compares each with the database, and `falcon backup restore`
+    /// rebuilds a lost server from one.
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// Probe the server's own liveness endpoint (`/livez` on the ops
     /// listener) and exit `0` when it answers 200, nonzero otherwise. Written
     /// for exec-form container `HEALTHCHECK` invocation: the distroless image
