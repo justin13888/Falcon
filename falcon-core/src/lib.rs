@@ -55,7 +55,7 @@ pub use event_bus::{
 };
 pub use export::{
     ClipBody, ClipExporter, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportJob, ExportState,
-    INLINE_CLIP_MAX_SPAN,
+    INLINE_CLIP_MAX_SPAN, Timelapse,
 };
 pub use ids::{
     AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,

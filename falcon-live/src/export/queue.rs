@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use falcon_core::{
     ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, ExportState, PortError,
+    Timelapse,
 };
 use falcon_db::{DbError, HoldRepo};
 use jiff::{SignedDuration, Timestamp};
@@ -276,7 +277,7 @@ impl ExportQueue {
     }
 
     async fn execute(&self, id: ExportId) {
-        let (range, cancelled) = {
+        let (range, timelapse, cancelled) = {
             let mut state = self.state.lock();
             let Some(entry) = state.jobs.get_mut(&id) else {
                 return;
@@ -285,7 +286,11 @@ impl ExportQueue {
                 scanned: 0,
                 total: 0,
             };
-            (entry.job.range, Arc::clone(&entry.cancelled))
+            (
+                entry.job.range,
+                entry.job.timelapse,
+                Arc::clone(&entry.cancelled),
+            )
         };
         debug!(export_id = %id, camera_id = %range.camera_id, "export job started");
         let progress = |scanned: u64, total: u64| {
@@ -293,7 +298,10 @@ impl ExportQueue {
                 entry.job.state = ExportState::Running { scanned, total };
             }
         };
-        let outcome = self.exporter.scan(range, &progress, &cancelled).await;
+        let outcome = self
+            .exporter
+            .scan(range, timelapse, &progress, &cancelled)
+            .await;
         self.finish(id, outcome);
         self.release_hold(id).await;
     }
@@ -354,7 +362,13 @@ impl ExportQueue {
 
     /// Queue job `id` and wake the worker; `None` when the queue filled up
     /// while its hold was being taken.
-    fn enqueue(&self, id: ExportId, owner: String, range: ClipRange) -> Option<ExportJob> {
+    fn enqueue(
+        &self,
+        id: ExportId,
+        owner: String,
+        range: ClipRange,
+        timelapse: Option<Timelapse>,
+    ) -> Option<ExportJob> {
         let mut state = self.pruned();
         if self.refuses(&state) {
             return None;
@@ -363,6 +377,7 @@ impl ExportQueue {
             id,
             owner,
             range,
+            timelapse,
             state: ExportState::Queued,
             created_at: Timestamp::now(),
             finished_at: None,
@@ -413,7 +428,7 @@ impl ClipExporter for ExportQueue {
             return Err(ExportError::Busy);
         };
         let never = AtomicBool::new(false);
-        match self.exporter.scan(range, &|_, _| {}, &never).await {
+        match self.exporter.scan(range, None, &|_, _| {}, &never).await {
             Ok(Some(clip)) => {
                 counter!("falcon_export_inline_total", "outcome" => "scanned").increment(1);
                 self.keep_recent(range, clip.file());
@@ -424,7 +439,12 @@ impl ClipExporter for ExportQueue {
         }
     }
 
-    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
+    async fn submit(
+        &self,
+        owner: String,
+        range: ClipRange,
+        timelapse: Option<Timelapse>,
+    ) -> Result<ExportJob, ExportError> {
         if self.refuses(&self.pruned()) {
             return Err(ExportError::QueueFull);
         }
@@ -437,7 +457,7 @@ impl ClipExporter for ExportQueue {
                 DbError::NotFound { .. } => ExportError::NoFootage,
                 e => ExportError::Failed(PortError::new(e)),
             })?;
-        let queued = self.enqueue(id, owner, range);
+        let queued = self.enqueue(id, owner, range, timelapse);
         if queued.is_none() {
             self.release_hold(id).await;
         }

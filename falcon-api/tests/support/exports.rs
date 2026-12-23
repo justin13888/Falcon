@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     CameraId, ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, ExportState,
-    PortError,
+    PortError, Timelapse,
 };
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
@@ -126,7 +126,12 @@ impl ClipExporter for FakeExports {
         }
     }
 
-    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
+    async fn submit(
+        &self,
+        owner: String,
+        range: ClipRange,
+        timelapse: Option<Timelapse>,
+    ) -> Result<ExportJob, ExportError> {
         let mut jobs = self.jobs.lock();
         let queued = jobs
             .values()
@@ -139,6 +144,7 @@ impl ClipExporter for FakeExports {
             id: ExportId::new(),
             owner,
             range,
+            timelapse,
             state: ExportState::Queued,
             created_at: Timestamp::now(),
             finished_at: None,

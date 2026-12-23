@@ -7,6 +7,7 @@
 //! reads any byte range of itself, so a download answers `Range`.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -36,6 +37,26 @@ impl ClipRange {
     pub fn span(&self) -> SignedDuration {
         self.to.duration_since(self.from)
     }
+}
+
+/// How an export job's footage is sped up (adr/0071): its keyframes alone,
+/// without audio, played at no more than [`Timelapse::MAX_FPS`].
+///
+/// Footage time is what the range holds, gaps closed up, not the wall-clock
+/// span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Timelapse {
+    /// Play the footage this many times faster than it was recorded.
+    Speed(NonZeroU32),
+    /// Play the footage in this many seconds. Footage shorter than that
+    /// plays at the speed it was recorded.
+    Seconds(NonZeroU32),
+}
+
+impl Timelapse {
+    /// The most frames a timelapse shows per second. Keyframes that would
+    /// exceed it are left out.
+    pub const MAX_FPS: u32 = 25;
 }
 
 /// A progressive MP4 whose bytes are read on demand.
@@ -91,6 +112,8 @@ pub struct ExportJob {
     /// Who submitted it, as an audit actor (`user:<id>`).
     pub owner: String,
     pub range: ClipRange,
+    /// Set when the job makes a timelapse of the range, not a clip.
+    pub timelapse: Option<Timelapse>,
     pub state: ExportState,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -127,15 +150,20 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// [`ExportError::NoFootage`] when the range holds none.
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
 
-    /// Queue a scan of `range` for `owner`, whose footage nothing deletes
-    /// until the job finishes or is removed (adr/0064). The caller bounds
-    /// the span.
+    /// Queue a scan of `range` for `owner`, into a clip or into `timelapse`.
+    /// Nothing deletes its footage until the job finishes or is removed
+    /// (adr/0064). The caller bounds the span.
     ///
     /// # Errors
     ///
     /// [`ExportError::QueueFull`] when the queue holds as many jobs as it
     /// may; [`ExportError::NoFootage`] when the camera does not exist.
-    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError>;
+    async fn submit(
+        &self,
+        owner: String,
+        range: ClipRange,
+        timelapse: Option<Timelapse>,
+    ) -> Result<ExportJob, ExportError>;
 
     /// One job, unless it never existed or has expired.
     fn job(&self, id: ExportId) -> Option<ExportJob>;
