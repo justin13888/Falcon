@@ -3,7 +3,7 @@ amends "Adr.pkl"
 id = 15
 title = "HTTP-only live streaming with signed stream tokens"
 status = "superseded"
-supersededBy = 66
+supersededBy = 68
 date = "2026-11-21"
 context {
   "`/streams/*` is unauthenticated today."

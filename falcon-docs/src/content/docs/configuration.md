@@ -148,14 +148,16 @@ the proxies that actually front the process
 | `encryption` | disabled | at-rest encryption, below |
 | `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk, streamed from the spool file. `2s`–`5m` |
 | `spool_dir` | `data/spool` | local directory an open chunk accumulates in until it is sealed; reconciled at boot after a crash. Never fsynced. Unused with the `memory` backend |
-| `disk_min_free_bytes` | `1073741824` (1 GiB) | free-space watermark for filesystem roots: below it the retention sweeper evicts oldest-first (`disk_evict_enabled`) while recording continues ([storage/interface](storage/interface.md)). Never a `/readyz` input (adr/0017). Ignored with no filesystem backend |
+| `disk_min_free_bytes` | `1073741824` (1 GiB) | the least free space eviction keeps on the primary backend's disk (`disk_evict_enabled`), however little the cameras write ([storage/interface](storage/interface.md)). Never a `/readyz` input (adr/0017). Ignored unless the primary is a filesystem |
 | `fsync_on_write` | `true` | fsync filesystem chunk and init writes (file + parent dir) after close so completed writes survive power loss ([storage/backends](storage/backends.md) D7); `false` opts out for flash-wear-sensitive installs. Memory/S3 ignore it |
 | `orphan_sweep_enabled` | `true` | orphan reconciliation: delete stored objects under `cameras/` that no DB row references (crash-mid-put garbage; [stream/retention](stream/retention.md)) |
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
 | `orphan_sweep_interval` | `6h` | interval between passes after the initial post-boot pass |
 | `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
-| `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding every camera's `recording` settings, but never a retention hold — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
-| `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | margin above the watermark at which eviction stops |
+| `disk_evict_enabled` | `true` | disk eviction: with less free space on the primary backend's disk than `evict_horizon` of recording, or than `disk_min_free_bytes`, delete the oldest footage, event footage last — overriding every camera's `recording` settings, but never a retention hold; loud via the `storage:disk` health component and the `footage_evicted` event ([stream/retention](stream/retention.md), adr/0066). `false` = the disk goes on filling |
+| `evict_horizon` | `1h` | how long recording must be able to go on, at the rate the cameras write now, in the space eviction keeps free; never more than half of what footage can use. `0s` = only `disk_min_free_bytes` |
+| `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | how far past the point it starts at eviction goes on; at most a tenth of `store_quota_bytes` for the quota |
+| `store_quota_bytes` | `0` (none) | the most footage all cameras together may keep, for object storage, which reports no free space: eviction treats what is left of it as free space, whatever `disk_evict_enabled` says. Counts footage only, not still frames, database snapshots or replicas |
 
 `[storage.snapshots]`: sealed snapshots of a SQLite database, taken only while
 a replica is configured
@@ -334,7 +336,7 @@ label, the embedded `id` is the UUID used in the database
 | `onvif_max_alarm_seconds` | `300.0` | f64, `[0.0, 86400.0]`; `0` = never | a camera alarm with no motion-off for this long stops triggering analysis until a fresh motion-start (`onvif`, `both`); recording is unaffected |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | `2.0` | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
-| `llhls` | `true` | bool | serve live view as Low-Latency HLS, about 1.5 s behind the camera (adr/0066, [stream/hls](stream/hls.md) "Low latency"). Off serves plain HLS, several seconds behind. Recordings are the same either way |
+| `llhls` | `true` | bool | serve live view as Low-Latency HLS, about 1.5 s behind the camera (adr/0068, [stream/hls](stream/hls.md) "Low latency"). Off serves plain HLS, several seconds behind. Recordings are the same either way |
 | `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS part length. Live view runs about three parts behind the camera, so shorter is closer and costs more requests, CPU and RAM. No effect with `llhls` off |
 | `recording` | see below | table | recording mode, schedule and retention tiers (adr/0044) |
 | `recording.mode` | `continuous` | `continuous` \| `motion` \| `events` | what retention keeps outside every schedule window: every chunk, chunks with motion (a motion gate runs), or only chunks overlapping a review item. Every frame is recorded whatever the mode |

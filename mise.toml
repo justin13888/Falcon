@@ -3,7 +3,7 @@
 # mise pins the auxiliary cargo tooling the tasks depend on.
 
 [tools]
-"cargo:cargo-nextest" = "latest"
+"aqua:nextest-rs/nextest/cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
 # The ops UI is a Vite/Svelte tree whose built output is committed and
@@ -342,7 +342,7 @@ tools = { "github:bluenviron/mediamtx" = "1.22.1" }
 run = "cargo nextest run -p falcon-cli --test doctor_fixtures --run-ignored only"
 
 [tasks."e2e:live"]
-description = "Live latency (adr/0066): camera to screen through a headless browser, p95 <= 2 s"
+description = "Live latency (adr/0068): camera to screen through a headless browser, p95 <= 2 s"
 # Installs its own Chromium; the system libraries that needs are not mise's
 # to install (`sudo npx playwright install-deps chromium` where missing).
 # #[ignore]d in `mise run test`, which has no browser. --no-capture prints

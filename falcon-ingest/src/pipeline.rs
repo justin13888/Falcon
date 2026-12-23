@@ -105,7 +105,7 @@ pub fn tee_keyframes(
 }
 
 /// An ingest that also hands every session it opens, and every frame, to a
-/// [`LiveFrameSink`] (adr/0066). The caller sees exactly what the wrapped
+/// [`LiveFrameSink`] (adr/0068). The caller sees exactly what the wrapped
 /// ingest delivers.
 pub struct LiveTeeIngest {
     inner: Arc<dyn CameraIngest>,

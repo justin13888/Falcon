@@ -474,8 +474,7 @@ root with `docker compose -f deploy/dev/compose.yaml up --build`:
   `server.ops_bind`), `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2), and
   `rule_files` loading `deploy/dev/prometheus-rules.yaml` — the worked
-  disk-free alerting rule (`FalconDiskFreeLow` on
-  `falcon_storage_disk_available_bytes{root}`) that
+  alerting rules for a disk running low and for evicted event footage that
   [host-setup](host-setup.md) tells operators to copy. Prometheus takes
   rules only from separate files, hence the second YAML; the stack runs
   no Alertmanager, so firing rules surface on the Prometheus `/alerts`

@@ -1,4 +1,4 @@
-//! Stream tokens (adr/0066): what a media URL carries in place of the
+//! Stream tokens (adr/0068): what a media URL carries in place of the
 //! caller's own credential, which a player cannot send and a URL must not.
 //!
 //! A token is `{expiry}.{mac}`: the Unix second it expires at, and an

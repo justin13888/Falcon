@@ -151,7 +151,7 @@ impl CameraRegistry {
         let mut tasks = Vec::new();
 
         // Live view takes its frames beside the recorder, from the same
-        // sessions (adr/0066).
+        // sessions (adr/0068).
         let live = LivePath::new(cfg, ingest, substream, analysed);
         for (name, factory) in live.tasks(&token) {
             tasks.push(spawn_chain(name, token.clone(), factory));

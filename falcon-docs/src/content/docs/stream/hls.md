@@ -4,7 +4,7 @@ status: draft
 ---
 
 **Owns:** `falcon-live/src/hls.rs`, `falcon-live/src/live.rs`, `falcon-live/src/live/`, `falcon-live/src/recorded.rs`, `falcon-live/src/cache.rs`, `falcon-server/src/live_path.rs`
-**Decisions:** adr/0066 (live path, tokens, LL-HLS default), adr/0008 (chunks), adr/0042 (clip export)
+**Decisions:** adr/0068 (live path, tokens, LL-HLS default), adr/0008 (chunks), adr/0042 (clip export)
 **Related:** [recording.md](recording.md) (stored segments), [../api/auth.md](../api/auth.md) (stream tokens), [../operations/reverse-proxy.md](../operations/reverse-proxy.md), [../operations/testing.md](../operations/testing.md) (live latency)
 
 ## Purpose
@@ -61,7 +61,7 @@ ingest ──▶ LiveFeed ──▶ LiveMuxer ──▶ LiveStream ──▶ HTT
 
 ### Low latency
 
-`cameras.*.llhls` is on by default (adr/0066). A segment is cut into parts of
+`cameras.*.llhls` is on by default (adr/0068). A segment is cut into parts of
 about `part_duration_seconds`, and the playlist adds:
 
 ```
@@ -282,7 +282,7 @@ camera, or one without a key, is a 404, never another recording's init.
 
 ## Decisions
 
-The live path, its tokens and defaults are adr/0066. D1 to D5 went with the
+The live path, its tokens and defaults are adr/0068. D1 to D5 went with the
 live window over recorded segments.
 
 - **D6 — Playback is its own route.** A live playlist never ends and a VOD

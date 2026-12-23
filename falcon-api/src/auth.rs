@@ -80,7 +80,7 @@ pub struct AuthSettings {
     pub login_max_failures: u32,
     /// `auth.login_window`.
     pub login_window: Duration,
-    /// What stream tokens are signed with (adr/0066).
+    /// What stream tokens are signed with (adr/0068).
     pub stream_key: StreamKey,
 }
 

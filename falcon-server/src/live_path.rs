@@ -1,4 +1,4 @@
-//! One camera's live path (adr/0066): the streams its viewers watch, fed
+//! One camera's live path (adr/0068): the streams its viewers watch, fed
 //! with the frames its sessions deliver on their way to the recorder and to
 //! analysis.
 

@@ -96,7 +96,7 @@ pub(super) async fn authenticator(
     Ok(Authn::new(repos, settings, oidc))
 }
 
-/// What stream tokens are signed with (adr/0066): derived from the master
+/// What stream tokens are signed with (adr/0068): derived from the master
 /// key, so every replica takes the others' tokens and a restart keeps the
 /// ones a player holds.
 async fn stream_key(keys: &CredentialSealer) -> StreamKey {

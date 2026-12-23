@@ -588,7 +588,7 @@ nothing in the H.265 or audio design below relaxes it.
 - **Media segment** = optional `styp` + `moof` + `mdat`. The recorder stores
   a segment as one fragment. The live path runs the same muxer and cuts
   segments into LL-HLS **parts**, each a fragment of its own
-  ([hls.md](hls.md) "Low latency"); those are never stored (adr/0066).
+  ([hls.md](hls.md) "Low latency"); those are never stored (adr/0068).
   - `mfhd.sequence_number` comes from **one monotonic per-recording fragment
     counter**, incremented once per fragment, that `init_segment` resets to 0 at
     the start of each recording (mfhd is 1-based, so the first fragment is

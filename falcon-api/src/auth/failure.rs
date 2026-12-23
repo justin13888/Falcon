@@ -81,7 +81,7 @@ pub enum AuthTransport {
     Http,
     /// The session cookie.
     Cookie,
-    /// A stream token in a media URL (adr/0066).
+    /// A stream token in a media URL (adr/0068).
     StreamToken,
 }
 

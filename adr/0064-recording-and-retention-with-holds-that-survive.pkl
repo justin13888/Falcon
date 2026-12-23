@@ -2,9 +2,10 @@ amends "Adr.pkl"
 
 id = 64
 title = "Recording and retention with holds that survive every deletion"
-status = "accepted"
+status = "superseded"
 date = "2026-12-23"
 supersedes = 53
+supersededBy = 66
 context {
   "Record 53 settles recording modes, schedules, retention tiers and quotas; this record restates it whole and adds holds (#73)."
   "Record 53 lets nobody keep one event or range: every tier expires, and both the quota and disk-pressure eviction delete whatever is oldest, a bookmarked event included."

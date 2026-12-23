@@ -624,10 +624,10 @@ pub struct StorageConfig {
     /// database or key file, is refused at load. Unused with the `memory`
     /// backend, which spools in memory.
     pub spool_dir: PathBuf,
-    /// Free-space watermark for filesystem backends: below it on any root,
-    /// the retention sweeper evicts oldest-first (`disk_evict_enabled`) while
-    /// recording continues. It never affects `/readyz` (adr/0017). Ignored
-    /// when no filesystem backend is configured. Default 1 GiB.
+    /// The least free space eviction keeps on the primary backend's disk
+    /// (`disk_evict_enabled`), however little the cameras write; usually
+    /// `evict_horizon` asks for more. It never affects `/readyz` (adr/0017).
+    /// Ignored unless the primary is a filesystem. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
     /// completed write survives power loss. Default `true`; `false` opts out
@@ -647,18 +647,31 @@ pub struct StorageConfig {
     pub orphan_sweep_interval: Duration,
     /// Maximum orphaned objects deleted per sweep pass.
     pub orphan_max_delete_per_sweep: u32,
-    /// Emergency disk-pressure eviction: when free space on a filesystem
-    /// root falls below `disk_min_free_bytes`, evict the oldest ended
-    /// segments — ignoring the recording settings' day windows, but never
-    /// one under a retention hold — until free space clears the watermark
-    /// plus `disk_evict_hysteresis_bytes`. Loud: degrades the
-    /// `storage:disk` health component and counts every evicted segment.
-    /// An NVR that stops recording is worse than one trimming its oldest
-    /// footage; disable to fail readiness-only instead.
+    /// Disk eviction (adr/0066): when the primary's disk has less free space
+    /// than `evict_horizon` of recording, or than `disk_min_free_bytes`,
+    /// delete the oldest footage, event footage last and none under a
+    /// retention hold, whatever the cameras' recording settings. Loud:
+    /// degrades the `storage:disk` health component, publishes
+    /// `footage_evicted` and counts every chunk. An NVR that stops recording
+    /// is worse than one trimming its oldest footage; off, the disk goes on
+    /// filling to its end.
     pub disk_evict_enabled: bool,
-    /// Hysteresis margin above the watermark at which eviction stops.
-    /// Default 512 MiB.
+    /// How long recording must be able to go on, at the rate the cameras
+    /// write now, in the space eviction keeps free; never more than half of
+    /// what footage can use. `0s` leaves disks to `disk_min_free_bytes`.
+    /// Default 1 h.
+    #[serde(with = "humantime_serde_compat")]
+    pub evict_horizon: Duration,
+    /// How far past the point it starts at eviction goes on, so it does not
+    /// start again at once; at most a tenth of `store_quota_bytes`. Default
+    /// 512 MiB.
     pub disk_evict_hysteresis_bytes: u64,
+    /// The most footage, in bytes, all cameras together may keep in the
+    /// store: for object storage, which reports no free space. Eviction
+    /// treats what is left of it as free space and keeps `evict_horizon` of
+    /// that, with or without `disk_evict_enabled`. 0, the default, is no
+    /// quota.
+    pub store_quota_bytes: u64,
 }
 
 impl Default for StorageConfig {
@@ -681,7 +694,9 @@ impl Default for StorageConfig {
             orphan_sweep_interval: Duration::from_secs(21_600),
             orphan_max_delete_per_sweep: 100,
             disk_evict_enabled: true,
+            evict_horizon: Duration::from_secs(3600),
             disk_evict_hysteresis_bytes: 536_870_912,
+            store_quota_bytes: 0,
         }
     }
 }
@@ -1427,7 +1442,7 @@ pub struct CameraConfig {
     pub segment_duration_seconds: f32,
     /// Serve this camera's live streams as Low-Latency HLS
     /// ([stream/hls] "Live"). On by default: `mise run e2e:live` holds it to
-    /// two seconds from camera to screen in a real browser (adr/0066). Off
+    /// two seconds from camera to screen in a real browser (adr/0068). Off
     /// serves plain HLS, several seconds behind; what is recorded is the
     /// same either way.
     #[serde(default = "default_llhls")]
@@ -2003,7 +2018,7 @@ mod tests {
         assert!(cfg.validate().is_err());
     }
 
-    /// A camera nobody configured is served as LL-HLS (adr/0066).
+    /// A camera nobody configured is served as LL-HLS (adr/0068).
     #[test]
     fn llhls_is_on_unless_a_camera_turns_it_off() {
         Jail::expect_with(|jail| {
@@ -2528,6 +2543,28 @@ mod tests {
             )?;
             let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
             assert!(err.to_string().contains("chunk_duration"), "{err}");
+            Ok(())
+        });
+    }
+
+    /// Eviction keeps an hour of recording free and no store quota is set
+    /// unless asked for (adr/0066).
+    #[test]
+    fn eviction_settings_default_to_an_hour_and_no_quota() {
+        let defaults = StorageConfig::default();
+        assert!(defaults.disk_evict_enabled);
+        assert_eq!(defaults.evict_horizon, Duration::from_secs(3600));
+        assert_eq!(defaults.store_quota_bytes, 0);
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                "[storage]\nevict_horizon = \"0s\"\nstore_quota_bytes = 5",
+            )?;
+            let storage = FalconConfig::load(Some(Path::new("config.toml")))
+                .unwrap()
+                .storage;
+            assert_eq!(storage.evict_horizon, Duration::ZERO);
+            assert_eq!(storage.store_quota_bytes, 5);
             Ok(())
         });
     }

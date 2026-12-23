@@ -67,7 +67,7 @@ impl RuntimeSettings {
 /// The defaults are what a camera added through the API runs with when it
 /// names none (adr/0046): 2 s segments, footage kept forever, motion
 /// gating off, detection and faces on, Falcon's own luma motion, LL-HLS
-/// on (adr/0066) and no substream.
+/// on (adr/0068) and no substream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct CameraSettings {

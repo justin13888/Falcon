@@ -1985,6 +1985,46 @@ export interface components {
             created_at: string;
         };
         /**
+         * @description Why footage was evicted.
+         * @enum {string}
+         */
+        EvictionLimit: "disk" | "store_quota";
+        /**
+         * @description Footage of a camera deleted before its recording settings would have,
+         *     because its store was filling up (adr/0066).
+         */
+        FootageEvicted: {
+            /** Format: uuid */
+            camera_id: string;
+            /** @description What ran short. */
+            limit: components["schemas"]["EvictionLimit"];
+            /**
+             * Format: uint64
+             * @description Chunks deleted, each about a minute of footage.
+             */
+            chunks: number;
+            /**
+             * Format: uint64
+             * @description The part of `chunks` that was event footage, taken only once no
+             *     other footage was left to take.
+             */
+            event_chunks: number;
+            /** Format: uint64 */
+            bytes: number;
+            /**
+             * Format: date-time
+             * @description Start of the earliest chunk.
+             */
+            started_at: string;
+            /**
+             * Format: date-time
+             * @description End of the latest chunk. Footage between the two may remain.
+             */
+            ended_at: string;
+            /** Format: date-time */
+            at: string;
+        };
+        /**
          * @description One event on `GET /api/events/stream`. `kind` is also the SSE `event`
          *     name, so a browser listener and a client parsing the data agree.
          */
@@ -2012,7 +2052,10 @@ export interface components {
         } & components["schemas"]["ReviewItem"]) | ({
             /** @constant */
             kind: "alert";
-        } & components["schemas"]["AlertNotification"]);
+        } & components["schemas"]["AlertNotification"]) | ({
+            /** @constant */
+            kind: "footage_evicted";
+        } & components["schemas"]["FootageEvicted"]);
         /** @description A person faces are matched against. */
         FaceIdentity: {
             /** Format: uuid */
@@ -2901,9 +2944,11 @@ export interface components {
             disks: components["schemas"]["StorageDisk"][];
             /**
              * Format: uint64
-             * @description Free space (`storage.disk_min_free_bytes`) below which the oldest
-             *     footage no hold keeps is evicted, or, with `storage.disk_evict_enabled` off, the
-             *     disk goes on filling; null without a disk.
+             * @description Free space below which the oldest footage no hold keeps is evicted:
+             *     `storage.evict_horizon` of recording at the cameras' current write
+             *     rate, and never less than `storage.disk_min_free_bytes`. With
+             *     `storage.disk_evict_enabled` off it is the latter, and the disk goes
+             *     on filling. Null without a disk.
              */
             min_free_bytes?: number | null;
             /**

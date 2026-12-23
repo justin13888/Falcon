@@ -67,7 +67,7 @@ impl RecorderConfig {
         }
     }
 
-    /// Whole segments: the live path cuts its own parts (adr/0066).
+    /// Whole segments: the live path cuts its own parts (adr/0068).
     fn cuts(&self) -> CutConfig {
         CutConfig {
             target: self.target_segment_duration,

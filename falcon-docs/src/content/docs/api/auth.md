@@ -93,7 +93,7 @@ first line of stdin.
 ## Stream tokens
 
 Every request under `/streams/{camera_id}` needs `?token=` and nothing else
-admits there: native players send neither cookies nor headers (adr/0066).
+admits there: native players send neither cookies nor headers (adr/0068).
 
 - A token is `{expiry}.{mac}`: an HMAC-SHA256 over the expiry and the camera,
   valid 10 minutes for that camera's live view and recorded footage. No

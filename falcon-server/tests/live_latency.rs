@@ -1,4 +1,4 @@
-//! Glass-to-glass latency of live view (adr/0066): from the moment a camera
+//! Glass-to-glass latency of live view (adr/0068): from the moment a camera
 //! draws a frame to the moment a browser shows it, through real RTSP, the
 //! `falcon` binary and the ops UI's own player in headless Chromium.
 //!

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod stills;
 
@@ -17,8 +17,11 @@ use falcon_db::{
 };
 use falcon_storage::{ContentType, OpendalStorage};
 
+use super::eviction::EVICTION_BATCH;
 use super::*;
 use crate::test_helpers::insert_camera;
+
+mod eviction;
 
 /// Monday 2026-12-07 12:00 UTC: every test sweeps as of this instant.
 fn now() -> Timestamp {
@@ -44,6 +47,18 @@ struct Fixture {
 
 /// One seeded chunk and its one fragment.
 type Seeded = (Chunk, Segment);
+
+fn range_hold(camera_id: CameraId, from: Timestamp, to: Timestamp) -> Hold {
+    Hold {
+        id: HoldId::new(),
+        camera_id,
+        review_item_id: None,
+        from,
+        to: Some(to),
+        created_by: "user:a".into(),
+        created_at: now(),
+    }
+}
 
 impl Fixture {
     async fn new() -> Self {
@@ -145,6 +160,16 @@ impl Fixture {
             })
             .await
             .unwrap();
+    }
+
+    fn holds(&self) -> SqlxHoldRepo {
+        SqlxHoldRepo::new(self.pool.clone())
+    }
+
+    async fn hold(&self, camera_id: CameraId, from: Timestamp, to: Timestamp) -> HoldId {
+        let hold = range_hold(camera_id, from, to);
+        self.holds().create(&hold).await.unwrap();
+        hold.id
     }
 
     /// Whether the chunk survives, asserting its row, fragment and object
@@ -690,17 +715,29 @@ struct WatchedChunks {
     /// A hold to place right after the first deletion listing, so that the
     /// listing names chunks held by the time they are reached.
     late_hold: parking_lot::Mutex<Option<(SqlxHoldRepo, Hold)>>,
+    /// The disk a deleted chunk's bytes are given back to.
+    disk: Option<Arc<eviction::FillingDisk>>,
+    /// How many more eviction listings succeed before the database fails.
+    eviction_lists: AtomicUsize,
 }
 
 impl WatchedChunks {
     fn new(f: &Fixture, late_hold: Option<Hold>) -> Arc<Self> {
         Arc::new(Self {
+            late_hold: parking_lot::Mutex::new(late_hold.map(|h| (f.holds(), h))),
+            ..Self::over(f)
+        })
+    }
+
+    /// The fixture's own chunks, only counting.
+    fn over(f: &Fixture) -> Self {
+        Self {
             inner: f.chunks.clone(),
             quota_lists: AtomicUsize::new(0),
-            late_hold: parking_lot::Mutex::new(
-                late_hold.map(|h| (SqlxHoldRepo::new(f.pool.clone()), h)),
-            ),
-        })
+            late_hold: parking_lot::Mutex::new(None),
+            disk: None,
+            eviction_lists: AtomicUsize::new(usize::MAX),
+        }
     }
 
     async fn listed(&self, chunks: Vec<Chunk>) -> Vec<Chunk> {
@@ -735,10 +772,31 @@ impl ChunkRepo for WatchedChunks {
     async fn is_held(&self, key: &str) -> Result<bool, falcon_db::DbError> {
         self.inner.is_held(key).await
     }
-    async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+    async fn list_eviction_candidates(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+        let left = self.eviction_lists.load(Ordering::SeqCst);
+        let Some(left) = left.checked_sub(1) else {
+            return Err(falcon_db::DbError::NotFound {
+                entity: "chunks",
+                id: "the database is gone".into(),
+            });
+        };
+        self.eviction_lists.store(left, Ordering::SeqCst);
         Ok(self
-            .listed(self.inner.list_oldest_sealed(limit).await?)
+            .listed(self.inner.list_eviction_candidates(limit).await?)
             .await)
+    }
+    async fn sealed_bytes(&self) -> Result<u64, falcon_db::DbError> {
+        self.inner.sealed_bytes().await
+    }
+    async fn held_bytes(&self) -> Result<u64, falcon_db::DbError> {
+        self.inner.held_bytes().await
+    }
+    async fn writes_between(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<falcon_db::CameraWrites>, falcon_db::DbError> {
+        self.inner.writes_between(after, until).await
     }
     async fn mark_motion_after(
         &self,
@@ -790,6 +848,11 @@ impl ChunkRepo for WatchedChunks {
             .await)
     }
     async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
+        if let Some(disk) = &self.disk
+            && let Some(chunk) = self.inner.get(key).await?
+        {
+            disk.used.fetch_sub(chunk.size_bytes, Ordering::SeqCst);
+        }
         self.inner.delete(key).await
     }
 }
@@ -1116,13 +1179,14 @@ impl FakePressure {
 }
 
 impl falcon_storage::DiskPressure for FakePressure {
-    fn min_free_bytes(&self) -> Option<u64> {
+    fn free_bytes(&self) -> Option<u64> {
         Some(self.free.load(std::sync::atomic::Ordering::Relaxed))
     }
     fn resample(&self) {
         self.free
             .store(self.after_resample, std::sync::atomic::Ordering::Relaxed);
     }
+    fn evicts_below(&self, _bytes: u64) {}
 }
 
 struct EvictionFixture {
@@ -1144,7 +1208,7 @@ async fn eviction_fixture(
     watermark: u64,
     hysteresis: u64,
 ) -> EvictionFixture {
-    use falcon_core::{BroadcastEventBus, EventBus, HealthSignal};
+    use falcon_core::{BroadcastEventBus, EventBus};
 
     let f = Fixture::new().await;
     let (cam_id, ended_rid) = f.camera().await;
@@ -1195,13 +1259,14 @@ async fn eviction_fixture(
     let sweeper = f
         // Keep forever: eviction must ignore every setting.
         .sweeper(vec![(cam_id, RecordingSettings::keep_forever())])
-        .with_eviction(
+        .with_disk_eviction(
             pressure as Arc<dyn falcon_storage::DiskPressure>,
             EvictionConfig {
+                horizon: Duration::ZERO,
                 watermark_bytes: watermark,
                 hysteresis_bytes: hysteresis,
             },
-            HealthSignal::new("storage:disk", bus),
+            bus,
         );
     EvictionFixture {
         f,
@@ -1209,6 +1274,32 @@ async fn eviction_fixture(
         sealed,
         open,
         health_sub,
+    }
+}
+
+impl EvictionFixture {
+    /// Seal `count` chunks older than all others whose deletion fails, and
+    /// return their keys.
+    async fn stuck(&self, count: u32) -> Vec<String> {
+        let oldest = &self.sealed[0].0;
+        let mut stuck = Vec::new();
+        for i in 0..count {
+            // No storage key: deleting its object fails every time.
+            let key = format!("../stuck-{i}");
+            let ended_at = oldest.started_at - mins(i64::from(i) + 1);
+            let chunk = Chunk {
+                storage_key: key.clone(),
+                started_at: ended_at - mins(1),
+                ended_at,
+                state: ChunkState::Open,
+                ..oldest.clone()
+            };
+            self.f.chunks.open(&chunk).await.unwrap();
+            let sealed = self.f.chunks.seal(&key, ended_at, 100, false).await;
+            sealed.unwrap();
+            stuck.push(key);
+        }
+        stuck
     }
 }
 
@@ -1270,6 +1361,43 @@ async fn eviction_stops_when_sealed_chunks_run_out() {
     );
 }
 
+/// Chunks that cannot be deleted are passed over: the pass takes the ones
+/// behind them and ends, however long the disk stays full.
+#[tokio::test]
+async fn eviction_goes_on_past_chunks_it_cannot_delete() {
+    let e = eviction_fixture(FakePressure::new(500, 900), 1000, 500).await;
+    let stuck = e.stuck(EVICTION_BATCH).await;
+    // The loop yields only to the database, so the timeout can still fire.
+    let pass = tokio::time::timeout(Duration::from_secs(10), e.sweeper.evict_if_pressured());
+    let evicted = pass.await.expect("the pass ends").unwrap();
+    assert_eq!(evicted, e.sealed.len());
+    for s in &e.sealed {
+        assert!(!e.f.exists(s).await);
+    }
+    for key in &stuck {
+        assert!(e.f.chunks.get(key).await.unwrap().is_some(), "for a retry");
+    }
+}
+
+/// Sixteen chunks that fail to delete are the store failing: the pass gives
+/// up there, and one short of that it goes on.
+#[tokio::test]
+async fn eviction_gives_up_after_sixteen_failed_deletes() {
+    for (failing, taken) in [(15, true), (16, false)] {
+        let e = eviction_fixture(FakePressure::new(500, 900), 1000, 500).await;
+        let stuck = e.stuck(failing).await;
+        let evicted = e.sweeper.evict_if_pressured().await.unwrap();
+        let expected = if taken { e.sealed.len() } else { 0 };
+        assert_eq!(evicted, expected, "{failing} failing");
+        for s in &e.sealed {
+            assert_eq!(e.f.exists(s).await, !taken, "{failing} failing");
+        }
+        for key in &stuck {
+            assert!(e.f.chunks.get(key).await.unwrap().is_some(), "for a retry");
+        }
+    }
+}
+
 /// Above the watermark nothing is deleted.
 #[tokio::test]
 async fn no_eviction_above_watermark() {
@@ -1303,11 +1431,21 @@ async fn nothing_is_deleted_from_a_store_that_does_not_match() {
     let store = crate::test_helpers::foreign_store(&e.f.storage).await;
     let identities = StoreIdentities::new(vec![store.clone()]);
     let sweeper = e.sweeper.with_identities(identities);
-    let before = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+    let before =
+        e.f.chunks
+            .list_eviction_candidates(100)
+            .await
+            .unwrap()
+            .len();
 
     sweeper.evict_if_pressured().await.unwrap_err();
     sweeper.sweep_once().await.unwrap_err();
-    let after = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+    let after =
+        e.f.chunks
+            .list_eviction_candidates(100)
+            .await
+            .unwrap()
+            .len();
     assert_eq!(after, before);
 
     store.adopt().await.unwrap();
@@ -1320,40 +1458,17 @@ mod holds {
 
     use super::*;
 
-    impl Fixture {
-        fn holds(&self) -> SqlxHoldRepo {
-            SqlxHoldRepo::new(self.pool.clone())
-        }
-
-        async fn hold(&self, camera_id: CameraId, from: Timestamp, to: Timestamp) -> HoldId {
-            let hold = range_hold(camera_id, from, to);
-            self.holds().create(&hold).await.unwrap();
-            hold.id
-        }
-    }
-
-    fn range_hold(camera_id: CameraId, from: Timestamp, to: Timestamp) -> Hold {
-        Hold {
-            id: HoldId::new(),
-            camera_id,
-            review_item_id: None,
-            from,
-            to: Some(to),
-            created_by: "user:a".into(),
-            created_at: now(),
-        }
-    }
-
     /// Eviction whose disk never recovers: it takes everything it may.
     fn evicting(sweeper: RetentionSweeper) -> RetentionSweeper {
         let bus = Arc::new(falcon_core::BroadcastEventBus::new(64));
-        sweeper.with_eviction(
+        sweeper.with_disk_eviction(
             FakePressure::new(0, 0),
             EvictionConfig {
+                horizon: Duration::ZERO,
                 watermark_bytes: 1000,
                 hysteresis_bytes: 0,
             },
-            HealthSignal::new("storage:disk", bus),
+            bus,
         )
     }
 

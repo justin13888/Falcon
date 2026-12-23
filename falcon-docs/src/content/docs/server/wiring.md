@@ -65,7 +65,7 @@ heart of it — the implementation-selection matrix.
    turned into a `CameraConfig` — its stored settings, zones and masks,
    its credentials opened with the master key — and
    `CameraRegistry::start` builds the chain: HLS assembler, the live path teeing its ingest
-   (`falcon-server/src/live_path.rs`, adr/0066), ingest +
+   (`falcon-server/src/live_path.rs`, adr/0068), ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
    spawned on a child token. Every camera gets **its own**
    `KeyframeBroadcaster::for_camera(id, KEYFRAME_RING_CAPACITY = 128)`
@@ -114,8 +114,8 @@ heart of it — the implementation-selection matrix.
     ([storage/interface](../storage/interface.md)), sampled at construction
     and then every 60 s (`DISK_SAMPLE_INTERVAL`) by a supervised
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
-    `statvfs` may stall). It feeds the disk gauges and the sweeper's
-    eviction, never `/readyz` (adr/0017).
+    `statvfs` may stall). It feeds the disk gauges and, from the
+    primary's root, the sweeper's eviction, never `/readyz` (adr/0017).
     With a persistent backend, the supervised `store-identity` task checks
     every store each minute ([storage/identity](../storage/identity.md));
     the first check runs as the storage stack is built, before chunk

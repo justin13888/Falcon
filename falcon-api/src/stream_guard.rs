@@ -1,5 +1,5 @@
 //! The token check in front of the HLS routes (`/streams/{camera_id}/...`),
-//! which are plain axum routes outside the Kynos router (adr/0066).
+//! which are plain axum routes outside the Kynos router (adr/0068).
 //!
 //! Every playlist, init, segment and part request carries a stream token
 //! for its camera in the `token` query parameter. The API's own credentials

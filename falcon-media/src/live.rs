@@ -1,6 +1,6 @@
 //! The live-frame port: where ingest hands a stream's frames for live
 //! viewing, beside the recorder rather than through it. Ingest depends only
-//! on this trait; `falcon-live` implements it (adr/0066).
+//! on this trait; `falcon-live` implements it (adr/0068).
 
 use crate::frame::{MediaFrame, StreamParameters};
 

@@ -100,7 +100,7 @@ fails CI instead of an operator's boot.
 
 ### Live latency
 
-`falcon-server/tests/live_latency.rs` (`mise run e2e:live`, adr/0066)
+`falcon-server/tests/live_latency.rs` (`mise run e2e:live`, adr/0068)
 measures live view from camera to screen, the bar LL-HLS is on by default
 for. It is `#[ignore]`d in `mise run test`, since it needs node and a
 browser, and runs on every release pull request.

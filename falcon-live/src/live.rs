@@ -1,4 +1,4 @@
-//! The live path (adr/0066): one camera stream's newest seconds, muxed from
+//! The live path (adr/0068): one camera stream's newest seconds, muxed from
 //! the frames ingest delivers and held in memory. Nothing here reads or
 //! writes storage or the database, so live view does not depend on what is
 //! recorded, or on how.

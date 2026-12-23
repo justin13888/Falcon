@@ -191,7 +191,9 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
 | `tiered_bytes` | A camera's tiered sealed bytes, against its quota; a chunk awaiting its tier is not counted. |
 | `list_quota_candidates` | A camera's tiered sealed chunks, non-event before event, oldest first — the quota's feed; never a held one. |
-| `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open or held chunk is never evicted. |
+| `list_eviction_candidates` | Every camera's sealed chunks, non-event before event, oldest end first — eviction's feed (adr/0066), read in index order; an open or held chunk is never evicted. |
+| `sealed_bytes`, `held_bytes` | Every camera's sealed bytes, the footage stored; the part a hold pins. |
+| `writes_between` | Each camera's sealed chunks, bytes and span, for chunks that ended in a stretch of time — what the write rate is measured from. |
 | `is_held` | Whether an active hold pins the chunk, asked just before each deletion. |
 | `delete` | Deletes the chunk and, by cascade, its fragment rows. |
 

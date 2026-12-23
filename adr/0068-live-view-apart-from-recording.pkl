@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 66
+id = 68
 title = "Live view apart from recording, admitted by signed stream tokens"
 status = "accepted"
 date = "2026-12-23"

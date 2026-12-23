@@ -1053,6 +1053,112 @@ async fn a_foreign_primary_store_is_reported_and_left_alone() {
     await_with_timeout(vec![monitor], std::time::Duration::from_secs(5)).await;
 }
 
+/// How many chunks one eviction check wired from `config` deletes, of the
+/// single one stored.
+async fn chunks_evicted(config: &falcon_core::FalconConfig) -> usize {
+    use falcon_db::{Chunk, ChunkState, ChunkTier};
+    use jiff::Timestamp;
+
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let repos = Repositories::from_pool(pool);
+    let camera = testkit::camera_row(falcon_core::CameraId::new(), "yard");
+    repos.cameras.create(&camera).await.unwrap();
+    let start = Timestamp::now();
+    let recording = repos.recordings.start(camera.id, start).await.unwrap();
+    let chunk = Chunk {
+        storage_key: "cameras/c/a.chunk".into(),
+        recording_id: recording.id,
+        camera_id: camera.id,
+        started_at: start,
+        ended_at: start,
+        size_bytes: 0,
+        state: ChunkState::Open,
+        motion: false,
+        tier: ChunkTier::Pending,
+    };
+    repos.chunks.open(&chunk).await.unwrap();
+    repos
+        .chunks
+        .seal(&chunk.storage_key, start, 100, false)
+        .await
+        .unwrap();
+
+    let stack = super::wire_storage::build_storage(config, &repos)
+        .await
+        .unwrap();
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let sweeper = super::wire_record::retention_sweeper(
+        config,
+        &stack.storage,
+        stack.media.identities(),
+        &repos,
+        &super::wire_storage::disk_monitor(config),
+        &bus,
+    );
+    sweeper.evict_if_pressured().await.unwrap()
+}
+
+/// Issue #74: eviction runs for a disk unless it is turned off, and for a
+/// store quota whenever one is set; object storage without one keeps all.
+#[tokio::test]
+async fn eviction_follows_the_limits_configured() {
+    for (disk, disk_evict_enabled, store_quota_bytes, evicted) in [
+        (true, true, 0, 1),
+        (true, false, 0, 0),
+        (true, false, 1, 1),
+        (false, true, 0, 0),
+        (false, true, 1, 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = testkit::ConfigBuilder::in_memory();
+        if disk {
+            builder = builder.storage_filesystem(dir.path().join("segments"));
+        }
+        let mut config = builder.build();
+        // More than any disk has free.
+        config.storage.disk_min_free_bytes = u64::MAX;
+        config.storage.disk_evict_enabled = disk_evict_enabled;
+        config.storage.store_quota_bytes = store_quota_bytes;
+
+        assert_eq!(
+            chunks_evicted(&config).await,
+            evicted,
+            "disk {disk}, evicting it {disk_evict_enabled}, quota {store_quota_bytes}"
+        );
+    }
+}
+
+/// Issue #74: a full fallback or replica disk takes no footage from the
+/// primary, however little that frees there.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_full_secondary_disk_evicts_nothing() {
+    // `statvfs` reports no space on procfs, whatever is deleted.
+    let full = falcon_core::StorageBackendConfig::Filesystem {
+        root: "/proc".into(),
+    };
+    for primary_disk in [true, false] {
+        for (fallbacks, replicas) in [(vec![full.clone()], vec![]), (vec![], vec![full.clone()])] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut builder = testkit::ConfigBuilder::in_memory();
+            if primary_disk {
+                builder = builder.storage_filesystem(dir.path().join("segments"));
+            }
+            let mut config = builder.build();
+            config.storage.disk_min_free_bytes = 1;
+            config.storage.fallbacks = fallbacks;
+            config.storage.replicas = replicas;
+            assert_eq!(
+                chunks_evicted(&config).await,
+                0,
+                "primary on a disk {primary_disk}, fallbacks {:?}, replicas {:?}",
+                config.storage.fallbacks,
+                config.storage.replicas
+            );
+        }
+    }
+}
+
 /// Issue #36: the sweeper the server runs deletes stills too, not footage
 /// alone.
 #[tokio::test]

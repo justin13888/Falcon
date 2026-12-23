@@ -1,5 +1,5 @@
 //! A camera's substream: a second RTSP session, never recorded, whose video
-//! feeds analysis (adr/0011-cpu-only-analysis.pkl) and live view (adr/0066).
+//! feeds analysis (adr/0011-cpu-only-analysis.pkl) and live view (adr/0068).
 //!
 //! The runner owns the session's whole life: it reconnects with a jittered
 //! exponential backoff whenever the session fails or ends, and hands every
