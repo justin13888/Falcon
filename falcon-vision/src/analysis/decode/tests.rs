@@ -99,6 +99,31 @@ fn sampler_never_bursts_after_a_gap() {
     assert!(sampler.admit(Duration::from_millis(10_200)));
 }
 
+/// A lower rate spaces frames out from the last one admitted, less the
+/// slack of a quarter interval any rate has, and raising it again returns to
+/// the original grid.
+#[test]
+fn sampler_changes_rate_without_an_extra_frame() {
+    let mut sampler = FrameSampler::new(5.0);
+    let mut admitted = Vec::new();
+    for ms in (0..6_000).step_by(100) {
+        match ms {
+            1_100 => sampler.set_fps(1.0),
+            4_100 => sampler.set_fps(5.0),
+            _ => {}
+        }
+        if sampler.admit(Duration::from_millis(ms)) {
+            admitted.push(ms);
+        }
+    }
+    let expected: Vec<u64> = (0..=1_000)
+        .step_by(200)
+        .chain([1_800, 2_800, 3_800])
+        .chain((4_200..6_000).step_by(200))
+        .collect();
+    assert_eq!(admitted, expected);
+}
+
 proptest! {
     /// Over any steady stream (millisecond timestamps, so with the rounding
     /// jitter a camera has) the sampler never exceeds the target rate by

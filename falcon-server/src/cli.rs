@@ -58,7 +58,7 @@ pub(crate) enum Command {
     /// `falcon store init` begins an empty one in place of a lost one.
     #[command(subcommand)]
     Store(StoreCommand),
-    /// Check and use the off-site replicas (adr/0062): `falcon backup
+    /// Check and use the off-site replicas (adr/0063): `falcon backup
     /// verify` compares each with the database, and `falcon backup restore`
     /// rebuilds a lost server from one.
     #[command(subcommand)]

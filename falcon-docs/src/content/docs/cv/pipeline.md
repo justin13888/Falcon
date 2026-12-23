@@ -58,6 +58,32 @@ footage. If a camera misses objects, lower its threshold or
 turn off `motion_contrast_normalization`; if its reset counter climbs
 steadily, raise `motion_lightswitch_fraction`.
 
+## Rate shedding
+
+When the CPU cannot keep up, a camera is analysed less often rather than
+ever later
+([ADR 0062](/developer/decisions/0062-shed-analysis-rate-while-results-stay-late/),
+`falcon-vision/src/analysis/shedding.rs`). Recording is never slowed.
+
+- While most of a camera's detections come later than
+  `analysis_lag_threshold` after their frame arrived, its sampling rate is
+  halved every 6 s, down to `analysis_fps_floor`.
+- Once they come within half the threshold for 15 s, the rate doubles, step
+  by step up to `analysis_fps`. If a raised rate has to be lowered again, the
+  next try waits twice as long, up to 5 minutes.
+
+| Signal | Reads |
+|---|---|
+| `falcon_vision_analysis_fps{camera}` | the rate the camera is sampled at now; 0 once its analysis stopped |
+| `falcon_vision_analysis_shed_steps{camera}` | how many times it is halved; above 0 while shedding |
+| `falcon_vision_analysis_lag_seconds` | the lag itself, over all cameras |
+| `cv:camera:{id}`, cause `analysis-rate` | degraded while shedding |
+| `analysis_rate` in `GET /api/system/camera-health` | the camera's rate and shed steps now; null while it is not analysed |
+
+A camera that sheds for long is asking for more than the machine has: lower
+`analysis_fps` or `max_regions_per_frame`, mask busy areas, or give inference
+more cores.
+
 ## Design
 
 ### Input: `SchedulerKeyframe`

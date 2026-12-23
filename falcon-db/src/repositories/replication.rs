@@ -1,4 +1,4 @@
-//! The replication outbox (adr/0062): what each off-site target is still
+//! The replication outbox (adr/0063): what each off-site target is still
 //! owed. A task stays until its target has the copy, or no longer has the
 //! object, so an outage or a restart loses nothing.
 

@@ -2,7 +2,7 @@
 //! boot-time chunk recovery, the supervisor that keeps each camera's
 //! ingest-to-recorder chain alive, the recording schedules and retention
 //! tiers (adr/0044), the retention and orphan sweepers, and off-site
-//! replication (adr/0029-crate-topology.pkl, adr/0008, adr/0062).
+//! replication (adr/0029-crate-topology.pkl, adr/0008, adr/0063).
 
 mod chunking;
 mod error;

@@ -220,6 +220,8 @@ async fn camera_health_reports_every_measurement() {
         }
     }
 
+    assert!(camera["analysis_rate"].is_null(), "no analyzer runs");
+
     let idle = &cameras[1];
     assert_eq!(idle["camera_id"], shed.to_string());
     for metric in [
@@ -230,8 +232,35 @@ async fn camera_health_reports_every_measurement() {
         "last_footage_at",
         "decoder_lag",
         "inference_latency",
+        "analysis_rate",
     ] {
         assert!(idle[metric].is_null(), "{metric}: {}", idle[metric]);
+    }
+    h.client.assert_conformance();
+}
+
+/// A camera whose analysis rate is lowered reads so, reads the configured
+/// rate once it is restored, and null once its analyzer stopped (adr/0062).
+#[tokio::test]
+async fn camera_health_follows_the_analysis_rate() {
+    let h = Harness::new().await;
+    let porch = h.camera("porch").await;
+    let meter = h.api.context().camera_stats.track(porch);
+    let rate = |fps, shed_steps| falcon_core::AnalysisRate { fps, shed_steps };
+    for (metered, wire) in [
+        (
+            Some(rate(0.7, 2)),
+            serde_json::json!({ "fps": 0.7, "shed_steps": 2 }),
+        ),
+        (
+            Some(rate(5.0, 0)),
+            serde_json::json!({ "fps": 5.0, "shed_steps": 0 }),
+        ),
+        (None, Value::Null),
+    ] {
+        meter.analysis_rate(metered);
+        let cameras = read(&h, "/api/system/camera-health", VIEWER).await;
+        assert_eq!(cameras[0]["analysis_rate"], wire);
     }
     h.client.assert_conformance();
 }

@@ -26,6 +26,10 @@
 [detection]
 enabled = true
 analysis_fps = 5.0
+# While a camera's detections come later than this, it is sampled less often,
+# down to the floor (adr/0062); recording is unaffected. Defaults shown.
+# analysis_lag_threshold = "1s"
+# analysis_fps_floor = 1.0      # at or above analysis_fps: never lowered
 confidence_threshold = 0.45
 model_path = "/app/models/yolo11n.onnx" # bundled in the image (adr/0055)
 input_size = 320

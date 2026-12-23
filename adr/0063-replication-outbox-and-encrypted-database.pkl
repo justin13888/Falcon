@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 62
+id = 63
 title = "Replication outbox and encrypted database snapshots"
 status = "accepted"
 date = "2026-12-23"

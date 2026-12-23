@@ -67,7 +67,7 @@ decryption. A payload in any other format is `UnknownFormat`.
 ## Database snapshots
 
 A snapshot holds the DEKs, so it is sealed under the KEK instead
-(`Envelope::snapshot_cipher`, adr/0062):
+(`Envelope::snapshot_cipher`, adr/0063):
 
 ```
 [ 0x01 ][ 8-byte KEK id ][ 24-byte nonce ][ ciphertext ][ 16-byte tag ]

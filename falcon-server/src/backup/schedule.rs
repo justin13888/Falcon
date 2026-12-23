@@ -1,4 +1,4 @@
-//! The `db-snapshot` task (adr/0062): a snapshot of the SQLite database
+//! The `db-snapshot` task (adr/0063): a snapshot of the SQLite database
 //! every `storage.snapshots.interval`, stored like footage and so
 //! replicated like it.
 

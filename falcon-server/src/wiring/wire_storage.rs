@@ -1,5 +1,5 @@
 //! Storage wiring: the backend stack, the stores' identity checks
-//! (adr/0061), off-site replication (adr/0062) and the disk monitor.
+//! (adr/0061), off-site replication (adr/0063) and the disk monitor.
 
 use std::sync::Arc;
 
@@ -81,7 +81,7 @@ pub(crate) async fn build_storage(
         });
     }
     // Before anything is stored, so no write is owed to an old set of
-    // targets (adr/0062). A replica no longer configured is owed nothing.
+    // targets (adr/0063). A replica no longer configured is owed nothing.
     let targets: Vec<String> = replicas.iter().map(|r| r.location.clone()).collect();
     repos
         .replication
@@ -173,7 +173,7 @@ pub(super) fn spawn_store_monitor(
     Some(handle)
 }
 
-/// Start one `replicator` task per off-site target (adr/0062), copying what
+/// Start one `replicator` task per off-site target (adr/0063), copying what
 /// it is owed from the raw stack below `media`. Each is a cause of its own on
 /// the `storage:replication` health component.
 pub(crate) fn spawn_replicators(

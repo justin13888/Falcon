@@ -141,7 +141,7 @@ pub trait Storage: Send + Sync + 'static {
 
     /// Owe every off-site replica a copy of the object already stored at
     /// `key`, as [`put`](Storage::put) does for one it stores: for an object
-    /// whose copy may never have been recorded (adr/0062). Storage without
+    /// whose copy may never have been recorded (adr/0063). Storage without
     /// replicas owes nothing; a decorator over storage with them must
     /// forward this.
     async fn owe_replicas(&self, _key: &StorageKey) -> Result<(), StorageError> {

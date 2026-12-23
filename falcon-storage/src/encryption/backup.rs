@@ -1,4 +1,4 @@
-//! Sealing database snapshots under the master key alone (adr/0062).
+//! Sealing database snapshots under the master key alone (adr/0063).
 //!
 //! A snapshot holds the wrapped data keys, so it cannot be sealed under one
 //! of them: whoever restores it has the master key and nothing else. Each

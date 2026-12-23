@@ -59,7 +59,7 @@ pub enum StorageError {
     #[error("store ledger failed: {0}")]
     Ledger(String),
 
-    /// What the replicas are owed could not be recorded (adr/0062).
+    /// What the replicas are owed could not be recorded (adr/0063).
     #[error("replication outbox failed: {0}")]
     Outbox(String),
 
@@ -115,7 +115,7 @@ pub enum EncryptionError {
         configured: String,
     },
     /// A database snapshot is sealed under another master key than the
-    /// configured one, such as the one before a rotation (adr/0062).
+    /// configured one, such as the one before a rotation (adr/0063).
     #[error(
         "snapshot {snapshot} is sealed under master key {sealed_under}, but the configured master key is {configured}"
     )]

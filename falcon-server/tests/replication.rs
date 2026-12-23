@@ -1,4 +1,4 @@
-//! Replication end to end through the `falcon` binary (adr/0062): a server
+//! Replication end to end through the `falcon` binary (adr/0063): a server
 //! records a camera to its disk and a replica, dies without warning and
 //! loses its disk and database, and is rebuilt from the replica with
 //! `falcon backup restore`, checked with `falcon backup verify`, and

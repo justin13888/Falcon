@@ -8,7 +8,9 @@
 //! object to look for, submits its region crops to the shared
 //! [`InferenceScheduler`]; while that request is out, later frames still
 //! update the motion background but are not inferred, so a saturated pool
-//! costs this camera analysis rate, never memory. Each result updates the
+//! costs this camera analysis rate, never memory. While results stay late the
+//! sampler's rate itself is stepped down, and back up once they are prompt
+//! (adr/0062); only analysis is shed, never recording. Each result updates the
 //! tracker; every confirmed track matched is offered to the camera's review
 //! item with the zones it counts in (adr/0038), which leaves out a stationary
 //! one that was only re-checked (adr/0059), a newly confirmed track becomes
@@ -24,16 +26,17 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use falcon_core::{
-    CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow, ZoneConfig,
+    AnalysisRate, CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow,
+    ZoneConfig,
 };
 use jiff::Timestamp;
-use metrics::{counter, histogram};
+use metrics::{counter, gauge, histogram};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
 use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
@@ -45,6 +48,7 @@ use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, Reg
 use super::mask::FrameMask;
 use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
+use super::shedding::{RateShedder, SheddingConfig};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use super::zones::ZoneEvaluator;
 use crate::decoder::KeyframeCodec;
@@ -53,6 +57,8 @@ use crate::decoder::KeyframeCodec;
 #[derive(Debug, Clone)]
 pub struct CameraAnalyzerConfig {
     pub analysis_fps: f32,
+    /// When that rate is lowered because results come late (adr/0062).
+    pub shedding: SheddingConfig,
     pub regions: MotionRegionConfig,
     pub tracker: TrackerConfig,
     /// Per-label debounce on reported tracks.
@@ -85,6 +91,7 @@ const MAX_PENDING_REVIEWS: usize = 32;
 /// Cause keys on the shared `cv:camera:{id}` health component.
 const CAUSE_VIDEO_DECODE: &str = "video-decode";
 const CAUSE_CODEC: &str = "codec";
+const CAUSE_ANALYSIS_RATE: &str = "analysis-rate";
 
 /// The frame an inference request was made from.
 struct Inflight {
@@ -132,8 +139,8 @@ impl CameraAnalyzer {
         }
     }
 
-    /// Report decoder lag and inference latency to the camera's meter
-    /// (adr/0060).
+    /// Report decoder lag, inference latency and the analysis rate to the
+    /// camera's meter (adr/0060, adr/0062).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
@@ -154,6 +161,9 @@ impl CameraAnalyzer {
         cancel: CancellationToken,
     ) {
         let mut state = State::new(&self);
+        // An analyzer this one replaces may have died with its rate lowered.
+        self.report_rate(Some(state.shedder.rate()));
+        self.recover_rate("analyzer started at the configured rate");
         let mut review_tick = tokio::time::interval(REVIEW_TICK);
         review_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -184,12 +194,64 @@ impl CameraAnalyzer {
                     self.write_reviews(&mut state, closed).await;
                 }
             }
+            self.adjust_rate(&mut state);
         }
+        self.report_rate(None);
+        self.recover_rate("analyzer stopped");
         // Stopping ends the open review item where its last object was seen.
         let closed = state.review.close();
         self.write_reviews(&mut state, closed).await;
         self.scheduler.forget(self.camera_id);
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
+    }
+
+    /// Lower or restore the analysis rate as this camera's lag asks
+    /// (adr/0062).
+    fn adjust_rate(&self, state: &mut State) {
+        let waiting = state
+            .inflight
+            .as_ref()
+            .map(|inflight| self.lag_since(inflight.received_at));
+        if !state.shedder.tick(Instant::now(), waiting) {
+            return;
+        }
+        let rate = state.shedder.rate();
+        let fps = rate.fps;
+        state.sampler.set_fps(fps);
+        self.report_rate(Some(rate));
+        let configured = self.config.analysis_fps;
+        if rate.shed_steps == 0 {
+            info!(camera_id = %self.camera_id, fps, "analysis rate restored");
+            self.recover_rate("analysis is back at the configured rate");
+        } else {
+            let threshold = self.config.shedding.lag_threshold;
+            warn!(camera_id = %self.camera_id, fps, configured, ?threshold,
+                "analysing fewer frames than configured, as results came later than \
+                 detection.analysis_lag_threshold; recording is unaffected");
+            self.health.degrade_cause(
+                CAUSE_ANALYSIS_RATE,
+                format!(
+                    "analysis lag stayed over {threshold:?} \
+                     (detection.analysis_lag_threshold); analysing below the configured \
+                     {configured} fps until it recovers"
+                ),
+            );
+        }
+    }
+
+    /// `None` once the analyzer stopped, which the gauges read as 0.
+    fn report_rate(&self, rate: Option<AnalysisRate>) {
+        if let Some(meter) = &self.meter {
+            meter.analysis_rate(rate);
+        }
+        let (fps, steps) = rate.map_or((0.0, 0), |r| (r.fps, r.shed_steps));
+        let camera = self.camera_id.to_string();
+        gauge!("falcon_vision_analysis_fps", "camera" => camera.clone()).set(f64::from(fps));
+        gauge!("falcon_vision_analysis_shed_steps", "camera" => camera).set(f64::from(steps));
+    }
+
+    fn recover_rate(&self, detail: &str) {
+        self.health.recover_cause(CAUSE_ANALYSIS_RATE, detail);
     }
 
     async fn on_unit(&self, state: &mut State, unit: AnalysisAccessUnit) {
@@ -317,6 +379,9 @@ impl CameraAnalyzer {
         inflight: Inflight,
         result: Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>,
     ) {
+        // A request that failed late was as slow as one that answered late.
+        let lag = self.lag_since(inflight.received_at);
+        state.shedder.observe(lag);
         let outcome = match result {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(e)) => {
@@ -328,7 +393,6 @@ impl CameraAnalyzer {
         if let Some(meter) = &self.meter {
             meter.inferred(outcome.latency);
         }
-        let lag = self.lag_since(inflight.received_at);
         histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64());
         let pts = inflight.frame.pts();
         let events = state
@@ -505,6 +569,7 @@ enum Step {
 struct State {
     decoder: Option<Box<SubstreamDecoder>>,
     sampler: FrameSampler,
+    shedder: RateShedder,
     regions: MotionRegionDetector,
     masks: FrameMask,
     tracker: Tracker,
@@ -537,6 +602,10 @@ impl State {
                 }
             },
             sampler: FrameSampler::new(analyzer.config.analysis_fps),
+            shedder: RateShedder::new(
+                analyzer.config.analysis_fps,
+                analyzer.config.shedding.clone(),
+            ),
             regions: MotionRegionDetector::new(regions),
             masks: FrameMask::new(&analyzer.config.masks),
             tracker: Tracker::new(analyzer.config.tracker.clone()),

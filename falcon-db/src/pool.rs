@@ -227,7 +227,7 @@ impl Pool {
     }
 
     /// Write a compact, consistent copy of the database to the new file
-    /// `path` with `VACUUM INTO`, while the pool stays in use (adr/0062).
+    /// `path` with `VACUUM INTO`, while the pool stays in use (adr/0063).
     ///
     /// # Errors
     ///

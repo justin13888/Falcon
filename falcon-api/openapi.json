@@ -29450,6 +29450,16 @@
             "format": "double",
             "description": "Frames a second each camera's analysis stream is sampled at, 0.5 to\n30."
           },
+          "analysis_lag_threshold_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Analysis lag past which a camera's results are late and it is\nsampled less often, until they come within half of this again; 0.1\nto 10."
+          },
+          "analysis_fps_floor": {
+            "type": "number",
+            "format": "double",
+            "description": "Rate that sampling is never lowered below, 0.5 to 30; at or above\n`analysis_fps` it is never lowered."
+          },
           "model_path": {
             "type": "string",
             "description": "The detector ONNX model, as a path on the server."
@@ -29568,6 +29578,8 @@
         "required": [
           "enabled",
           "analysis_fps",
+          "analysis_lag_threshold_seconds",
+          "analysis_fps_floor",
           "model_path",
           "input_size",
           "execution_provider",
@@ -30872,6 +30884,28 @@
         ],
         "description": "A latency's mean and 95th percentile."
       },
+      "AnalysisRate": {
+        "properties": {
+          "fps": {
+            "type": "number",
+            "format": "double",
+            "description": "Frames a second the camera's analysis stream is sampled at;\n`detection.analysis_fps` unless lowered."
+          },
+          "shed_steps": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How many steps the rate is lowered by; 0 at the configured rate."
+          }
+        },
+        "type": "object",
+        "required": [
+          "fps",
+          "shed_steps"
+        ],
+        "description": "The rate a camera's frames are analysed at now. It is lowered in steps\nwhile results come later than `detection.analysis_lag_threshold`, and\nrestored once they are prompt; recording is unaffected."
+      },
       "CameraHealth": {
         "properties": {
           "camera_id": {
@@ -30953,6 +30987,17 @@
               }
             ],
             "description": "From handing a frame to object detection to its result, over the\nlast minute; null when none was inferred, as in a still scene."
+          },
+          "analysis_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisRate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How often frames are analysed; null while analysis is not running\nfor the camera."
           }
         },
         "type": "object",

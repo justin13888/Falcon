@@ -1,4 +1,4 @@
-//! Off-site replication (adr/0062): what the redundant storage stored or
+//! Off-site replication (adr/0063): what the redundant storage stored or
 //! deleted is recorded in the database's outbox ([`DbOutbox`]), and one
 //! [`Replicator`] per target works its queue off, so a target that was down,
 //! or a restart, delays a copy instead of losing it.

@@ -1,4 +1,4 @@
-//! Off-site backup (adr/0062): the scheduled database snapshots that follow
+//! Off-site backup (adr/0063): the scheduled database snapshots that follow
 //! the footage to every replica, and `falcon backup`, which checks what the
 //! replicas hold and restores an installation from one.
 

@@ -167,7 +167,7 @@ pub struct Repositories {
     pub data_keys: Arc<dyn DataKeyRepo>,
     /// This database's id and the stores it records in (adr/0061).
     pub stores: Arc<dyn StoreIdentityRepo>,
-    /// What each off-site target is still owed (adr/0062).
+    /// What each off-site target is still owed (adr/0063).
     pub replication: Arc<dyn ReplicationRepo>,
 }
 

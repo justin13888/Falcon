@@ -17,7 +17,7 @@ Falcon handles by itself versus which belong to the platform under it.
 ### Off-site backup with a replica
 
 Configure a replica and Falcon keeps footage and database off the box by
-itself (adr/0010, adr/0062):
+itself (adr/0010, adr/0063):
 
 ```toml
 [[storage.replicas]]
@@ -321,7 +321,7 @@ recorder is capturing again inside half a minute.
   method to test for zero capability gain) and raw file copies (unsafe on
   a live WAL database).
 - **D2 — SQLite snapshots go off-site on a built-in schedule** (adr/0010,
-  adr/0062, reversing the earlier "no built-in scheduler"): a replica
+  adr/0063, reversing the earlier "no built-in scheduler"): a replica
   without the database that indexes it and holds its keys restores nothing.
 - **D3 — The backup boundary.** Falcon copies footage and its SQLite
   database off the box. The master key, the config and PostgreSQL are the

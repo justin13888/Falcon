@@ -482,7 +482,7 @@ the row, and a claim replaces another only once that one is stale.
 
 ### Migration 0020 — replication outbox
 
-`0020_replication_outbox.sql` (adr/0062, [storage/redundancy](../storage/redundancy.md))
+`0020_replication_outbox.sql` (adr/0063, [storage/redundancy](../storage/redundancy.md))
 adds `replication_targets`, one row per configured replica: `target` (its
 store location), `store_id` (the store its backfill last covered, `NULL`
 until one finishes) and `created_at`; and `replication_tasks`, the one

@@ -1,4 +1,4 @@
-//! Database snapshots as objects in a store (adr/0062):
+//! Database snapshots as objects in a store (adr/0063):
 //! `database/<name>/part-NNNNN`, then `database/<name>/manifest`, each
 //! sealed under the master key. The manifest is written last and deleted
 //! first, so a snapshot without one was never finished, or is going.

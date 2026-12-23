@@ -1,4 +1,4 @@
--- The replication outbox (adr/0062): what each off-site target is still
+-- The replication outbox (adr/0063): what each off-site target is still
 -- owed, kept until the target has it.
 --
 -- One target per configured replica, named by its store location

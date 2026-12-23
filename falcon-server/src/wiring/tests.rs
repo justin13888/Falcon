@@ -905,7 +905,7 @@ fn database_failure_maps_to_wiring_error() {
     );
 }
 
-/// adr/0062: what the storage stack writes and deletes reaches a configured
+/// adr/0063: what the storage stack writes and deletes reaches a configured
 /// replica through the outbox, and a replica taken out of the configuration
 /// is owed nothing more.
 #[tokio::test]

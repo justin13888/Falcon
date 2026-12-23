@@ -38,7 +38,7 @@ use falcon_core::{
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
     CameraAnalyzerConfig, CvError, Detection, InferenceScheduler, InferenceSchedulerConfig,
-    KeyframeCodec, MotionRegionConfig, TrackerConfig,
+    KeyframeCodec, MotionRegionConfig, SheddingConfig, TrackerConfig,
 };
 use image::RgbImage;
 use openh264::OpenH264API;
@@ -212,6 +212,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 10.0,
+        // Halve the rate, to 1 fps at least, while results come over a
+        // second late (adr/0062).
+        shedding: SheddingConfig::default(),
         regions: MotionRegionConfig::default(),
         tracker: TrackerConfig::default(),
         event_debounce: Duration::from_secs(10),

@@ -8,7 +8,7 @@
 //!   of the budget; we never start one once the budget is exhausted.
 //! - `replicas`: not written here. Each write and delete is recorded in the
 //!   [`ReplicaOutbox`], from which a worker brings them up to date
-//!   (adr/0062).
+//!   (adr/0063).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use tracing::{debug, instrument, warn};
 use crate::error::StorageError;
 use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 
-/// Where what the off-site replicas are owed is recorded (adr/0062).
+/// Where what the off-site replicas are owed is recorded (adr/0063).
 /// Recording an operation replaces the one still pending for the same key.
 #[async_trait]
 pub trait ReplicaOutbox: Send + Sync + 'static {

@@ -141,6 +141,8 @@ max_consecutive_invalid_frames = 30
 [detection]
 enabled = true
 analysis_fps = 5.0
+analysis_lag_threshold = "1s"
+analysis_fps_floor = 1.0
 model_path = "models/yolo11n-320-int8.onnx"
 input_size = 320
 execution_provider = "auto"

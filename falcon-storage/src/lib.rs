@@ -6,7 +6,7 @@
 //! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
 //! is the database's own before it is written to (adr/0061).
 
-/// Where database snapshots live in a store (adr/0062), beside the footage
+/// Where database snapshots live in a store (adr/0063), beside the footage
 /// under `cameras/`.
 pub const SNAPSHOT_PREFIX: &str = "database/";
 

@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0020_replication_outbox.sql (adr/0062). Storage
+-- PostgreSQL twin of sqlite/0020_replication_outbox.sql (adr/0063). Storage
 -- forms: 0001_init.sql.
 CREATE TABLE replication_targets (
     target     TEXT PRIMARY KEY,

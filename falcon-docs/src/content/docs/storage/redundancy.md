@@ -12,7 +12,7 @@ status: draft
 flaky primary doesn't lose video: synchronous fallbacks give the write a
 second chance inside a hard wall-clock budget, and an outbox in the
 database owes every off-site replica its copy until the replica has it
-(adr/0062). It is a `Storage` decorator; the recorder neither knows nor
+(adr/0063). It is a `Storage` decorator; the recorder neither knows nor
 cares that it exists.
 
 ## Design
@@ -160,7 +160,7 @@ to lose. A backfill raises it until it is done.
   (`falcon-core/src/config.rs:222-226`). Rejected: per-backend timeouts
   (n backends × t each can stall the recorder unboundedly as n grows).
 - **D2 — Replicas are owed a copy only after a successful synchronous
-  write**, through a durable outbox (adr/0010, adr/0062). Replicas are
+  write**, through a durable outbox (adr/0010, adr/0063). Replicas are
   copies, not voters.
 - **D3 — Reads never consult replicas.** Replicas trail the primary;
   serving a read from one could return stale absence. Fallbacks are

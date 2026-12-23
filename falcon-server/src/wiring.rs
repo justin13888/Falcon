@@ -176,7 +176,7 @@ pub(crate) async fn run_server(
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
     let replication_handles =
         wire_storage::spawn_replicators(replicas, &media, &repos, &event_bus, &clock, &shutdown);
-    // Stored like footage, so each snapshot replicates like it (adr/0062).
+    // Stored like footage, so each snapshot replicates like it (adr/0063).
     let snapshot_handle = crate::backup::spawn_snapshotter(
         &config,
         &pool,

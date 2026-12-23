@@ -248,7 +248,7 @@ bare primary is used directly; otherwise everything is wrapped in
 the database's `DbOutbox` when there are replicas. `spawn_replicators` then
 starts one supervised task per replica, and `backup::spawn_snapshotter` the
 `db-snapshot` task ([storage/redundancy](../storage/redundancy.md),
-adr/0062). Finally, iff `storage.encryption.enabled`, the
+adr/0063). Finally, iff `storage.encryption.enabled`, the
 whole stack is wrapped in
 `EncryptedStorage::new(base, envelope)`, the chunk store seals through the
 same `Envelope` (over the master key and the `data_keys` repository), and

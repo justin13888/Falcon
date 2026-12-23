@@ -303,6 +303,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 100.0,
+        shedding: SheddingConfig::default(),
         regions,
         tracker,
         event_debounce: Duration::from_secs(10),
@@ -1144,4 +1145,298 @@ async fn a_panicked_decoder_is_rebuilt() {
     .await;
     assert!(out.is_ok());
     assert_eq!(decoder.unwrap().fed, 1);
+}
+
+/// Finds nothing, taking `delay` over it, and notes when it was called.
+#[derive(Default)]
+struct SlowDetector {
+    delay: Mutex<Duration>,
+    calls: Mutex<Vec<Instant>>,
+}
+
+impl BatchDetector for SlowDetector {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        self.calls.lock().push(Instant::now());
+        let delay = *self.delay.lock();
+        std::thread::sleep(delay);
+        Ok(vec![Vec::new(); crops.len()])
+    }
+    fn input_size(&self) -> u32 {
+        160
+    }
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+}
+
+/// Every value each gauge was set to and each histogram was given, in
+/// order.
+#[derive(Default)]
+struct SeriesRecorder(Mutex<HashMap<String, Arc<Series>>>);
+
+#[derive(Default)]
+struct Series(Mutex<Vec<f64>>);
+
+impl metrics::GaugeFn for Series {
+    fn increment(&self, _value: f64) {}
+    fn decrement(&self, _value: f64) {}
+    fn set(&self, value: f64) {
+        self.0.lock().push(value);
+    }
+}
+
+impl metrics::HistogramFn for Series {
+    fn record(&self, value: f64) {
+        self.0.lock().push(value);
+    }
+}
+
+impl SeriesRecorder {
+    fn series(&self, name: &str) -> Arc<Series> {
+        self.0.lock().entry(name.to_string()).or_default().clone()
+    }
+
+    fn values(&self, name: &str) -> Vec<f64> {
+        self.series(name).0.lock().clone()
+    }
+
+    fn rates(&self) -> Vec<f64> {
+        self.values("falcon_vision_analysis_fps")
+    }
+
+    fn rate(&self) -> Option<f64> {
+        self.rates().last().copied()
+    }
+
+    fn steps(&self) -> Option<f64> {
+        let steps = self.values("falcon_vision_analysis_shed_steps");
+        steps.last().copied()
+    }
+}
+
+impl metrics::Recorder for SeriesRecorder {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::noop()
+    }
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::from_arc(self.series(key.name()))
+    }
+    fn register_histogram(
+        &self,
+        key: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::from_arc(self.series(key.name()))
+    }
+}
+
+/// A camera at 50 fps whose device always reports motion, so every sampled
+/// frame is inferred: at 16 fps, or as few as 2 while results are over
+/// 200 ms late.
+struct LiveCamera {
+    detector: Arc<SlowDetector>,
+    signal: Arc<HealthSignal>,
+    meter: Arc<CameraMeter>,
+    metrics: Arc<SeriesRecorder>,
+    feed: AnalysisFeed,
+    keyframe: Bytes,
+    started: Instant,
+    cancel: CancellationToken,
+    analyzer: tokio::task::JoinHandle<()>,
+}
+
+impl LiveCamera {
+    fn start(metrics: Arc<SeriesRecorder>, delay: Duration) -> Self {
+        let detector = Arc::new(SlowDetector::default());
+        *detector.delay.lock() = delay;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+        let sink = Arc::new(MemorySink::default());
+        let camera = CameraId::new();
+        let health = HealthRegistry::new(bus.clone());
+        let meter = CameraStats::new().track(camera);
+        let config = CameraAnalyzerConfig {
+            analysis_fps: 16.0,
+            shedding: SheddingConfig {
+                min_fps: 2.0,
+                lag_threshold: Duration::from_millis(200),
+                window: Duration::from_millis(500),
+                shed_windows: 2,
+                restore_windows: 2,
+                max_restore_windows: 16,
+            },
+            regions: MotionRegionConfig::default(),
+            tracker: TrackerConfig::default(),
+            event_debounce: Duration::from_secs(10),
+            faces: None,
+            max_face_attempts: 0,
+            decode_failure_threshold: 3,
+            motion: AnalysisMotion::Onvif(device_after(&[true], None)),
+            masks: Vec::new(),
+            zones: Vec::new(),
+            review_gap: Duration::from_secs(30),
+        };
+        let analyzer = CameraAnalyzer::new(
+            camera,
+            config,
+            Arc::new(
+                InferenceScheduler::start(detector.clone(), InferenceSchedulerConfig::default())
+                    .unwrap(),
+            ),
+            AnalysisOutputs {
+                sink: sink.clone(),
+                reviews: sink,
+                gallery: Arc::new(EmptyGallery),
+                event_bus: bus,
+                clock: WallClock::shared(),
+                cursors: None,
+                deferred: None,
+            },
+            &health,
+        )
+        .with_meter(meter.clone());
+        let (feed, mut rx) = AnalysisFeed::channel(camera, 64);
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        Self {
+            detector,
+            signal: health.component(format!("cv:camera:{camera}")),
+            meter,
+            metrics,
+            feed,
+            keyframe: Bytes::from(moving_square_stream(160, 160, 1, 24, |_| None).remove(0)),
+            started: Instant::now(),
+            cancel,
+            analyzer: tokio::spawn(async move { analyzer.run(&mut rx, stop).await }),
+        }
+    }
+
+    /// The rate and shed steps the camera's meter reads.
+    fn metered(&self) -> Option<(f32, u32)> {
+        let rate = self.meter.snapshot().analysis_rate;
+        rate.map(|r| (r.fps, r.shed_steps))
+    }
+
+    /// Stream until `done`.
+    async fn stream_until(&mut self, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done(self) {
+            assert!(
+                Instant::now() < deadline,
+                "rates: {:?}",
+                self.metrics.rates()
+            );
+            self.feed.push(AnalysisAccessUnit {
+                codec: KeyframeCodec::H264,
+                payload: self.keyframe.clone(),
+                pts: self.started.elapsed(),
+                keyframe: true,
+                received_at: Timestamp::now(),
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Stream until the detector has been called `calls` times more, and
+    /// the median time between those calls.
+    async fn median_call_gap(&mut self, calls: usize) -> Duration {
+        let from = self.detector.calls.lock().len();
+        self.stream_until(|c| c.detector.calls.lock().len() > from + calls)
+            .await;
+        let calls = self.detector.calls.lock()[from..].to_vec();
+        let mut gaps: Vec<_> = calls.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_unstable();
+        gaps[gaps.len() / 2]
+    }
+
+    async fn stop(&mut self) {
+        self.cancel.cancel();
+        (&mut self.analyzer).await.unwrap();
+    }
+}
+
+/// Run `test` over a [`LiveCamera`] whose detector takes `delay`.
+fn with_live_camera(delay: Duration, test: impl AsyncFnOnce(LiveCamera)) {
+    let recorder = Arc::new(SeriesRecorder::default());
+    // One thread, so the recorder local to it sees the analyzer's metrics.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    metrics::with_local_recorder(&*recorder, || {
+        runtime.block_on(async { test(LiveCamera::start(recorder.clone(), delay)).await });
+    });
+}
+
+/// adr/0062: a detector that stays slow has the camera's rate stepped down
+/// to the floor, which reaches the detector, with lag bounded throughout;
+/// once it is fast again the configured rate comes back.
+#[test]
+fn a_slow_detector_sheds_the_rate_until_it_recovers() {
+    let delay = Duration::from_millis(400);
+    with_live_camera(delay, async |mut camera| {
+        camera.stream_until(|c| c.metrics.rate() == Some(2.0)).await;
+        assert_eq!(camera.metrics.rates(), [16.0, 8.0, 4.0, 2.0]);
+        assert_eq!(camera.metrics.steps(), Some(3.0));
+        assert_eq!(camera.metered(), Some((2.0, 3)));
+        assert!(camera.signal.is_degraded());
+        // At 2 fps the 400 ms detector is asked every 500 ms, not at once.
+        let gap = camera.median_call_gap(5).await;
+        assert!(gap >= Duration::from_millis(450), "called every {gap:?}");
+        assert_eq!(camera.metrics.rate(), Some(2.0), "the floor is held");
+
+        // Seconds of 16 fps through a detector that manages 2.5: a queue
+        // would have put the last results seconds behind.
+        let mut lags = camera.metrics.values("falcon_vision_analysis_lag_seconds");
+        lags.sort_unstable_by(f64::total_cmp);
+        let p95 = lags[(lags.len() * 95).div_ceil(100) - 1];
+        assert!(p95 >= delay.as_secs_f64(), "{lags:?}");
+        assert!(p95 < 3.0 * delay.as_secs_f64(), "{lags:?}");
+
+        *camera.detector.delay.lock() = Duration::ZERO;
+        camera
+            .stream_until(|c| c.metrics.rate() == Some(16.0))
+            .await;
+        assert_eq!(camera.metrics.steps(), Some(0.0));
+        assert_eq!(camera.metered(), Some((16.0, 0)));
+        assert!(!camera.signal.is_degraded());
+        let gap = camera.median_call_gap(20).await;
+        assert!(gap < Duration::from_millis(200), "called every {gap:?}");
+        camera.stop().await;
+    });
+}
+
+/// An analyzer stopped while shedding, as a settings change stops it, does
+/// not leave the camera degraded or a rate on the metric.
+#[test]
+fn stopping_while_shed_leaves_nothing_behind() {
+    with_live_camera(Duration::from_millis(400), async |mut camera| {
+        camera.stream_until(|c| c.metrics.steps() > Some(0.0)).await;
+        assert!(camera.signal.is_degraded());
+        camera.stop().await;
+        assert!(!camera.signal.is_degraded());
+        assert_eq!(camera.metered(), None);
+        assert_eq!(camera.metrics.rate(), Some(0.0));
+        assert_eq!(camera.metrics.steps(), Some(0.0));
+    });
 }

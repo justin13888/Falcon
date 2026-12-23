@@ -4,8 +4,10 @@
 //! served by mediamtx, recorded and analysed by a falcon pinned to four
 //! cores with `taskset`. After a warm-up the scenario measures a window and
 //! fails unless recording has no gaps, analysis lag p95 is under 2 s, the
-//! process uses at most 70% of its four cores, and the record path drops no
-//! keyframe and no frame.
+//! process uses at most 70% of its four cores, the record path drops no
+//! keyframe and no frame, and no camera's analysis rate is lowered
+//! (adr/0062): shedding spends less CPU and answers sooner, so a build that
+//! cannot sustain the configured rate would otherwise pass.
 //!
 //! `--cpu-quota PERCENT` additionally caps falcon with a cgroup CPU quota
 //! (`systemd-run --user --scope -p CPUQuota=`), to emulate cores slower
@@ -45,6 +47,10 @@ pub(crate) const GOP_SECONDS: f64 = CLIP_GOP_FRAMES as f64 / CLIP_FPS as f64;
 const SEGMENT_TARGET_SECONDS: f32 = 1.5;
 /// Analysis and recording settle before the window opens.
 const WARMUP: Duration = Duration::from_secs(15);
+/// How often the window reads the shed steps. A lowered rate takes five
+/// windows of 3 s to rise again (adr/0062), so none goes unseen.
+const SHED_POLL: Duration = Duration::from_secs(5);
+const SHED_STEPS: &str = "falcon_vision_analysis_shed_steps";
 
 /// One recorded segment: its start and length.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,6 +120,16 @@ pub(crate) fn summary_quantile(exposition: &str, family: &str, quantile: &str) -
         .reduce(f64::max)
 }
 
+/// The largest value of a gauge `family` across label sets. `None` when no
+/// series of it exists, so a renamed gauge cannot read as 0.
+pub(crate) fn gauge_max(exposition: &str, family: &str) -> Option<f64> {
+    exposition
+        .lines()
+        .filter(|l| l.starts_with(&format!("{family}{{")))
+        .filter_map(|l| l.rsplit(' ').next()?.parse::<f64>().ok())
+        .reduce(f64::max)
+}
+
 /// What the window measured.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Measured {
@@ -127,6 +143,9 @@ pub(crate) struct Measured {
     /// gate, or malformed at ingest.
     pub(crate) frames_dropped: f64,
     pub(crate) frames_analysed: f64,
+    /// The most steps any camera's analysis rate was lowered by (adr/0062);
+    /// `None` when it was not reported.
+    pub(crate) shed_steps: Option<f64>,
 }
 
 /// Every budget the measurement breaks; empty when it passes.
@@ -148,6 +167,13 @@ pub(crate) fn violations(m: &Measured) -> Vec<String> {
     }
     if m.frames_analysed <= 0.0 {
         out.push("no frame was analysed".into());
+    }
+    match m.shed_steps {
+        Some(steps) if steps <= 0.0 => {}
+        Some(steps) => out.push(format!(
+            "a camera's analysis rate was lowered {steps:.0} steps below the configured one"
+        )),
+        None => out.push("no analysis shed steps were reported".into()),
     }
     if m.gaps > 0 {
         out.push(format!("{} recording gaps", m.gaps));
@@ -349,7 +375,13 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     let before = server.scrape_metrics().await;
     let cpu_start = server.cpu_ticks();
     let wall = Instant::now();
-    tokio::time::sleep(Duration::from_secs(args.duration)).await;
+    let mut shed_steps = gauge_max(&before, SHED_STEPS);
+    let window = Duration::from_secs(args.duration);
+    while let Some(left) = window.checked_sub(wall.elapsed()).filter(|d| !d.is_zero()) {
+        tokio::time::sleep(left.min(SHED_POLL)).await;
+        let steps = gauge_max(&server.scrape_metrics().await, SHED_STEPS);
+        shed_steps = shed_steps.into_iter().chain(steps).reduce(f64::max);
+    }
     let elapsed = wall.elapsed().as_secs_f64();
     let cpu_ticks = server.cpu_ticks().saturating_sub(cpu_start);
     let after = server.scrape_metrics().await;
@@ -379,6 +411,7 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         // invalid frames are dropped on the record path.
         frames_dropped: delta("falcon_ingest_invalid_frames_total"),
         frames_analysed: delta("falcon_vision_frames_analysed_total"),
+        shed_steps,
     };
     let failures = violations(&measured);
     let report = json!({
@@ -401,6 +434,7 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         // The analysis tee's ring, not the record path: informational.
         "analysis_keyframes_lagged": delta("falcon_keyframes_lagged_total"),
         "frames_analysed_per_second": measured.frames_analysed / elapsed,
+        "analysis_shed_steps_max": measured.shed_steps,
         "frames_shed": delta("falcon_vision_frames_shed_total"),
         "access_units_dropped": delta("falcon_vision_access_units_dropped_total"),
         "regions_inferred": delta("falcon_vision_inference_regions_total"),
