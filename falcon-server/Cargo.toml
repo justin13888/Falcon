@@ -75,6 +75,8 @@ toml = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
+# Captures what request tracing logs (adr/0068: never a stream token).
+tracing-subscriber = { workspace = true }
 # Encodes the clock-stamped video the live-latency test plays.
 openh264 = { workspace = true }
 # The key provisioner's tests run on a paused clock, which a real database's
