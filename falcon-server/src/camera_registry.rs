@@ -634,6 +634,29 @@ mod tests {
         assert!(registry.deps.stats.snapshot(id).is_none());
     }
 
+    /// adr/0071: a camera stopped while its store failed does not leave
+    /// `storage:writes` degraded, and another camera's failure stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_camera_leaves_no_storage_fault_behind() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let health = &registry.deps.storage_writes;
+        let ids = [CameraId::new(), CameraId::new()];
+        for (id, name) in ids.into_iter().zip(["one", "two"]) {
+            infra
+                .insert_camera_row(&testkit::camera_row(id, name))
+                .await
+                .unwrap();
+            registry.start(&fast_camera(id, name), 1).await.unwrap();
+            health.degrade_cause(id.to_string(), "full");
+        }
+        registry.stop(ids[0]).await;
+        assert!(health.is_degraded());
+        registry.stop(ids[1]).await;
+        assert!(!health.is_degraded());
+    }
+
     /// adr/0065: every running camera's main keyframes reach the snapshot
     /// source, whatever else reads them, until it stops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
