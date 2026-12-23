@@ -126,7 +126,7 @@ impl ClipExporter for FakeExports {
         }
     }
 
-    fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
+    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
         let mut jobs = self.jobs.lock();
         let queued = jobs
             .values()
@@ -165,7 +165,7 @@ impl ClipExporter for FakeExports {
         Some(clip)
     }
 
-    fn remove(&self, id: ExportId) -> Option<ExportJob> {
+    async fn remove(&self, id: ExportId) -> Option<ExportJob> {
         self.jobs.lock().remove(&id)
     }
 }

@@ -2,9 +2,10 @@ amends "Adr.pkl"
 
 id = 53
 title = "Recording decoupled from analysis and storage, retention sized to the fleet"
-status = "accepted"
+status = "superseded"
 date = "2026-12-07"
 supersedes = 44
+supersededBy = 64
 context {
   "Record 44 settles recording modes, schedules and retention tiers; this record restates it whole and changes what #31 found wrong with it."
   "The recorder polled the RTSP session from the loop that awaits muxing, the database and chunk uploads, so a slow store stopped the session being read, and a camera whose session goes unread drops it."

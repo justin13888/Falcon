@@ -198,7 +198,7 @@ broadcast ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
 |---|---|
 | camera added | Build the chain exactly as step 9 does on a **new child token** of the generation, and insert the handle. |
 | camera edited (any field, zones, masks, credentials) | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the row. Rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
-| camera removed | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
+| camera removed | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Its footage is deleted with it: the rows by cascade, the objects at a later orphan sweep. A camera with footage under a hold, or being exported, cannot be removed ([stream/retention](../stream/retention.md)). |
 
 Pinned properties:
 

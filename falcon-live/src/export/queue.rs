@@ -14,6 +14,11 @@
 //! [`QueueLimits::recent_ttl`], so a player's Range requests for the same
 //! range reuse the first scan.
 //!
+//! A job holds its footage against deletion from its submission until it
+//! finishes, fails or is removed (adr/0064). The hold is a lease in the
+//! database that [`ExportQueue::run`] renews, so it lapses by itself when
+//! the process dies.
+//!
 //! Expiry is applied on every call rather than by a timer, so an idle queue
 //! costs nothing.
 
@@ -25,13 +30,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use falcon_core::{
     ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, ExportState, PortError,
 };
+use falcon_db::{DbError, HoldRepo};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 use parking_lot::Mutex;
 use tokio::sync::{Notify, Semaphore};
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use super::{Clip, ClipFile, Exporter};
+use crate::error::LiveError;
+
+/// How long a job's hold on its footage lasts unless renewed.
+const HOLD_LEASE: SignedDuration = SignedDuration::from_mins(10);
+/// How often the holds of unfinished jobs are renewed: a lease survives two
+/// failed renewals.
+const HOLD_RENEWAL: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// When a hold taken or renewed now lapses.
+fn lease_end() -> Timestamp {
+    Timestamp::now()
+        .checked_add(HOLD_LEASE)
+        .unwrap_or(Timestamp::MAX)
+}
 
 /// How many jobs may wait, how many finished jobs are kept, and for how
 /// long; how many inline clips may be scanned at once, and how many are
@@ -80,6 +100,18 @@ struct Entry {
     cancelled: Arc<AtomicBool>,
 }
 
+impl Entry {
+    /// Record that the job ended as `state`, to be kept for `ttl`, and
+    /// count it under `outcome`.
+    fn close(&mut self, state: ExportState, outcome: &'static str, ttl: SignedDuration) {
+        let now = Timestamp::now();
+        counter!("falcon_export_jobs_total", "outcome" => outcome).increment(1);
+        self.job.state = state;
+        self.job.finished_at = Some(now);
+        self.job.expires_at = now.checked_add(ttl).ok();
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// Every known job; ids are UUIDv7, so this is submission order.
@@ -108,9 +140,9 @@ impl State {
 }
 
 /// Runs export jobs; see the module docs. Also serves inline clips.
-#[derive(Debug)]
 pub struct ExportQueue {
     exporter: Exporter,
+    holds: Arc<dyn HoldRepo>,
     limits: QueueLimits,
     state: Mutex<State>,
     wake: Notify,
@@ -120,11 +152,22 @@ pub struct ExportQueue {
     recent: Mutex<VecDeque<Recent>>,
 }
 
+impl std::fmt::Debug for ExportQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportQueue")
+            .field("exporter", &self.exporter)
+            .field("limits", &self.limits)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ExportQueue {
     #[must_use]
-    pub fn new(exporter: Exporter, limits: QueueLimits) -> Arc<Self> {
+    pub fn new(exporter: Exporter, holds: Arc<dyn HoldRepo>, limits: QueueLimits) -> Arc<Self> {
         Arc::new(Self {
             exporter,
+            holds,
             limits,
             state: Mutex::new(State::default()),
             wake: Notify::new(),
@@ -160,16 +203,62 @@ impl ExportQueue {
         }
     }
 
-    /// The worker: runs queued jobs one at a time until `shutdown`
-    /// completes, abandoning the job in progress.
+    /// The worker: runs queued jobs one at a time, and renews the holds of
+    /// the unfinished ones, until `shutdown` completes, abandoning the job
+    /// in progress.
+    ///
+    /// Run it again if it panics: it first fails the job the panic
+    /// interrupted, whose footage would otherwise stay held.
     pub async fn run(self: Arc<Self>, shutdown: impl Future<Output = ()>) {
-        tokio::pin!(shutdown);
-        loop {
-            tokio::select! {
-                () = &mut shutdown => return,
-                () = self.run_next() => {}
+        let jobs = async {
+            self.fail_interrupted().await;
+            loop {
+                self.run_next().await;
             }
+        };
+        let renewals = async {
+            loop {
+                tokio::time::sleep(HOLD_RENEWAL).await;
+                self.renew_holds().await;
+            }
+        };
+        tokio::select! {
+            () = shutdown => {}
+            () = jobs => {}
+            () = renewals => {}
         }
+    }
+
+    /// Extend the hold of every job still queued or running. A failure is
+    /// logged and retried at the next renewal.
+    pub(super) async fn renew_holds(&self) {
+        let unfinished: Vec<ExportId> = self
+            .state
+            .lock()
+            .jobs
+            .iter()
+            .filter(|(_, e)| e.job.finished_at.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if let Err(e) = self.holds.renew_exports(&unfinished, lease_end()).await {
+            warn!(error = %e, "could not renew the holds of running exports");
+        }
+    }
+
+    /// Release a job's hold on its footage. A failure leaves it to lapse.
+    async fn release_hold(&self, id: ExportId) {
+        if let Err(e) = self.holds.release_export(id).await {
+            warn!(export_id = %id, error = %e, "could not release an export's hold; it will lapse");
+        }
+    }
+
+    /// Whether no more jobs may wait; counts the refusal.
+    fn refuses(&self, state: &State) -> bool {
+        let full = state.waiting.len() >= self.limits.waiting;
+        if full {
+            counter!("falcon_export_jobs_total", "outcome" => "refused").increment(1);
+        }
+        full
     }
 
     /// Wait for a queued job and run it.
@@ -205,7 +294,34 @@ impl ExportQueue {
             }
         };
         let outcome = self.exporter.scan(range, &progress, &cancelled).await;
-        let now = Timestamp::now();
+        self.finish(id, outcome);
+        self.release_hold(id).await;
+    }
+
+    /// Fail every job an earlier [`Self::run`] left running, and let its
+    /// footage go. Not tried again: the scan that ended the worker once may
+    /// do so each time.
+    async fn fail_interrupted(&self) {
+        let interrupted: Vec<ExportId> = self
+            .state
+            .lock()
+            .jobs
+            .iter_mut()
+            .filter(|(_, e)| matches!(e.job.state, ExportState::Running { .. }))
+            .map(|(id, e)| {
+                error!(export_id = %id, "export job was interrupted");
+                let reason = "the export was interrupted".into();
+                e.close(ExportState::Failed { reason }, "failed", self.limits.ttl);
+                *id
+            })
+            .collect();
+        for id in interrupted {
+            self.release_hold(id).await;
+        }
+    }
+
+    /// Record how job `id`'s scan ended.
+    fn finish(&self, id: ExportId, outcome: Result<Option<Clip>, LiveError>) {
         let mut state = self.state.lock();
         // Removed while it ran: its owner no longer wants it.
         let Some(entry) = state.jobs.get_mut(&id) else {
@@ -233,10 +349,49 @@ impl ExportQueue {
                 )
             }
         };
-        counter!("falcon_export_jobs_total", "outcome" => label).increment(1);
-        entry.job.state = job_state;
-        entry.job.finished_at = Some(now);
-        entry.job.expires_at = now.checked_add(self.limits.ttl).ok();
+        entry.close(job_state, label, self.limits.ttl);
+    }
+
+    /// Queue job `id` and wake the worker; `None` when the queue filled up
+    /// while its hold was being taken.
+    fn enqueue(&self, id: ExportId, owner: String, range: ClipRange) -> Option<ExportJob> {
+        let mut state = self.pruned();
+        if self.refuses(&state) {
+            return None;
+        }
+        let job = ExportJob {
+            id,
+            owner,
+            range,
+            state: ExportState::Queued,
+            created_at: Timestamp::now(),
+            finished_at: None,
+            expires_at: None,
+        };
+        state.jobs.insert(
+            id,
+            Entry {
+                job: job.clone(),
+                clip: None,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        state.waiting.push_back(id);
+        drop(state);
+        self.wake.notify_one();
+        Some(job)
+    }
+
+    /// Forget job `id`, stopping its scan if it runs.
+    fn forget(&self, id: ExportId) -> Option<ExportJob> {
+        let mut state = self.pruned();
+        let entry = state.jobs.remove(&id)?;
+        state.waiting.retain(|w| *w != id);
+        entry.cancelled.store(true, Ordering::Relaxed);
+        if entry.job.finished_at.is_none() {
+            counter!("falcon_export_jobs_total", "outcome" => "cancelled").increment(1);
+        }
+        Some(entry.job)
     }
 
     fn pruned(&self) -> parking_lot::MutexGuard<'_, State> {
@@ -269,33 +424,24 @@ impl ClipExporter for ExportQueue {
         }
     }
 
-    fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
-        let mut state = self.pruned();
-        if state.waiting.len() >= self.limits.waiting {
-            counter!("falcon_export_jobs_total", "outcome" => "refused").increment(1);
+    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
+        if self.refuses(&self.pruned()) {
             return Err(ExportError::QueueFull);
         }
-        let job = ExportJob {
-            id: ExportId::new(),
-            owner,
-            range,
-            state: ExportState::Queued,
-            created_at: Timestamp::now(),
-            finished_at: None,
-            expires_at: None,
-        };
-        state.jobs.insert(
-            job.id,
-            Entry {
-                job: job.clone(),
-                clip: None,
-                cancelled: Arc::new(AtomicBool::new(false)),
-            },
-        );
-        state.waiting.push_back(job.id);
-        drop(state);
-        self.wake.notify_one();
-        Ok(job)
+        // Held before it is queued, so the footage stays from here on.
+        let id = ExportId::new();
+        self.holds
+            .hold_export(id, range, &owner, lease_end())
+            .await
+            .map_err(|e| match e {
+                DbError::NotFound { .. } => ExportError::NoFootage,
+                e => ExportError::Failed(PortError::new(e)),
+            })?;
+        let queued = self.enqueue(id, owner, range);
+        if queued.is_none() {
+            self.release_hold(id).await;
+        }
+        queued.ok_or(ExportError::QueueFull)
     }
 
     fn job(&self, id: ExportId) -> Option<ExportJob> {
@@ -311,14 +457,11 @@ impl ClipExporter for ExportQueue {
         Some(Arc::new(Clip::open(file)))
     }
 
-    fn remove(&self, id: ExportId) -> Option<ExportJob> {
-        let mut state = self.pruned();
-        let entry = state.jobs.remove(&id)?;
-        state.waiting.retain(|w| *w != id);
-        entry.cancelled.store(true, Ordering::Relaxed);
-        if entry.job.finished_at.is_none() {
-            counter!("falcon_export_jobs_total", "outcome" => "cancelled").increment(1);
+    async fn remove(&self, id: ExportId) -> Option<ExportJob> {
+        let job = self.forget(id)?;
+        if job.finished_at.is_none() {
+            self.release_hold(id).await;
         }
-        Some(entry.job)
+        Some(job)
     }
 }

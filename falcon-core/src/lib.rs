@@ -56,8 +56,8 @@ pub use export::{
 };
 pub use ids::{
     AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
-    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
-    ReviewItemId, SegmentId, SessionId, UserId,
+    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, HoldId, IdParseError,
+    RecordingId, ReviewItemId, SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,

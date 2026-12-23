@@ -146,7 +146,7 @@ pub(super) fn spawn_export_queue(
         repos.segments.clone(),
         repos.recordings.clone(),
     );
-    let queue = ExportQueue::new(exporter, QueueLimits::default());
+    let queue = ExportQueue::new(exporter, repos.holds.clone(), QueueLimits::default());
     let handle = spawn_supervised("export-queue", shutdown.clone(), {
         let (queue, cancel) = (queue.clone(), shutdown.child_token());
         move || queue.clone().run(cancel.clone().cancelled_owned())

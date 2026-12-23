@@ -54,7 +54,7 @@ pub(crate) struct ReviewPath {
 }
 
 /// A review item of a camera the caller may see; any other is a 404.
-async fn load(
+pub(super) async fn load(
     api: &ApiContext,
     caller: &Principal,
     id: ReviewItemId,

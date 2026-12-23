@@ -1,9 +1,10 @@
-//! Retention sweeper (adr/0044): tiers each camera's sealed chunks by its
+//! Retention sweeper (adr/0064): tiers each camera's sealed chunks by its
 //! recording settings, deletes whole chunks whose tier's day window has
 //! passed, and enforces each camera's byte quota; plus the emergency
 //! disk-pressure eviction loop (oldest-first, ignoring every setting) that
 //! keeps recording alive when the disk runs out. Only sealed chunks are
-//! ever deleted: an open chunk is still being written.
+//! ever deleted: an open chunk is still being written. A chunk a retention
+//! hold pins is never deleted, by any of these.
 
 mod policies;
 #[cfg(test)]
@@ -102,6 +103,16 @@ pub struct EvictionConfig {
     /// Eviction stops (and the health component recovers) at
     /// `watermark + hysteresis` (`storage.disk_evict_hysteresis_bytes`).
     pub hysteresis_bytes: u64,
+}
+
+/// What became of a chunk retention set out to delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deletion {
+    Deleted,
+    /// A retention hold pins it (adr/0064): kept, and no failure.
+    Held,
+    /// Logged; the next sweep retries it.
+    Failed,
 }
 
 struct EvictionState {
@@ -293,8 +304,8 @@ impl RetentionSweeper {
     /// Oldest sealed chunks go first, whatever their recording's status or
     /// tier: a sealed chunk is finished footage, and a continuous recording
     /// that runs for weeks must be evictable too. Every camera's recording
-    /// settings are deliberately ignored (D5), and open chunks are never
-    /// touched. Pressure is re-sampled between small batches so eviction
+    /// settings are deliberately ignored (D5); open chunks and held ones
+    /// (adr/0064) are never touched. Pressure is re-sampled between small batches so eviction
     /// stops as soon as free space clears `watermark + hysteresis`. Unknown
     /// pressure (no successful sample) never evicts.
     #[instrument(skip(self))]
@@ -342,7 +353,8 @@ impl RetentionSweeper {
             if batch.is_empty() {
                 error!(
                     "disk below watermark but no evictable chunks remain \
-                     (only open chunks or non-footage data left)"
+                     (only open chunks, footage under a retention hold or \
+                     non-footage data left)"
                 );
                 break;
             }
@@ -350,10 +362,14 @@ impl RetentionSweeper {
                 if evicted >= EVICTION_PASS_CAP {
                     break;
                 }
-                if let Err(e) = self.delete_one(&chunk).await {
-                    warn!(error = %e, storage_key = %chunk.storage_key,
-                        "failed to evict chunk; will retry");
-                    continue;
+                match self.delete_one(&chunk).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        warn!(error = %e, storage_key = %chunk.storage_key,
+                            "failed to evict chunk; will retry");
+                        continue;
+                    }
                 }
                 counter!("falcon_storage_evicted_chunks_total",
                     "camera" => chunk.camera_id.to_string())
@@ -460,7 +476,7 @@ impl RetentionSweeper {
             self.chunks.set_tier(&chunk.storage_key, tier).await?;
             report.tiered += 1;
             counter!("falcon_retention_tiered_total", "tier" => tier.as_str()).increment(1);
-            if tier == ChunkTier::Discard && self.delete_logged(&chunk).await {
+            if tier == ChunkTier::Discard && self.delete_logged(&chunk).await == Deletion::Deleted {
                 counter!("falcon_retention_deleted_total").increment(1);
                 report.deleted += 1;
             }
@@ -489,7 +505,7 @@ impl RetentionSweeper {
                     report.promoted += 1;
                     continue;
                 }
-                if self.delete_logged(&chunk).await {
+                if self.delete_logged(&chunk).await == Deletion::Deleted {
                     counter!("falcon_retention_deleted_total").increment(1);
                     report.deleted += 1;
                 }
@@ -507,7 +523,8 @@ impl RetentionSweeper {
     /// Delete the camera's quota candidates until its tiered bytes fit
     /// `quota`, or the budget runs out. A chunk awaiting its tier is
     /// neither counted nor deleted: the review items that decide it may not
-    /// be reported yet, so it waits for tiering like any other. A non-event
+    /// be reported yet, so it waits for tiering like any other. A held
+    /// chunk is counted but not deleted (adr/0064). A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
     /// to `event` instead, as at expiry (adr/0044), and re-ranked with the
     /// other events by age within the batch already listed
@@ -548,10 +565,14 @@ impl RetentionSweeper {
                     requeue_promoted(&mut queue, chunk, complete);
                     continue;
                 }
-                if !self.delete_logged(&chunk).await {
+                match self.delete_logged(&chunk).await {
+                    Deletion::Deleted => {}
+                    // Held since it was listed; still counted, and not
+                    // listed again.
+                    Deletion::Held => continue,
                     // It would be listed first again; the next sweep
                     // retries it.
-                    return Ok(());
+                    Deletion::Failed => return Ok(()),
                 }
                 used = used.saturating_sub(chunk.size_bytes);
                 counter!("falcon_retention_quota_deleted_total",
@@ -596,9 +617,10 @@ impl RetentionSweeper {
     }
 
     /// [`Self::delete_one`], logging a failure the next sweep retries.
-    async fn delete_logged(&self, chunk: &Chunk) -> bool {
+    async fn delete_logged(&self, chunk: &Chunk) -> Deletion {
         match self.delete_one(chunk).await {
-            Ok(()) => true,
+            Ok(true) => Deletion::Deleted,
+            Ok(false) => Deletion::Held,
             Err(e) => {
                 warn!(
                     error = %e,
@@ -606,18 +628,27 @@ impl RetentionSweeper {
                     storage_key = %chunk.storage_key,
                     "failed to delete chunk; will retry next sweep"
                 );
-                false
+                Deletion::Failed
             }
         }
     }
 
-    /// Delete one chunk: its object, then its row, which takes its fragment
-    /// rows with it. A failure between the two leaves a row whose object is
-    /// gone, which the next sweep deletes again (deletes are idempotent).
-    async fn delete_one(&self, chunk: &Chunk) -> Result<(), RecordError> {
+    /// Delete one chunk unless a retention hold pins it: its object, then
+    /// its row, which takes its fragment rows with it. A failure between the
+    /// two leaves a row whose object is gone, which the next sweep deletes
+    /// again (deletes are idempotent). `false` when it is held.
+    ///
+    /// Every deletion comes through here. The feeds leave held chunks out,
+    /// but a slow store can put minutes between listing a chunk and reaching
+    /// it, so the hold is looked for again now (adr/0064).
+    async fn delete_one(&self, chunk: &Chunk) -> Result<bool, RecordError> {
         let key = StorageKey::new(chunk.storage_key.clone())?;
+        if self.chunks.is_held(&chunk.storage_key).await? {
+            debug!(storage_key = %chunk.storage_key, "chunk is held; not deleting it");
+            return Ok(false);
+        }
         self.storage.delete(&key).await?;
         self.chunks.delete(&chunk.storage_key).await?;
-        Ok(())
+        Ok(true)
     }
 }

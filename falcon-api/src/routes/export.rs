@@ -171,6 +171,7 @@ pub(crate) async fn create_export(
     let job = api
         .exports
         .submit(caller.actor(), range)
+        .await
         .map_err(export_error)?;
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
 }
@@ -248,6 +249,6 @@ pub(crate) async fn delete_export(
 ) -> Result<NoContent, ApiError> {
     let caller = principal(caller.into_inner());
     let job = visible_job(&api, &caller, path.export_id)?;
-    api.exports.remove(job.id);
+    api.exports.remove(job.id).await;
     Ok(NoContent)
 }
