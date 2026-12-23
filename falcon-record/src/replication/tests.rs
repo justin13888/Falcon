@@ -93,8 +93,8 @@ impl Storage for Backend {
         content_type: ContentType,
     ) -> Result<(), StorageError> {
         self.up()?;
-        let _permit = self.gate.acquire().await.unwrap();
         self.puts.fetch_add(1, Ordering::SeqCst);
+        let _permit = self.gate.acquire().await.unwrap();
         self.inner.put(key, body, content_type).await
     }
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
@@ -353,25 +353,14 @@ async fn a_delete_reaches_the_target() {
 async fn a_delete_during_the_copy_wins() {
     let rig = Rig::new().await;
     rig.store("a").await;
-    let gate = rig
-        .target
-        .gate
-        .acquire_many(Semaphore::MAX_PERMITS as u32)
-        .await
-        .unwrap();
+    rig.target.gate.forget_permits(Semaphore::MAX_PERMITS);
     let delete = async {
-        // The copy holds its claim once its task is no longer due.
-        while !rig
-            .repo
-            .due(TARGET, rig.clock.now(), 1)
-            .await
-            .unwrap()
-            .is_empty()
-        {
+        while rig.target.puts.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
         rig.stack().delete(&k("a")).await.unwrap();
-        drop(gate);
+        assert!(!rig.target.holds("a").await, "the copy is still held back");
+        rig.target.gate.add_permits(1);
     };
     let (pass, ()) = tokio::join!(rig.pass(), delete);
     assert_eq!(pass, Pass::CaughtUp);
