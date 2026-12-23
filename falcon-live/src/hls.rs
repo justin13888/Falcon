@@ -38,8 +38,8 @@ const PLAYLIST: &str = "application/vnd.apple.mpegurl";
 const SEGMENT: &str = "video/iso.segment";
 const INIT: &str = "video/mp4";
 
-/// Live media changes by the second, and its URLs may name other bytes after
-/// a restart.
+/// Live playlists change by the second, and live media is gone within a few
+/// segments: nothing for a cache to keep.
 const LIVE_CACHING: &str = "no-store";
 
 /// Codec advertised in a master playlist whose init segment does not parse.

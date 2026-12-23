@@ -175,7 +175,6 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
 | `list_for_recording` | `ORDER BY sequence ASC`. |
 | `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the timeline page feed and the VOD playlist generator's query ([stream/hls](../stream/hls.md)). |
-| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window. |
 
 **`ChunkRepo`** (`repositories/chunk.rs`): a row is a chunk object,
 `open` while its recorder appends and `sealed` once uploaded.

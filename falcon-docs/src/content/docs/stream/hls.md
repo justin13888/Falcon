@@ -57,8 +57,9 @@ ingest ──▶ LiveFeed ──▶ LiveMuxer ──▶ LiveStream ──▶ HTT
   an idle stream starting again opens a new one, separated by
   `EXT-X-DISCONTINUITY` and a new `EXT-X-MAP`. The frames still buffered
   under the old one end its last segment.
-- Media sequence numbers only rise within a process and restart with it;
-  players resynchronise.
+- Media sequence numbers and epoch ids start at the wall clock's second, so
+  they rise over a restart too, and no live URL names other bytes unless that
+  clock is set back.
 
 ### Low latency
 
