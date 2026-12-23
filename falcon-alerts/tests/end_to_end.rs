@@ -1,6 +1,6 @@
-//! Alerting end to end over the real repositories (adr/0043): a review
-//! item matched by a rule becomes a notification on the bus and two
-//! deliveries, a signed webhook to a fake receiver and a UnifiedPush
+//! Alerting end to end over the real repositories (adr/0072): a review
+//! item matched by a rule, or a camera that goes and returns, becomes a
+//! notification on the bus and two deliveries, a signed webhook to a fake receiver and a UnifiedPush
 //! message to a fake ntfy, the latter retried after its distributor fails
 //! once.
 
@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_alerts::{
-    AlertEngine, HttpSender, OutboxWorker, PublishingReviewSink, PushPayload, SIGNATURE_HEADER,
-    WebhookPayload, verify,
+    AlertEngine, FaultMonitor, HttpSender, OutboxWorker, PublishingReviewSink, PushPayload,
+    SIGNATURE_HEADER, WebhookPayload, verify,
 };
 use falcon_core::{
-    AlertChannel, AlertChannelId, AlertChannelKind, AlertNotifier as _, AlertRule, AlertRuleId,
-    ArmingMode, BroadcastEventBus, CameraId, CameraState, Clock, DeliveryState, EventBus,
+    AlertChannel, AlertChannelId, AlertChannelKind, AlertNotification, AlertNotifier as _,
+    AlertRule, AlertRuleId, AlertTrigger, ArmingMode, ArmingState, BroadcastEventBus,
+    CameraDelivery, CameraId, CameraState, CameraWatch, Clock, DeliveryState, EventBus,
     EventPayload, ReviewItemId, ReviewItemRow, ReviewSeverity, ReviewSink as _, UserId,
 };
 use falcon_db::{Camera, Pool, Repositories, Role, User};
@@ -36,6 +37,31 @@ impl Clock for TestClock {
 
     async fn sleep(&self, dur: Duration) {
         tokio::time::sleep(dur).await;
+    }
+}
+
+/// A camera whose last frame came at an instant the test sets.
+struct TestCamera {
+    camera_id: CameraId,
+    last_frame: Mutex<Timestamp>,
+    clock: Arc<TestClock>,
+}
+
+impl CameraWatch for TestCamera {
+    fn deliveries(&self) -> Vec<CameraDelivery> {
+        let last_frame = *self.last_frame.lock().unwrap();
+        vec![CameraDelivery {
+            camera_id: self.camera_id,
+            running_for: Duration::from_secs(3_600),
+            last_frame_ago: Some(
+                self.clock
+                    .now()
+                    .duration_since(last_frame)
+                    .try_into()
+                    .unwrap(),
+            ),
+            last_footage_at: None,
+        }]
     }
 }
 
@@ -85,12 +111,20 @@ async fn a_review_item_reaches_a_webhook_and_a_unified_push_distributor() {
             user_id: user.id,
             name: "People".into(),
             enabled: true,
+            triggers: vec![
+                AlertTrigger::ReviewItem,
+                AlertTrigger::CameraOffline,
+                AlertTrigger::CameraOnline,
+            ],
             cameras: vec![camera.id],
             camera_groups: Vec::new(),
             labels: vec!["person".into()],
             zones: Vec::new(),
             severities: vec![ReviewSeverity::Alert],
             arming_modes: vec![ArmingMode::Away],
+            faults_follow_arming: false,
+            camera_offline_seconds: 30,
+            replication_lag_seconds: 3_600,
             cooldown_seconds: 300,
             quiet_hours: None,
             created_at: start,
@@ -246,4 +280,60 @@ async fn a_review_item_reaches_a_webhook_and_a_unified_push_distributor() {
     assert_eq!(outbox.drain_once().await.unwrap(), 2);
     assert_eq!(receiver.received_requests().await.unwrap().len(), 2);
     assert_eq!(ntfy.received_requests().await.unwrap().len(), 3);
+
+    // The camera stops, seconds after the item and with the household
+    // disarmed: one offline alert, and one online alert on its return, by
+    // the same ways.
+    repos
+        .arming
+        .set(&ArmingState {
+            mode: ArmingMode::Off,
+            set_at: start,
+            ..ArmingState::default()
+        })
+        .await
+        .unwrap();
+    let porch = Arc::new(TestCamera {
+        camera_id: camera.id,
+        last_frame: Mutex::new(clock.now()),
+        clock: clock.clone(),
+    });
+    let monitor = FaultMonitor::new(engine.clone(), porch.clone(), clock.clone());
+    let mut told = Vec::new();
+    for second in 0..60 {
+        *clock.0.lock().unwrap() = start + SignedDuration::from_secs(10 + second);
+        if second >= 45 {
+            *porch.last_frame.lock().unwrap() = clock.now();
+        }
+        for notification in monitor.check().await {
+            told.push((second, notification));
+        }
+    }
+    let when: Vec<_> = told.iter().map(|(s, n)| (*s, n.trigger)).collect();
+    assert_eq!(
+        when,
+        [
+            (30, Some(AlertTrigger::CameraOffline)),
+            (45, Some(AlertTrigger::CameraOnline))
+        ]
+    );
+    assert_eq!(outbox.drain_once().await.unwrap(), 4);
+    let hooks = receiver.received_requests().await.unwrap();
+    let sent: Vec<AlertNotification> = hooks[2..]
+        .iter()
+        .map(|r| {
+            serde_json::from_slice::<WebhookPayload>(&r.body)
+                .unwrap()
+                .notification
+        })
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert!(told.iter().all(|(_, n)| sent.contains(n)));
+    assert_eq!(ntfy.received_requests().await.unwrap().len(), 5);
+    let stored = repos
+        .alert_notifications
+        .list_for_user(user.id, 10, 0)
+        .await
+        .unwrap();
+    assert!(told.iter().all(|(_, n)| stored.contains(n)));
 }

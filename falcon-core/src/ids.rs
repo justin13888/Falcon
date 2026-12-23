@@ -160,24 +160,24 @@ define_id!(
     "HoldId"
 );
 define_id!(
-    /// Identifier for a user's alert rule (adr/0043).
+    /// Identifier for a user's alert rule (adr/0072).
     AlertRuleId,
     "AlertRuleId"
 );
 define_id!(
     /// Identifier for a user's alert delivery channel: a webhook or a
-    /// UnifiedPush endpoint (adr/0043).
+    /// UnifiedPush endpoint (adr/0072).
     AlertChannelId,
     "AlertChannelId"
 );
 define_id!(
-    /// Identifier for a notification raised for one user (adr/0043).
+    /// Identifier for a notification raised for one user (adr/0072).
     AlertNotificationId,
     "AlertNotificationId"
 );
 define_id!(
     /// Identifier for one notification's delivery to one channel: a row of
-    /// the delivery outbox (adr/0043).
+    /// the delivery outbox (adr/0072).
     AlertDeliveryId,
     "AlertDeliveryId"
 );

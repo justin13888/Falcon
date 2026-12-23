@@ -1,6 +1,6 @@
-//! Alerting (adr/0004, adr/0043): per-user rules over review items, the
-//! household's arming mode, and the notifications and deliveries the rules
-//! produce.
+//! Alerting (adr/0004, adr/0072): per-user rules over review items and
+//! faults of the system, the household's arming mode, and the notifications
+//! and deliveries the rules produce.
 //!
 //! `falcon-alerts` evaluates rules and drains the delivery outbox through
 //! the [`AlertStore`] and [`AlertOutbox`] ports, which `falcon-db`
@@ -10,6 +10,12 @@
 //! compiled in (adr/0023).
 
 mod schedule;
+mod trigger;
+
+pub use trigger::{
+    AlertTrigger, CameraDelivery, CameraWatch, MIN_CAMERA_OFFLINE_SECONDS,
+    MIN_REPLICATION_LAG_SECONDS, ReplicaBacklog,
+};
 
 use std::collections::BTreeSet;
 
@@ -36,7 +42,9 @@ pub enum ArmingMode {
     Home,
     /// Nobody is home: only rules armed for `away` fire.
     Away,
-    /// Disarmed: no rule fires.
+    /// Disarmed: no rule fires for a review item. Faults still raise
+    /// alerts, except under a rule with
+    /// [`faults_follow_arming`](AlertRule::faults_follow_arming).
     Off,
 }
 
@@ -161,18 +169,24 @@ pub struct QuietHours {
     pub utc_offset_minutes: i32,
 }
 
-/// One user's rule: which review items to be told about, and when.
+/// One user's rule: which review items and faults to be told about, and
+/// when.
 ///
-/// Every list filter is "any of"; an empty one matches everything.
+/// Every list filter is "any of"; an empty one matches everything. The
+/// labels, zones and severities are properties of a review item and filter
+/// no fault.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertRule {
     pub id: AlertRuleId,
     pub user_id: UserId,
     pub name: String,
     pub enabled: bool,
-    /// Cameras the item's camera may be. With `camera_groups`, one filter:
-    /// the item passes when its camera is named here or belongs now to a
-    /// group named there, and both empty pass every camera.
+    /// What raises an alert under this rule; never empty.
+    pub triggers: Vec<AlertTrigger>,
+    /// Cameras the item's or fault's camera may be. With `camera_groups`,
+    /// one filter: it passes when its camera is named here or belongs now
+    /// to a group named there, and both empty pass every camera. A fault of
+    /// a store concerns every camera and passes either way.
     pub cameras: Vec<CameraId>,
     /// Camera groups (adr/0049) whose current members the item's camera
     /// may be. A group deleted since matches nothing.
@@ -184,10 +198,19 @@ pub struct AlertRule {
     pub zones: Vec<String>,
     /// Severities the item may have; never empty.
     pub severities: Vec<ReviewSeverity>,
-    /// Arming modes the rule fires in; never empty, never `off`.
+    /// Arming modes the rule fires in; never empty, never `off`. Faults
+    /// ignore them unless `faults_follow_arming`.
     pub arming_modes: Vec<ArmingMode>,
+    /// Whether `arming_modes` limits faults as it does review items. By
+    /// default a fault raises an alert in every mode, `off` included.
+    pub faults_follow_arming: bool,
+    /// How long a camera must have delivered no video to be offline.
+    pub camera_offline_seconds: u32,
+    /// How old the oldest operation an off-site store is owed must be for
+    /// replication to lag.
+    pub replication_lag_seconds: u32,
     /// The least time between two notifications of this rule for one
-    /// camera.
+    /// trigger, and for one camera where the trigger is a camera's.
     pub cooldown_seconds: u32,
     pub quiet_hours: Option<QuietHours>,
     pub created_at: Timestamp,
@@ -240,15 +263,25 @@ pub struct AlertChannel {
     pub created_at: Timestamp,
 }
 
-/// One thing a user was told: a review item a rule matched, or a test.
+/// One thing a user was told: a review item or a fault a rule matched, or a
+/// test.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlertNotification {
     pub id: AlertNotificationId,
     pub user_id: UserId,
     /// `None` for a test notification.
     pub rule_id: Option<AlertRuleId>,
+    /// What raised it. `None` for a test notification, and for one
+    /// journaled before triggers existed.
+    #[serde(default)]
+    pub trigger: Option<AlertTrigger>,
+    /// `None` for a test notification and for a fault of a store.
     pub camera_id: Option<CameraId>,
     pub review_item_id: Option<ReviewItemId>,
+    /// Which occurrence of a fault it tells of: a user is told of each one
+    /// once. `None` when it tells of no fault.
+    #[serde(default)]
+    pub fault_key: Option<String>,
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
@@ -350,22 +383,27 @@ pub trait AlertStore: Send + Sync + 'static {
     async fn camera_name(&self, camera: CameraId) -> Result<Option<String>, PortError>;
     /// The camera groups `camera` belongs to now (adr/0049).
     async fn camera_groups_of(&self, camera: CameraId) -> Result<Vec<CameraGroupId>, PortError>;
-    /// When `rule` last notified about `camera`.
+    /// When `rule` last notified of `trigger`, about `camera` or, when it
+    /// is `None`, about anything.
     async fn last_notified(
         &self,
         rule: AlertRuleId,
-        camera: CameraId,
+        trigger: AlertTrigger,
+        camera: Option<CameraId>,
     ) -> Result<Option<Timestamp>, PortError>;
     /// `user`'s delivery channels.
     async fn channels(&self, user: UserId) -> Result<Vec<AlertChannel>, PortError>;
     /// Record `notification` with its `deliveries`, atomically. Returns
     /// `false`, writing nothing, when its user was already notified about
-    /// its review item.
+    /// its review item or its fault.
     async fn record_notification(
         &self,
         notification: &AlertNotification,
         deliveries: &[AlertDelivery],
     ) -> Result<bool, PortError>;
+    /// What each off-site store is still owed; one owed nothing live is
+    /// left out.
+    async fn replica_backlogs(&self) -> Result<Vec<ReplicaBacklog>, PortError>;
 }
 
 /// The delivery outbox the sender drains.
@@ -412,4 +450,5 @@ pub trait AlertNotifier: Send + Sync + 'static {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests;

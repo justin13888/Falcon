@@ -2051,6 +2051,11 @@ export interface components {
              */
             false_positive_at?: string | null;
         };
+        /**
+         * @description What raises an alert.
+         * @enum {string}
+         */
+        AlertTrigger: "review_item" | "camera_offline" | "camera_online" | "recording_gap" | "storage_failure" | "footage_evicted" | "replication_lag";
         /** @description A notification an alert rule raised, or a test. */
         AlertNotification: {
             /** Format: uuid */
@@ -2065,7 +2070,12 @@ export interface components {
              * @description The rule that raised it; absent for a test.
              */
             rule_id?: string | null;
-            /** Format: uuid */
+            /** @description What raised it; absent for a test. */
+            trigger?: components["schemas"]["AlertTrigger"] | null;
+            /**
+             * Format: uuid
+             * @description Absent for a test and for a fault of a store.
+             */
             camera_id?: string | null;
             /** Format: uuid */
             review_item_id?: string | null;
@@ -2625,14 +2635,19 @@ export interface components {
             utc_offset_minutes: number;
         };
         /**
-         * @description Which review items notify the rule's owner. Each list filters only when
-         *     it is not empty, and matches when any of its values does.
+         * @description Which review items and system faults notify the rule's owner. Each list
+         *     filters only when it is not empty, and matches when any of its values
+         *     does. `labels`, `zones` and `severities` filter review items alone, and
+         *     `cameras` and `camera_groups` do not filter `storage_failure` and
+         *     `replication_lag`, which concern every camera.
          */
         AlertRule: {
             /** Format: uuid */
             id: string;
             name: string;
             enabled: boolean;
+            /** @description What raises an alert under the rule; never empty. */
+            triggers: components["schemas"]["AlertTrigger"][];
             /**
              * @description Only these cameras; empty, with no `camera_groups`, is every camera
              *     the owner may see. Lists only cameras the owner is granted now
@@ -2666,12 +2681,34 @@ export interface components {
             zones: string[];
             /** @description Never empty. */
             severities: components["schemas"]["ReviewSeverity"][];
-            /** @description The modes the rule fires in: `home`, `away` or both. */
+            /**
+             * @description The modes the rule fires in: `home`, `away` or both. They limit
+             *     faults only with `faults_follow_arming`.
+             */
             arming_modes: components["schemas"]["ArmingMode"][];
             /**
+             * @description Whether faults, too, raise alerts only in `arming_modes`. When false
+             *     they do in every mode, `off` included.
+             */
+            faults_follow_arming: boolean;
+            /**
              * Format: uint32
-             * @description After a notification, the same camera is silent under this rule for
-             *     this long.
+             * @description How long a camera delivers no video before it is offline.
+             */
+            camera_offline_seconds: number;
+            /**
+             * Format: uint32
+             * @description How old the oldest operation an off-site store is still owed must be
+             *     for `replication_lag`.
+             */
+            replication_lag_seconds: number;
+            /**
+             * Format: uint32
+             * @description After a notification, the same trigger is silent under this rule for
+             *     this long: for the same camera, or altogether for
+             *     `storage_failure`, `footage_evicted` and `replication_lag`. A fault
+             *     that still lasts then raises its alert late, and the end of an
+             *     outage the owner was told of is never held back.
              */
             cooldown_seconds: number;
             quiet_hours?: components["schemas"]["QuietHours"] | null;
@@ -2686,6 +2723,8 @@ export interface components {
             name: string;
             /** @description Absent: enabled. */
             enabled?: boolean | null;
+            /** @description Absent: `review_item` only. Empty is refused. */
+            triggers?: components["schemas"]["AlertTrigger"][] | null;
             /**
              * @description Absent or empty, with no `camera_groups`: every camera the owner may
              *     see. Each must be one the owner is granted.
@@ -2704,6 +2743,18 @@ export interface components {
             severities?: components["schemas"]["ReviewSeverity"][] | null;
             /** @description Absent: `away` only. Empty or `off` is refused. */
             arming_modes?: components["schemas"]["ArmingMode"][] | null;
+            /** @description Absent: false, so faults raise alerts whatever the arming mode. */
+            faults_follow_arming?: boolean | null;
+            /**
+             * Format: uint32
+             * @description `10` to `86400`. Absent: 30.
+             */
+            camera_offline_seconds?: number | null;
+            /**
+             * Format: uint32
+             * @description `60` to `2592000`, 30 days. Absent: 3600.
+             */
+            replication_lag_seconds?: number | null;
             /**
              * Format: uint32
              * @description At most 86400. Absent: 60.

@@ -1,4 +1,4 @@
-//! Times of day (adr/0043): which arming mode is in force, and whether a
+//! Times of day (adr/0072): which arming mode is in force, and whether a
 //! rule's quiet hours hold, at an instant.
 //!
 //! Every time of day is minutes after local midnight at a fixed UTC

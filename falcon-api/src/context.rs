@@ -155,7 +155,7 @@ pub struct ApiContext {
     pub feed: JournalFeed,
     /// Clip export: inline clips and export jobs (adr/0042).
     pub exports: Arc<dyn ClipExporter>,
-    /// Sends test notifications through the alert engine (adr/0043).
+    /// Sends test notifications through the alert engine (adr/0072).
     pub alerts: Arc<dyn AlertNotifier>,
     /// What each running camera is doing (adr/0060).
     pub camera_stats: CameraStats,

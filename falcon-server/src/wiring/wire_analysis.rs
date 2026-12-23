@@ -135,7 +135,7 @@ impl AnalysisRig {
             outputs: AnalysisOutputs {
                 sink: Arc::new(parts.repos.clone()),
                 // Each item written is published, for the alert engine
-                // and the event stream (adr/0043).
+                // and the event stream (adr/0072).
                 reviews: Arc::new(falcon_alerts::PublishingReviewSink::new(
                     Arc::new(parts.repos.clone()),
                     parts.event_bus.clone(),

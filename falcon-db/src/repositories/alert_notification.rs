@@ -1,9 +1,10 @@
-//! Alert notifications (adr/0043): what each user was told, recorded with
+//! Alert notifications (adr/0072): what each user was told, recorded with
 //! the deliveries it owes, and the history cooldown is measured against.
 
 use async_trait::async_trait;
 use falcon_core::{
-    AlertDelivery, AlertNotification, AlertNotificationId, AlertRuleId, CameraId, UserId,
+    AlertDelivery, AlertNotification, AlertNotificationId, AlertRuleId, AlertTrigger, CameraId,
+    UserId,
 };
 use jiff::Timestamp;
 use tracing::instrument;
@@ -22,8 +23,8 @@ const E: &str = "alert_notification";
 pub trait AlertNotificationRepo: Send + Sync + 'static {
     /// Record `notification` with its `deliveries`, atomically. Returns
     /// `false`, writing nothing, when its user already has a notification
-    /// for its review item. A user or channel that does not exist is
-    /// `NotFound`.
+    /// for its review item or its fault. A user or channel that does not
+    /// exist is `NotFound`.
     async fn record(
         &self,
         notification: &AlertNotification,
@@ -39,11 +40,13 @@ pub trait AlertNotificationRepo: Send + Sync + 'static {
     ) -> Result<Vec<AlertNotification>, DbError>;
     /// A notification's deliveries, oldest first.
     async fn deliveries(&self, id: AlertNotificationId) -> Result<Vec<AlertDelivery>, DbError>;
-    /// When `rule` last notified anyone about `camera`.
+    /// When `rule` last notified of `trigger`, about `camera` or, when it
+    /// is `None`, about anything.
     async fn last_notified(
         &self,
         rule: AlertRuleId,
-        camera: CameraId,
+        trigger: AlertTrigger,
+        camera: Option<CameraId>,
     ) -> Result<Option<Timestamp>, DbError>;
     /// Delete notifications raised before `cutoff` with their deliveries.
     /// Returns how many notifications went.
@@ -88,7 +91,7 @@ impl AlertNotificationRepo for SqlxAlertNotificationRepo {
             let inserted = sqlx::query(concat!(
                 "INSERT INTO alert_notifications (",
                 notification_columns!(),
-                ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                  ON CONFLICT DO NOTHING"
             ))
             .bind(n.id.to_string())
@@ -103,6 +106,8 @@ impl AlertNotificationRepo for SqlxAlertNotificationRepo {
             .bind(n.quiet)
             .bind(n.test)
             .bind(SqlTimestamp(n.created_at))
+            .bind(n.trigger.map(AlertTrigger::as_str))
+            .bind(n.fault_key.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(|e| missing(e, "user", n.user_id.to_string()))?
@@ -187,20 +192,30 @@ impl AlertNotificationRepo for SqlxAlertNotificationRepo {
         .collect())
     }
 
-    #[instrument(skip(self), fields(alert_rule_id = %rule, camera_id = %camera))]
+    #[instrument(skip(self), fields(alert_rule_id = %rule))]
     async fn last_notified(
         &self,
         rule: AlertRuleId,
-        camera: CameraId,
+        trigger: AlertTrigger,
+        camera: Option<CameraId>,
     ) -> Result<Option<Timestamp>, DbError> {
-        let last: Option<SqlTimestamp> = on_pool!(self.pool, |p| sqlx::query_scalar(
-            "SELECT MAX(created_at) FROM alert_notifications
-             WHERE rule_id = $1 AND camera_id = $2"
-        )
-        .bind(rule.to_string())
-        .bind(camera.to_string())
-        .fetch_one(p)
-        .await?);
+        let sql = match camera {
+            Some(_) => {
+                "SELECT MAX(created_at) FROM alert_notifications
+                 WHERE rule_id = $1 AND trigger_kind = $2 AND camera_id = $3"
+            }
+            // Bound all the same, so both have the same parameters.
+            None => {
+                "SELECT MAX(created_at) FROM alert_notifications
+                 WHERE rule_id = $1 AND trigger_kind = $2 AND CAST($3 AS TEXT) IS NULL"
+            }
+        };
+        let last: Option<SqlTimestamp> = on_pool!(self.pool, |p| sqlx::query_scalar(sql)
+            .bind(rule.to_string())
+            .bind(trigger.as_str())
+            .bind(camera.map(|c| c.to_string()))
+            .fetch_one(p)
+            .await?);
         Ok(last.map(|t| t.0))
     }
 
@@ -234,8 +249,9 @@ pub(crate) mod tests {
     contract_tests!(
         record_round_trips_with_its_deliveries,
         a_user_is_told_about_a_review_item_once,
+        a_user_is_told_about_a_fault_once,
         a_missing_channel_writes_nothing,
-        last_notified_is_per_rule_and_camera,
+        last_notified_is_per_rule_trigger_and_camera,
         lists_newest_first_and_prunes_with_deliveries,
     );
 
@@ -248,8 +264,10 @@ pub(crate) mod tests {
             id: AlertNotificationId::new(),
             user_id: user,
             rule_id: Some(AlertRuleId::new()),
+            trigger: Some(AlertTrigger::ReviewItem),
             camera_id: Some(CameraId::new()),
             review_item_id: Some(ReviewItemId::new()),
+            fault_key: None,
             title: "Person detected".into(),
             body: "Front door, in porch".into(),
             labels: vec!["person".into()],
@@ -323,11 +341,37 @@ pub(crate) mod tests {
         assert!(repo.record(&for_bob, &[]).await.unwrap());
         for _ in 0..2 {
             let test = AlertNotification {
+                trigger: None,
                 review_item_id: None,
                 test: true,
                 ..notification(alice, at(1))
             };
             assert!(repo.record(&test, &[]).await.unwrap());
+        }
+    }
+
+    /// A fault round-trips with its key, is told to each user once, and is
+    /// no duplicate of its next occurrence.
+    async fn a_user_is_told_about_a_fault_once(pool: Pool) {
+        let (alice, bob) = (owner(&pool, "alice").await, owner(&pool, "bob").await);
+        let repo = SqlxAlertNotificationRepo::new(pool);
+        let fault = |user, key: &str| AlertNotification {
+            trigger: Some(AlertTrigger::StorageFailure),
+            camera_id: None,
+            review_item_id: None,
+            fault_key: Some(key.into()),
+            ..notification(user, at(0))
+        };
+        let first = fault(alice, "storage_failure:a:1");
+        assert!(repo.record(&first, &[]).await.unwrap());
+        assert_eq!(repo.get(first.id).await.unwrap(), Some(first));
+        let again = fault(alice, "storage_failure:a:1");
+        assert!(!repo.record(&again, &[]).await.unwrap());
+        for other in [
+            fault(bob, "storage_failure:a:1"),
+            fault(alice, "storage_failure:a:2"),
+        ] {
+            assert!(repo.record(&other, &[]).await.unwrap());
         }
     }
 
@@ -350,12 +394,13 @@ pub(crate) mod tests {
         );
     }
 
-    async fn last_notified_is_per_rule_and_camera(pool: Pool) {
+    async fn last_notified_is_per_rule_trigger_and_camera(pool: Pool) {
+        const ITEM: AlertTrigger = AlertTrigger::ReviewItem;
         let alice = owner(&pool, "alice").await;
         let repo = SqlxAlertNotificationRepo::new(pool);
         let first = notification(alice, at(0));
-        let (rule, camera) = (first.rule_id.unwrap(), first.camera_id.unwrap());
-        assert_eq!(repo.last_notified(rule, camera).await.unwrap(), None);
+        let (rule, camera) = (first.rule_id.unwrap(), first.camera_id);
+        assert_eq!(repo.last_notified(rule, ITEM, camera).await.unwrap(), None);
         repo.record(&first, &[]).await.unwrap();
         let later = AlertNotification {
             id: AlertNotificationId::new(),
@@ -369,15 +414,32 @@ pub(crate) mod tests {
             review_item_id: Some(ReviewItemId::new()),
             camera_id: Some(CameraId::new()),
             created_at: at(500),
-            ..first
+            ..first.clone()
         };
         repo.record(&elsewhere, &[]).await.unwrap();
+        let offline = AlertNotification {
+            id: AlertNotificationId::new(),
+            trigger: Some(AlertTrigger::CameraOffline),
+            review_item_id: None,
+            fault_key: Some("camera_offline".into()),
+            created_at: at(700),
+            ..first
+        };
+        repo.record(&offline, &[]).await.unwrap();
+        for (trigger, camera, want) in [
+            (ITEM, camera, Some(at(90))),
+            (ITEM, None, Some(at(500))),
+            (AlertTrigger::CameraOffline, camera, Some(at(700))),
+            (AlertTrigger::CameraOnline, None, None),
+        ] {
+            assert_eq!(
+                repo.last_notified(rule, trigger, camera).await.unwrap(),
+                want,
+                "{trigger:?} {camera:?}"
+            );
+        }
         assert_eq!(
-            repo.last_notified(rule, camera).await.unwrap(),
-            Some(at(90))
-        );
-        assert_eq!(
-            repo.last_notified(AlertRuleId::new(), camera)
+            repo.last_notified(AlertRuleId::new(), ITEM, camera)
                 .await
                 .unwrap(),
             None

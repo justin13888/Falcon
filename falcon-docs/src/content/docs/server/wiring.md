@@ -222,7 +222,8 @@ chain, so a settings change rebuilds them all as one **generation**: a
 child shutdown scope holding the registry, the reconciler and its poll,
 the analysis and audio tasks, and the API router. What does not depend on
 settings — the pool, storage, the event bus, the HLS registry, auth, the
-alerts dispatcher, the listeners — lasts across generations (`Lasting`).
+alert workers, the camera meters and `storage:writes` health the fault
+monitor watches, the listeners — lasts across generations (`Lasting`).
 
 `PUT /api/settings` saves the document, then asks the serve loop to
 rebuild (`ReloadLifecycle`) and waits for the answer. The loop stops the

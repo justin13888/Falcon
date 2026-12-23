@@ -1,11 +1,11 @@
-//! Alert rules (adr/0043): which review items a user is told about, and
+//! Alert rules (adr/0072): which review items a user is told about, and
 //! when. Deleting the user deletes its rules.
 
 use async_trait::async_trait;
 use falcon_core::{AlertRule, AlertRuleId, QuietHours, UserId};
 use tracing::instrument;
 
-use super::alert_row::{from_json, id, invalid, to_json, ts};
+use super::alert_row::{count, from_json, id, invalid, to_json, ts};
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::row::DbRow;
@@ -18,7 +18,8 @@ macro_rules! columns {
     () => {
         "id, user_id, name, enabled, cameras_json, labels_json, zones_json, severities_json, \
          arming_modes_json, cooldown_seconds, quiet_start_minute, quiet_end_minute, \
-         quiet_utc_offset_minutes, created_at, updated_at, camera_groups_json"
+         quiet_utc_offset_minutes, created_at, updated_at, camera_groups_json, triggers_json, \
+         faults_follow_arming, camera_offline_seconds, replication_lag_seconds"
     };
 }
 
@@ -54,6 +55,7 @@ impl SqlxAlertRuleRepo {
 /// The columns a rule's fields encode to, in `columns!` order after the
 /// owner.
 struct Encoded {
+    triggers: String,
     cameras: String,
     camera_groups: String,
     labels: String,
@@ -65,6 +67,7 @@ struct Encoded {
 
 fn encode(rule: &AlertRule) -> Result<Encoded, DbError> {
     Ok(Encoded {
+        triggers: to_json(E, &rule.triggers)?,
         cameras: to_json(E, &rule.cameras)?,
         camera_groups: to_json(E, &rule.camera_groups)?,
         labels: to_json(E, &rule.labels)?,
@@ -91,7 +94,8 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "INSERT INTO alert_rules (",
             columns!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                       $17, $18, $19, $20)"
         ))
         .bind(rule.id.to_string())
         .bind(rule.user_id.to_string())
@@ -109,6 +113,10 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         .bind(SqlTimestamp(rule.created_at))
         .bind(SqlTimestamp(rule.updated_at))
         .bind(&enc.camera_groups)
+        .bind(&enc.triggers)
+        .bind(rule.faults_follow_arming)
+        .bind(i64::from(rule.camera_offline_seconds))
+        .bind(i64::from(rule.replication_lag_seconds))
         .execute(p)
         .await
         .map_err(|e| match &e {
@@ -175,7 +183,8 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
                     labels_json = $4, zones_json = $5, severities_json = $6,
                     arming_modes_json = $7, cooldown_seconds = $8, quiet_start_minute = $9,
                     quiet_end_minute = $10, quiet_utc_offset_minutes = $11, updated_at = $12,
-                    camera_groups_json = $14
+                    camera_groups_json = $14, triggers_json = $15, faults_follow_arming = $16,
+                    camera_offline_seconds = $17, replication_lag_seconds = $18
              WHERE id = $13"
         )
         .bind(&rule.name)
@@ -192,6 +201,10 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         .bind(SqlTimestamp(rule.updated_at))
         .bind(rule.id.to_string())
         .bind(&enc.camera_groups)
+        .bind(&enc.triggers)
+        .bind(rule.faults_follow_arming)
+        .bind(i64::from(rule.camera_offline_seconds))
+        .bind(i64::from(rule.replication_lag_seconds))
         .execute(p)
         .await?
         .rows_affected());
@@ -238,19 +251,22 @@ fn row_to_rule(row: &impl DbRow) -> Result<AlertRule, DbError> {
         }),
         _ => None,
     };
-    let cooldown: i64 = row.column("cooldown_seconds")?;
     Ok(AlertRule {
         id: id(E, row, "id")?,
         user_id: id(E, row, "user_id")?,
         name: row.column("name")?,
         enabled: row.column("enabled")?,
+        triggers: from_json(E, row, "triggers_json")?,
         cameras: from_json(E, row, "cameras_json")?,
         camera_groups: from_json(E, row, "camera_groups_json")?,
         labels: from_json(E, row, "labels_json")?,
         zones: from_json(E, row, "zones_json")?,
         severities: from_json(E, row, "severities_json")?,
         arming_modes: from_json(E, row, "arming_modes_json")?,
-        cooldown_seconds: u32::try_from(cooldown).map_err(|e| invalid(E, "cooldown_seconds", e))?,
+        faults_follow_arming: row.column("faults_follow_arming")?,
+        camera_offline_seconds: count(E, row, "camera_offline_seconds")?,
+        replication_lag_seconds: count(E, row, "replication_lag_seconds")?,
+        cooldown_seconds: count(E, row, "cooldown_seconds")?,
         quiet_hours,
         created_at: ts(row, "created_at")?,
         updated_at: ts(row, "updated_at")?,
@@ -261,7 +277,7 @@ fn row_to_rule(row: &impl DbRow) -> Result<AlertRule, DbError> {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use assert_matches::assert_matches;
-    use falcon_core::{ArmingMode, CameraGroupId, CameraId, ReviewSeverity};
+    use falcon_core::{AlertTrigger, ArmingMode, CameraGroupId, CameraId, ReviewSeverity};
     use jiff::Timestamp;
 
     use super::*;
@@ -282,12 +298,16 @@ pub(crate) mod tests {
             user_id: user,
             name: "porch people".into(),
             enabled: true,
+            triggers: vec![AlertTrigger::ReviewItem, AlertTrigger::CameraOffline],
             cameras: vec![CameraId::new()],
             camera_groups: vec![CameraGroupId::new()],
             labels: vec!["person".into()],
             zones: vec!["porch".into()],
             severities: vec![ReviewSeverity::Alert],
             arming_modes: vec![ArmingMode::Home, ArmingMode::Away],
+            faults_follow_arming: true,
+            camera_offline_seconds: 45,
+            replication_lag_seconds: 7200,
             cooldown_seconds: 60,
             quiet_hours: Some(QuietHours {
                 start_minute: 22 * 60,
@@ -318,7 +338,11 @@ pub(crate) mod tests {
         r.labels.clear();
         r.zones.clear();
         r.severities = vec![ReviewSeverity::Alert, ReviewSeverity::Detection];
+        r.triggers = AlertTrigger::ALL.to_vec();
         r.arming_modes = vec![ArmingMode::Away];
+        r.faults_follow_arming = false;
+        r.camera_offline_seconds = 10;
+        r.replication_lag_seconds = 60;
         r.cooldown_seconds = 0;
         r.quiet_hours = None;
         repo.update(&r).await.unwrap();

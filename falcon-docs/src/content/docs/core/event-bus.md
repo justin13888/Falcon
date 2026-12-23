@@ -58,7 +58,7 @@ it), so its serde form is contract: internally tagged with `type`,
 | `system_health` | `SystemHealth(SystemHealthEvent)` | `component: String`, `status: HealthStatus`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:118-123`) |
 | `review_item` | `ReviewItem(ReviewItemRow)` | the whole review item as written ([adr/0038](https://github.com/justin13888/Falcon/blob/master/adr/0038-review-items-zone-object-filters-and-analysis.pkl)); published by `PublishingReviewSink` **after** each upsert commits, for the alert engine and the event stream |
 | `alert_notification` | `AlertNotification` | a notification for one user, recorded with its outbox deliveries before it is published ([server/alerts](../server/alerts.md)); the event stream sends it only to that user |
-| `footage_evicted` | `FootageEvicted(FootageEvictedEvent)` | `camera_id: CameraId`, `limit: EvictionLimit` (`disk` \| `store_quota`), `chunks`, `event_chunks`, `bytes: u64`, `started_at`, `ended_at` — what one eviction pass took from one camera ([stream/retention](../stream/retention.md)), published after the footage is gone |
+| `footage_evicted` | `FootageEvicted(FootageEvictedEvent)` | `camera_id: CameraId`, `limit: EvictionLimit` (`disk` \| `store_quota`), `chunks`, `event_chunks`, `bytes: u64`, `started_at`, `ended_at` — what one eviction pass took from one camera ([stream/retention](../stream/retention.md)), published after the footage is gone and before the limit's health recovers |
 | `lagged` | `Lagged { lost: u64 }` | synthetic, emitted by the bus itself: `lost` = events dropped for *that subscriber* (`falcon-core/src/event_bus.rs:41-45`) |
 
 ### `CameraState` — the one canonical enum
@@ -171,6 +171,7 @@ listed where multiple writers overlap):
 | `storage:quota` | retention sweeper eviction | footage is being evicted to stay within `storage.store_quota_bytes`; recovers likewise |
 | `storage:identity` | `store-identity` task ([storage/identity](../storage/identity.md)) | a store does not match the database, one cause per store; recovers once each is verified |
 | `storage:replication` | one `Replicator` per replica, one shared signal ([storage/redundancy](../storage/redundancy.md)) | three passes in a row failed for a replica, one cause per replica; recovers once it takes something |
+| `storage:writes` | every `Recorder`, one shared signal ([stream/recording](../stream/recording.md)) | a recording ended because storage refused its footage, one cause per camera; recovers once a whole chunk is stored, or the camera stops |
 | `storage:snapshots` | `db-snapshot` task ([operations/backup-restore](../operations/backup-restore.md)) | the last database snapshot failed; recovers on the next that succeeds |
 
 New degradable components register their name in this table in the same

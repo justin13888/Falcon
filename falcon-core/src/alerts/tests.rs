@@ -15,6 +15,14 @@ fn names_round_trip() {
     ] {
         assert_eq!(DeliveryState::parse(state.as_str()), Some(state));
     }
+    for trigger in AlertTrigger::ALL {
+        assert_eq!(AlertTrigger::parse(trigger.as_str()), Some(trigger));
+        // Rules store their triggers as JSON, notifications by name.
+        assert_eq!(
+            serde_json::to_value(trigger).unwrap(),
+            serde_json::json!(trigger.as_str())
+        );
+    }
     assert_eq!(ArmingMode::parse("armed"), None);
 }
 

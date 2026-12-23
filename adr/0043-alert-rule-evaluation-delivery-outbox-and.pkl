@@ -2,8 +2,8 @@ amends "Adr.pkl"
 
 id = 43
 title = "Alert rule evaluation, delivery outbox and webhook signatures"
-status = "accepted"
-date = "2026-12-06"
+status = "superseded"
+date = "2026-12-23"
 context {
   "Record 4 decides built-in alerting over SSE, UnifiedPush and signed webhooks through a retrying outbox, and leaves open what raises an alert, when, and how a delivery is signed and retried."
   "Review items (record 38) are the events a person reviews, but nothing published them on the bus."
@@ -65,4 +65,5 @@ alternatives {
   }
 }
 issues { 42 }
+supersededBy = 72
 tags { "alerts" }

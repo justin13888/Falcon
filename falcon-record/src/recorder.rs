@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use falcon_core::{
-    BroadcastEventBus, CameraId, CameraMeter, Event, EventBus, EventPayload, RecordingCursors,
-    RecordingId, SegmentId, SegmentWrittenEvent,
+    BroadcastEventBus, CameraId, CameraMeter, Event, EventBus, EventPayload, HealthSignal,
+    RecordingCursors, RecordingId, SegmentId, SegmentWrittenEvent,
 };
 use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
 use falcon_storage::{ChunkStore, ContentType, StorageKey};
@@ -95,6 +95,8 @@ pub struct Recorder {
     /// Told of every segment indexed, so gaps between them are counted
     /// (adr/0060).
     meter: Option<Arc<CameraMeter>>,
+    /// The `storage:writes` component, one cause per camera (adr/0072).
+    storage_health: Option<Arc<HealthSignal>>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -137,6 +139,7 @@ impl Recorder {
             event_bus,
             cursors: None,
             meter: None,
+            storage_health: None,
         }
     }
 
@@ -158,6 +161,38 @@ impl Recorder {
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
         self
+    }
+
+    /// Degrade `health`, which every camera's recorder shares, while a store
+    /// fails this one's writes (adr/0072).
+    #[must_use]
+    pub fn with_storage_health(mut self, health: Arc<HealthSignal>) -> Self {
+        self.storage_health = Some(health);
+        self
+    }
+
+    /// A recording ended on `error`. Only a store's failure is told of: the
+    /// supervisor tells of the others.
+    fn storage_failed(&self, error: &RecordError) {
+        if let (Some(health), RecordError::Storage(_)) = (&self.storage_health, error) {
+            // Every viewer reads it, so it names neither camera nor key.
+            health.degrade_cause(
+                self.config.camera_id.to_string(),
+                "footage could not be written to storage; the log says why",
+            );
+        }
+    }
+
+    /// A whole chunk went through the spool and into the store. Nothing
+    /// less shows that writes work again: a store can take the init segment
+    /// and be full before the first chunk.
+    fn storage_took(&self, sealed: bool) {
+        if let (Some(health), true) = (&self.storage_health, sealed) {
+            health.recover_cause(
+                self.config.camera_id.to_string(),
+                "footage is written to storage again",
+            );
+        }
     }
 
     /// Announce a recording and pre-allocate its first segment id.
@@ -236,6 +271,7 @@ impl Recorder {
             .await;
 
         // Flush remaining buffer if any (best-effort).
+        let mut flushed = true;
         if let Some(final_cut) = buffer.drain()
             && !final_cut.frames.is_empty()
             && let Err(e) = self
@@ -243,18 +279,27 @@ impl Recorder {
                 .await
         {
             warn!(error = %e, "failed to flush final segment");
+            self.storage_failed(&e);
+            flushed = false;
         }
 
         // Seal the open chunk, uploading the recording's tail. A failure
         // fails the recording; the chunk stays open in the database and the
         // spool, and boot recovery uploads it.
         let recording_result = match self.chunk.seal().await {
-            Ok(()) => recording_result,
+            Ok(sealed) => {
+                self.storage_took(sealed && flushed && recording_result.is_ok());
+                recording_result
+            }
             Err(e) => {
                 warn!(error = %e, "failed to seal the final chunk; boot recovery will");
                 recording_result.and(Err(e))
             }
         };
+
+        if let Err(e) = &recording_result {
+            self.storage_failed(e);
+        }
 
         // A rollover that ended the old recording `Completed` but failed
         // before a successor row existed leaves nothing active to finalize:
@@ -410,7 +455,7 @@ impl Recorder {
         }
         // A chunk never spans recordings: the old one's tail is uploaded
         // before the recording is ended.
-        self.chunk.seal().await?;
+        self.storage_took(self.chunk.seal().await?);
         self.recordings
             .end(*recording_id, Timestamp::now(), RecordingStatus::Completed)
             .await?;
@@ -585,7 +630,8 @@ impl Recorder {
             bytes = bytes_len,
             "segment written"
         );
-        self.chunk.seal_if_full().await
+        self.storage_took(self.chunk.seal_if_full().await?);
+        Ok(())
     }
 }
 
@@ -1725,6 +1771,71 @@ mod tests {
             chunks.list_open(10).await.unwrap().len(),
             1,
             "the unsealed chunk is left open for recovery"
+        );
+    }
+
+    /// `storage:writes` (adr/0072) degrades once however many recordings a
+    /// failing store ends, and recovers when a whole chunk is stored, not
+    /// when only the init segment is.
+    #[tokio::test]
+    async fn a_failing_store_degrades_writes_until_a_chunk_is_stored() {
+        use falcon_core::HealthStatus;
+        use falcon_storage::MockStorage;
+        use futures::StreamExt as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let camera_id = CameraId::new();
+        let (pool, _) = setup(camera_id).await;
+        let full = Arc::new(AtomicBool::new(true));
+        let mut storage = MockStorage::new();
+        let refuses = full.clone();
+        storage.expect_put().returning(move |key, _, _| {
+            if key.as_str().ends_with("/init.m4s") || !refuses.load(Ordering::Relaxed) {
+                Ok(())
+            } else {
+                Err(falcon_storage::StorageError::Backend {
+                    backend: "mock".into(),
+                    source: falcon_storage::BackendError::Io(std::io::Error::other("full")),
+                })
+            }
+        });
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(1_024));
+        let mut events = bus.subscribe();
+        let recorder = Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(20),
+                max_segment_duration: Duration::from_millis(100),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            Arc::new(ChunkStore::new(Arc::new(storage), Spool::memory())),
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            chunk_repo(&pool),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            bus.clone(),
+        )
+        .with_storage_health(Arc::new(HealthSignal::new("storage:writes", bus.clone())));
+        let mut told = Vec::new();
+        for refused in [true, true, false, false] {
+            full.store(refused, Ordering::Relaxed);
+            let ingest = SyntheticCameraIngest::new(camera_id)
+                .with_frame_interval(Duration::from_millis(2))
+                .with_keyframe_every(5)
+                .with_total_frames(50);
+            let (params, stream) = ingest.start().await.unwrap();
+            let result = recorder.run(params, stream, CancellationToken::new()).await;
+            assert_eq!(result.is_err(), refused);
+            while let Some(Some(event)) = futures::FutureExt::now_or_never(events.next()) {
+                if let EventPayload::SystemHealth(health) = event.payload {
+                    assert_eq!(health.component, "storage:writes");
+                    told.push((refused, health.status));
+                }
+            }
+        }
+        assert_eq!(
+            told,
+            [(true, HealthStatus::Degraded), (false, HealthStatus::Up)]
         );
     }
 

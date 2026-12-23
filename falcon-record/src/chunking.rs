@@ -113,16 +113,16 @@ impl ChunkWriter {
 
     /// Seal the open chunk when it holds a full chunk's media. Called once
     /// the fragment just appended is indexed, so the upload never carries a
-    /// fragment no row names.
-    pub(crate) async fn seal_if_full(&self) -> Result<(), RecordError> {
+    /// fragment no row names. Returns whether a chunk was sealed.
+    pub(crate) async fn seal_if_full(&self) -> Result<bool, RecordError> {
         let mut open = self.open.lock().await;
         if open
             .as_ref()
             .is_some_and(|chunk| chunk.media >= self.target)
         {
-            self.seal_locked(&mut open).await?;
+            return self.seal_locked(&mut open).await;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Mark motion analysis reported late (adr/0053), from `after` on: the
@@ -136,8 +136,9 @@ impl ChunkWriter {
         Ok(self.chunks.mark_motion_after(self.camera_id, after).await?)
     }
 
-    /// Seal the open chunk, if any: at the end of a recording.
-    pub(crate) async fn seal(&self) -> Result<(), RecordError> {
+    /// Seal the open chunk, if any: at the end of a recording. Returns
+    /// whether there was one.
+    pub(crate) async fn seal(&self) -> Result<bool, RecordError> {
         let mut open = self.open.lock().await;
         self.seal_locked(&mut open).await
     }
@@ -185,9 +186,9 @@ impl ChunkWriter {
         })
     }
 
-    async fn seal_locked(&self, open: &mut Option<OpenChunk>) -> Result<(), RecordError> {
+    async fn seal_locked(&self, open: &mut Option<OpenChunk>) -> Result<bool, RecordError> {
         let Some(chunk) = open.take() else {
-            return Ok(());
+            return Ok(false);
         };
         let started = std::time::Instant::now();
         // On failure the chunk stays open in the database and in the spool,
@@ -202,7 +203,7 @@ impl ChunkWriter {
             "camera" => self.camera_id.to_string())
         .increment(1);
         debug!(key = %chunk.key, size, media_secs = chunk.media.as_secs_f64(), "chunk sealed");
-        Ok(())
+        Ok(true)
     }
 }
 

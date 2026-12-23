@@ -175,10 +175,10 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
 | `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
 | `falcon_db_journal_undecodable_total` | counter | — | `falcon-db/src/repositories/journal.rs` (`list_after` — a journaled event this release cannot decode, skipped from the replay) |
-| `falcon_alerts_notifications_total` | counter | `source` ∈ {`rule`, `test`} | `falcon-alerts/src/engine.rs` (`raise` — a notification recorded and published, [server/alerts](../server/alerts.md)) |
+| `falcon_alerts_notifications_total` | counter | `source` ∈ {`rule`, `fault`, `test`} | `falcon-alerts/src/engine.rs` (`raise` — a notification recorded and published, [server/alerts](../server/alerts.md)) |
 | `falcon_alerts_suppressed_total` | counter | `reason` ∈ {`audience`, `cooldown`, `duplicate`} | `falcon-alerts/src/engine.rs` (a matching rule that stayed silent) |
-| `falcon_alerts_evaluation_failures_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — a review item whose rules could not be read or whose notification could not be recorded) |
-| `falcon_alerts_lagged_events_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — bus events the engine fell behind on and never evaluated) |
+| `falcon_alerts_evaluation_failures_total` | counter | — | `falcon-alerts/src/engine.rs` (`run`), `falcon-alerts/src/faults.rs` (a review item or fault whose rules could not be read or whose notification could not be recorded; a fault is tried again) |
+| `falcon_alerts_lagged_events_total` | counter | — | `falcon-alerts/src/engine.rs` (`run`), `falcon-alerts/src/faults.rs` (bus events the engine or the fault monitor fell behind on and never evaluated) |
 | `falcon_alerts_delivery_attempts_total` | counter | `channel` ∈ {`webhook`, `unified_push`}, `result` ∈ {`delivered`, `retry`, `failed`} | `falcon-alerts/src/outbox.rs` (one claimed delivery sent) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
@@ -209,7 +209,9 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 running camera for `GET /api/system/camera-health`
 ([api/http](../api/http.md)). It is separate from the metrics above:
 Prometheus keeps history on the ops listener, a meter answers "right now"
-on the main one.
+on the main one. The alert engine's `FaultMonitor` reads when each camera
+last delivered and stored video from the same meters
+([server/alerts](../server/alerts.md#faults)).
 
 | Measurement | Written by | Window |
 |---|---|---|

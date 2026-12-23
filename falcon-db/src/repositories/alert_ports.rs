@@ -1,12 +1,12 @@
-//! The alerting ports (adr/0029, adr/0043) over the repository bundle: the
+//! The alerting ports (adr/0029, adr/0072) over the repository bundle: the
 //! adapter the composition root hands `falcon-alerts`, so the rule engine
 //! and the outbox worker never depend on this crate.
 
 use async_trait::async_trait;
 use falcon_core::{
     AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraGroupId, CameraId, DueDelivery,
-    PortError, UserId,
+    AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraGroupId, CameraId,
+    DueDelivery, PortError, ReplicaBacklog, UserId,
 };
 use jiff::Timestamp;
 
@@ -66,10 +66,11 @@ impl AlertStore for Repositories {
     async fn last_notified(
         &self,
         rule: AlertRuleId,
-        camera: CameraId,
+        trigger: AlertTrigger,
+        camera: Option<CameraId>,
     ) -> Result<Option<Timestamp>, PortError> {
         self.alert_notifications
-            .last_notified(rule, camera)
+            .last_notified(rule, trigger, camera)
             .await
             .map_err(PortError::new)
     }
@@ -90,6 +91,10 @@ impl AlertStore for Repositories {
             .record(notification, deliveries)
             .await
             .map_err(PortError::new)
+    }
+
+    async fn replica_backlogs(&self) -> Result<Vec<ReplicaBacklog>, PortError> {
+        self.replication.backlogs().await.map_err(PortError::new)
     }
 }
 

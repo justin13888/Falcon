@@ -10,8 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use falcon_core::{
     AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraGroupId, CameraId, Clock, DeliveryState,
-    DueDelivery, PortError, UserId,
+    AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraDelivery, CameraGroupId,
+    CameraId, CameraWatch, Clock, DeliveryState, DueDelivery, PortError, ReplicaBacklog, UserId,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -60,6 +60,9 @@ pub(crate) struct FakeStore {
     pub(crate) channels: Mutex<Vec<AlertChannel>>,
     pub(crate) notifications: Mutex<Vec<AlertNotification>>,
     pub(crate) deliveries: Mutex<Vec<AlertDelivery>>,
+    pub(crate) backlogs: Mutex<Vec<ReplicaBacklog>>,
+    /// Refuse the next notification to record.
+    pub(crate) fail_next_record: Mutex<bool>,
 }
 
 impl FakeStore {
@@ -129,14 +132,16 @@ impl AlertStore for FakeStore {
     async fn last_notified(
         &self,
         rule: AlertRuleId,
-        camera: CameraId,
+        trigger: AlertTrigger,
+        camera: Option<CameraId>,
     ) -> Result<Option<Timestamp>, PortError> {
         Ok(self
             .notifications
             .lock()
             .unwrap()
             .iter()
-            .filter(|n| n.rule_id == Some(rule) && n.camera_id == Some(camera))
+            .filter(|n| n.rule_id == Some(rule) && n.trigger == Some(trigger))
+            .filter(|n| camera.is_none() || n.camera_id == camera)
             .map(|n| n.created_at)
             .max())
     }
@@ -157,11 +162,15 @@ impl AlertStore for FakeStore {
         notification: &AlertNotification,
         deliveries: &[AlertDelivery],
     ) -> Result<bool, PortError> {
+        if std::mem::take(&mut *self.fail_next_record.lock().unwrap()) {
+            return Err(PortError::new(std::io::Error::other("database is locked")));
+        }
         let mut stored = self.notifications.lock().unwrap();
-        let duplicate = notification.review_item_id.is_some()
-            && stored.iter().any(|n| {
-                n.user_id == notification.user_id && n.review_item_id == notification.review_item_id
-            });
+        let of_user = |n: &&AlertNotification| n.user_id == notification.user_id;
+        let duplicate = stored.iter().filter(of_user).any(|n| {
+            (n.review_item_id.is_some() && n.review_item_id == notification.review_item_id)
+                || (n.fault_key.is_some() && n.fault_key == notification.fault_key)
+        });
         if duplicate {
             return Ok(false);
         }
@@ -171,6 +180,20 @@ impl AlertStore for FakeStore {
             .unwrap()
             .extend(deliveries.iter().cloned());
         Ok(true)
+    }
+
+    async fn replica_backlogs(&self) -> Result<Vec<ReplicaBacklog>, PortError> {
+        Ok(self.backlogs.lock().unwrap().clone())
+    }
+}
+
+/// Cameras that deliver what the test says.
+#[derive(Debug, Default)]
+pub(crate) struct FakeCameras(pub(crate) Mutex<Vec<CameraDelivery>>);
+
+impl CameraWatch for FakeCameras {
+    fn deliveries(&self) -> Vec<CameraDelivery> {
+        self.0.lock().unwrap().clone()
     }
 }
 

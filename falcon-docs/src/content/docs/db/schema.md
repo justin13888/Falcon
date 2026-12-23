@@ -396,7 +396,7 @@ leaked table holds nothing a client can present.
 
 ### Migration 0014 — alerts
 
-`0014_alerts.sql` (adr/0004, adr/0043, [server/alerts](../server/alerts.md))
+`0014_alerts.sql` (adr/0004, adr/0072, [server/alerts](../server/alerts.md))
 adds alerting. `alert_rules`: a user's filters as JSON arrays
 (`cameras_json`, `labels_json`, `zones_json`, `severities_json`,
 `arming_modes_json`; empty matches everything), `cooldown_seconds`, and
@@ -544,6 +544,17 @@ unmasked frame that moved, `labels_json` a sorted array of the objects
 active. `has_footage` is false until the retention sweep has found the row's
 sealed chunk, and again if that chunk is deleted while an open one may cover
 the row; a partial index lists the rows where it is false.
+
+### Migration 0027 — fault alerts
+
+`0027_fault_alerts.sql` (adr/0072, [server/alerts](../server/alerts.md))
+lets a rule answer to system faults. `alert_rules` gains `triggers_json`
+(default `["review_item"]`, what every rule did before),
+`faults_follow_arming`, `camera_offline_seconds` and
+`replication_lag_seconds`. `alert_notifications` gains `trigger_kind`
+(`NULL` for a test) and `fault_key`, which names one occurrence of a fault:
+`UNIQUE (user_id, fault_key)` is its dedup. The cooldown index becomes
+`(rule_id, trigger_kind, camera_id, created_at)`.
 
 ### FK / cascade map
 

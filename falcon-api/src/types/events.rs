@@ -196,7 +196,7 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: ReviewItem,
     },
-    /// A notification for the caller (adr/0043). Every other user's is
+    /// A notification for the caller (adr/0072). Every other user's is
     /// withheld.
     Alert {
         #[serde(flatten)]

@@ -272,6 +272,40 @@ async fn event_footage_goes_last_and_each_camera_is_told_of_its_own() {
     );
 }
 
+/// The limit's health recovers after the last footage it took is told of,
+/// not before, so whoever listens can tell one spell from the next
+/// (adr/0072), however many passes a spell takes.
+#[tokio::test]
+async fn a_spell_ends_after_its_last_footage_is_told() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    f.tiered(cam, &[ChunkTier::Continuous; 30]).await;
+    let disk = FillingDisk::new(30 * CHUNK);
+    disk.used.store(30 * CHUNK, Ordering::SeqCst);
+    let (sweeper, mut events) = on_disk(
+        &f,
+        &disk,
+        EvictionConfig {
+            watermark_bytes: 20 * CHUNK,
+            ..config(Duration::ZERO)
+        },
+    );
+    let mut told = || {
+        published(&mut events)
+            .into_iter()
+            .map(|payload| match payload {
+                EventPayload::FootageEvicted(e) => format!("evicted {}", e.chunks),
+                EventPayload::SystemHealth(h) => format!("{:?}", h.status),
+                other => format!("unexpected {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    sweeper.evict_at(now()).await.unwrap();
+    assert_eq!(told(), ["Degraded", "evicted 16"]);
+    sweeper.evict_at(now()).await.unwrap();
+    assert_eq!(told(), ["evicted 4", "Up"]);
+}
+
 /// An event reported since a chunk was tiered, or before it was, keeps it:
 /// it is ranked with the events, by age, before any of those goes.
 #[tokio::test]

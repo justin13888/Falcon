@@ -26,8 +26,9 @@ use std::sync::Arc;
 
 use falcon_api::{Probes, StartupStep};
 use falcon_core::{
-    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    RuntimeSettings, WallClock, await_with_timeout, spawn_supervised,
+    BroadcastEventBus, CameraStats, EventBus, FalconConfig, GracefulShutdown, HealthSignal,
+    MetricsHandle, ObservabilityGuard, RuntimeSettings, WallClock, await_with_timeout,
+    spawn_supervised,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
@@ -155,12 +156,23 @@ pub(crate) async fn run_server(
     let (journal_feed, journal_handle) =
         wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
     let clock = WallClock::shared();
-    // The alert engine subscribes before any camera starts, so it sees
-    // every review item analysis publishes (adr/0043).
+    // What each running camera is doing, and whether its footage is written.
+    // They outlast a generation, so a settings change neither ends a fault
+    // nor hides one (adr/0072).
+    let camera_stats = CameraStats::new();
+    let storage_writes = Arc::new(HealthSignal::new("storage:writes", event_bus.clone()));
+    // The alert workers subscribe before any camera or sweeper starts, so
+    // they hear every review item and storage fault (adr/0072).
     let wire_alerts::Alerts {
         engine: alert_engine,
         handles: alert_handles,
-    } = wire_alerts::spawn_alerts(&event_bus, &repos, &clock, &shutdown)?;
+    } = wire_alerts::spawn_alerts(
+        &event_bus,
+        &repos,
+        &clock,
+        Arc::new(camera_stats.clone()),
+        &shutdown,
+    )?;
     let hls_registry = HlsRegistry::new(FRAGMENT_CACHE_BYTES);
 
     let disk_monitor = wire_storage::disk_monitor(&config);
@@ -226,13 +238,15 @@ pub(crate) async fn run_server(
         exports: &exports,
         alerts: &alert_engine,
         disk_monitor: &disk_monitor,
+        camera_stats: &camera_stats,
+        storage_writes: &storage_writes,
         reloads: &reloads,
         shutdown: &shutdown,
     };
 
     // The first generation runs the stored settings, or the defaults when
     // they no longer start ([`reload::SettingsRuntime::boot`]).
-    let settings_health = falcon_core::HealthSignal::new("settings", event_bus.clone());
+    let settings_health = HealthSignal::new("settings", event_bus.clone());
     let mut runtime =
         reload::SettingsRuntime::boot(lasting, repos.settings.clone(), settings_health).await?;
     probes.startup().complete(StartupStep::Models);

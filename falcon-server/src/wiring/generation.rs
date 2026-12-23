@@ -9,7 +9,8 @@ use std::sync::Arc;
 use axum::Router;
 use falcon_api::{Authn, CameraLifecycleError, JournalFeed, Probes, SettingsLifecycle};
 use falcon_core::{
-    AlertNotifier, ClipExporter, Clock, EventBus, FalconConfig, GracefulShutdown, RuntimeSettings,
+    AlertNotifier, CameraStats, ClipExporter, Clock, EventBus, FalconConfig, GracefulShutdown,
+    HealthSignal, RuntimeSettings,
 };
 use falcon_db::Repositories;
 use falcon_live::HlsRegistry;
@@ -39,6 +40,9 @@ pub(super) struct Lasting<'a> {
     pub(super) exports: &'a Arc<dyn ClipExporter>,
     pub(super) alerts: &'a Arc<dyn AlertNotifier>,
     pub(super) disk_monitor: &'a Option<Arc<DiskMonitor>>,
+    /// Lasting, as the fault monitor that reads them is (adr/0072).
+    pub(super) camera_stats: &'a CameraStats,
+    pub(super) storage_writes: &'a Arc<HealthSignal>,
     pub(super) reloads: &'a mpsc::Sender<Reload>,
     /// The process's root scope; each generation runs in a child of it.
     pub(super) shutdown: &'a GracefulShutdown,
@@ -134,6 +138,8 @@ impl Generation {
             exports,
             alerts,
             disk_monitor,
+            camera_stats,
+            storage_writes,
             reloads,
             shutdown: _,
         } = *lasting;
@@ -162,7 +168,6 @@ impl Generation {
         // one recording-cursor map (see the scheduler and analyzer).
         let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
         let recording_cursors = falcon_core::RecordingCursors::new();
-        let camera_stats = falcon_core::CameraStats::new();
         let cv_persistence_health = cv_health.component("cv:persistence");
         let stills: Arc<dyn falcon_core::StillStore> =
             Arc::new(MediaStills::new(media.clone(), repos.stills.clone()));
@@ -202,6 +207,7 @@ impl Generation {
             cv_cleanup: cv_cleanup.clone(),
             recording_cursors: recording_cursors.clone(),
             stats: camera_stats.clone(),
+            storage_writes: storage_writes.clone(),
             snapshots: snapshots.clone(),
         });
 
@@ -267,7 +273,7 @@ impl Generation {
             journal_feed: journal_feed.clone(),
             exports: exports.clone(),
             alerts: alerts.clone(),
-            camera_stats,
+            camera_stats: camera_stats.clone(),
             stills,
             snapshots,
             disks: wire_storage::storage_disks(config, disk_monitor),

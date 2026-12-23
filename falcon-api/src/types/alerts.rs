@@ -1,5 +1,5 @@
-//! Alerts (adr/0004, adr/0043): a user's rules over review items, where
-//! their notifications go, the household's arming mode, and the
+//! Alerts (adr/0004, adr/0072): a user's rules over review items and
+//! system faults, where their notifications go, the household's arming mode, and the
 //! notifications raised.
 //!
 //! A time of day is a minute after local midnight, `0` to `1439`, at a
@@ -22,7 +22,8 @@ pub enum ArmingMode {
     Home,
     /// Nobody is home: only rules that list `away` fire.
     Away,
-    /// Disarmed: no rule fires.
+    /// Disarmed: no rule fires for a review item. Faults still raise
+    /// alerts, except under a rule with `faults_follow_arming`.
     Off,
 }
 
@@ -158,13 +159,68 @@ impl From<QuietHours> for falcon_core::QuietHours {
     }
 }
 
-/// Which review items notify the rule's owner. Each list filters only when
-/// it is not empty, and matches when any of its values does.
+/// What raises an alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertTrigger {
+    /// A review item.
+    ReviewItem,
+    /// A running camera has delivered no video for
+    /// `camera_offline_seconds`.
+    CameraOffline,
+    /// A camera that was offline that long delivers video again.
+    CameraOnline,
+    /// A camera delivers video, and none of it has been stored for 30 s.
+    RecordingGap,
+    /// A store refuses or fails what is written to it.
+    StorageFailure,
+    /// A store short of room deleted footage before its camera's recording
+    /// settings would have.
+    FootageEvicted,
+    /// An off-site copy is `replication_lag_seconds` behind.
+    ReplicationLag,
+}
+
+impl From<falcon_core::AlertTrigger> for AlertTrigger {
+    fn from(t: falcon_core::AlertTrigger) -> Self {
+        match t {
+            falcon_core::AlertTrigger::ReviewItem => Self::ReviewItem,
+            falcon_core::AlertTrigger::CameraOffline => Self::CameraOffline,
+            falcon_core::AlertTrigger::CameraOnline => Self::CameraOnline,
+            falcon_core::AlertTrigger::RecordingGap => Self::RecordingGap,
+            falcon_core::AlertTrigger::StorageFailure => Self::StorageFailure,
+            falcon_core::AlertTrigger::FootageEvicted => Self::FootageEvicted,
+            falcon_core::AlertTrigger::ReplicationLag => Self::ReplicationLag,
+        }
+    }
+}
+
+impl From<AlertTrigger> for falcon_core::AlertTrigger {
+    fn from(t: AlertTrigger) -> Self {
+        match t {
+            AlertTrigger::ReviewItem => Self::ReviewItem,
+            AlertTrigger::CameraOffline => Self::CameraOffline,
+            AlertTrigger::CameraOnline => Self::CameraOnline,
+            AlertTrigger::RecordingGap => Self::RecordingGap,
+            AlertTrigger::StorageFailure => Self::StorageFailure,
+            AlertTrigger::FootageEvicted => Self::FootageEvicted,
+            AlertTrigger::ReplicationLag => Self::ReplicationLag,
+        }
+    }
+}
+
+/// Which review items and system faults notify the rule's owner. Each list
+/// filters only when it is not empty, and matches when any of its values
+/// does. `labels`, `zones` and `severities` filter review items alone, and
+/// `cameras` and `camera_groups` do not filter `storage_failure` and
+/// `replication_lag`, which concern every camera.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct AlertRule {
     pub id: Uuid,
     pub name: String,
     pub enabled: bool,
+    /// What raises an alert under the rule; never empty.
+    pub triggers: Vec<AlertTrigger>,
     /// Only these cameras; empty, with no `camera_groups`, is every camera
     /// the owner may see. Lists only cameras the owner is granted now
     /// (adr/0039).
@@ -188,10 +244,22 @@ pub struct AlertRule {
     pub zones: Vec<String>,
     /// Never empty.
     pub severities: Vec<ReviewSeverity>,
-    /// The modes the rule fires in: `home`, `away` or both.
+    /// The modes the rule fires in: `home`, `away` or both. They limit
+    /// faults only with `faults_follow_arming`.
     pub arming_modes: Vec<ArmingMode>,
-    /// After a notification, the same camera is silent under this rule for
-    /// this long.
+    /// Whether faults, too, raise alerts only in `arming_modes`. When false
+    /// they do in every mode, `off` included.
+    pub faults_follow_arming: bool,
+    /// How long a camera delivers no video before it is offline.
+    pub camera_offline_seconds: u32,
+    /// How old the oldest operation an off-site store is still owed must be
+    /// for `replication_lag`.
+    pub replication_lag_seconds: u32,
+    /// After a notification, the same trigger is silent under this rule for
+    /// this long: for the same camera, or altogether for
+    /// `storage_failure`, `footage_evicted` and `replication_lag`. A fault
+    /// that still lasts then raises its alert late, and the end of an
+    /// outage the owner was told of is never held back.
     pub cooldown_seconds: u32,
     pub quiet_hours: Option<QuietHours>,
     pub created_at: Timestamp,
@@ -215,6 +283,7 @@ impl AlertRule {
             id: r.id.as_uuid(),
             name: r.name,
             enabled: r.enabled,
+            triggers: r.triggers.into_iter().map(Into::into).collect(),
             cameras: cameras.into_iter().map(|c| c.as_uuid()).collect(),
             withheld_cameras: u32::try_from(withheld.len()).unwrap_or(u32::MAX),
             camera_groups: groups.into_iter().map(|g| g.as_uuid()).collect(),
@@ -223,6 +292,9 @@ impl AlertRule {
             zones: r.zones,
             severities: r.severities.into_iter().map(Into::into).collect(),
             arming_modes: r.arming_modes.into_iter().map(Into::into).collect(),
+            faults_follow_arming: r.faults_follow_arming,
+            camera_offline_seconds: r.camera_offline_seconds,
+            replication_lag_seconds: r.replication_lag_seconds,
             cooldown_seconds: r.cooldown_seconds,
             quiet_hours: r.quiet_hours.map(Into::into),
             created_at: r.created_at,
@@ -238,6 +310,8 @@ pub struct AlertRuleInput {
     pub name: String,
     /// Absent: enabled.
     pub enabled: Option<bool>,
+    /// Absent: `review_item` only. Empty is refused.
+    pub triggers: Option<Vec<AlertTrigger>>,
     /// Absent or empty, with no `camera_groups`: every camera the owner may
     /// see. Each must be one the owner is granted.
     pub cameras: Option<Vec<Uuid>>,
@@ -252,6 +326,12 @@ pub struct AlertRuleInput {
     pub severities: Option<Vec<ReviewSeverity>>,
     /// Absent: `away` only. Empty or `off` is refused.
     pub arming_modes: Option<Vec<ArmingMode>>,
+    /// Absent: false, so faults raise alerts whatever the arming mode.
+    pub faults_follow_arming: Option<bool>,
+    /// `10` to `86400`. Absent: 30.
+    pub camera_offline_seconds: Option<u32>,
+    /// `60` to `2592000`, 30 days. Absent: 3600.
+    pub replication_lag_seconds: Option<u32>,
     /// At most 86400. Absent: 60.
     pub cooldown_seconds: Option<u32>,
     pub quiet_hours: Option<QuietHours>,
@@ -337,6 +417,9 @@ pub struct AlertNotification {
     pub user_id: Uuid,
     /// The rule that raised it; absent for a test.
     pub rule_id: Option<Uuid>,
+    /// What raised it; absent for a test.
+    pub trigger: Option<AlertTrigger>,
+    /// Absent for a test and for a fault of a store.
     pub camera_id: Option<Uuid>,
     pub review_item_id: Option<Uuid>,
     pub title: String,
@@ -356,6 +439,7 @@ impl From<falcon_core::AlertNotification> for AlertNotification {
             id: n.id.as_uuid(),
             user_id: n.user_id.as_uuid(),
             rule_id: n.rule_id.map(|r| r.as_uuid()),
+            trigger: n.trigger.map(Into::into),
             camera_id: n.camera_id.map(|c| c.as_uuid()),
             review_item_id: n.review_item_id.map(|r| r.as_uuid()),
             title: n.title,

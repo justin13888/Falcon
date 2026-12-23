@@ -3,6 +3,7 @@
 //! object, so an outage or a restart loses nothing.
 
 use async_trait::async_trait;
+use falcon_core::ReplicaBacklog;
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
@@ -116,6 +117,9 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     async fn release(&self, claimed: &ReplicationTask, at: Timestamp) -> Result<(), DbError>;
     /// What `target` is still owed.
     async fn status(&self, target: &str) -> Result<ReplicationStatus, DbError>;
+    /// The oldest live operation each target is still owed, by target. One
+    /// owed nothing, or only a backfill, is left out.
+    async fn backlogs(&self) -> Result<Vec<ReplicaBacklog>, DbError>;
     /// Whether `target` is still owed anything for `key`.
     async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError>;
     /// The store at `target` when its backfill has not covered that store:
@@ -359,6 +363,20 @@ impl ReplicationRepo for SqlxReplicationRepo {
     }
 
     #[instrument(skip(self))]
+    async fn backlogs(&self) -> Result<Vec<ReplicaBacklog>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT target, MIN(queued_at) AS oldest_queued_at
+             FROM replication_tasks WHERE backfill = FALSE
+             GROUP BY target ORDER BY target"
+        )
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_backlog)
+        .collect())
+    }
+
+    #[instrument(skip(self))]
     async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError> {
         let owed: Option<String> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "SELECT op FROM replication_tasks WHERE target = $1 AND storage_key = $2"
@@ -527,6 +545,13 @@ fn row_to_status(row: &impl DbRow) -> Result<ReplicationStatus, DbError> {
     })
 }
 
+fn row_to_backlog(row: &impl DbRow) -> Result<ReplicaBacklog, DbError> {
+    Ok(ReplicaBacklog {
+        target: row.column("target")?,
+        oldest_queued_at: row.column::<SqlTimestamp>("oldest_queued_at")?.0,
+    })
+}
+
 fn row_to_task(row: &impl DbRow) -> Result<ReplicationTask, DbError> {
     let op: String = row.column("op")?;
     Ok(ReplicationTask {
@@ -564,6 +589,7 @@ mod tests {
         a_failed_attempt_is_due_again_later,
         a_delete_overtakes_the_copy_in_progress,
         live_work_goes_ahead_of_backfill,
+        backlogs_leave_the_backfill_out,
         a_dropped_target_is_owed_nothing,
         a_backfill_covers_each_store_once,
         stored_objects_are_listed_in_pages,
@@ -700,6 +726,34 @@ mod tests {
             ]
         );
         assert_eq!(repo.due("a", at(10), 1).await.unwrap().len(), 1);
+    }
+
+    /// A backlog is as old as the oldest live operation; a backfill, which
+    /// takes as long as it takes, is none.
+    async fn backlogs_leave_the_backfill_out(pool: Pool) {
+        let repo = repo(pool, &["a", "b", "c"]).await;
+        assert!(repo.backlogs().await.unwrap().is_empty());
+        for (key, second) in [("k", 5), ("l", 9)] {
+            repo.enqueue(key, ReplicationOp::Copy, at(second))
+                .await
+                .unwrap();
+        }
+        for key in ["k", "l"] {
+            let due = repo.due("c", at(10), 10).await.unwrap();
+            let task = due.iter().find(|t| t.storage_key == key).unwrap();
+            let claimed = repo.claim(task, at(60)).await.unwrap().unwrap();
+            assert!(repo.complete(&claimed).await.unwrap());
+        }
+        for target in ["a", "c"] {
+            repo.enqueue_backfill(target, &names(&["old"]), at(0))
+                .await
+                .unwrap();
+        }
+        let backlog = |target: &str| ReplicaBacklog {
+            target: target.into(),
+            oldest_queued_at: at(5),
+        };
+        assert_eq!(repo.backlogs().await.unwrap(), [backlog("a"), backlog("b")]);
     }
 
     async fn a_dropped_target_is_owed_nothing(pool: Pool) {

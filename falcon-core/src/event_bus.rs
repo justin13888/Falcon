@@ -41,7 +41,7 @@ pub enum EventPayload {
     /// closed (adr/0038). Carries the item's whole state as analysis wrote
     /// it, so the last one seen is the item.
     ReviewItem(ReviewItemRow),
-    /// A user was notified (adr/0043). Only that user's streams carry it.
+    /// A user was notified (adr/0072). Only that user's streams carry it.
     AlertNotification(AlertNotification),
     /// A full store gave up some of a camera's footage before its recording
     /// settings would have (adr/0066).
@@ -747,8 +747,10 @@ mod tests {
             id: crate::AlertNotificationId::new(),
             user_id: crate::UserId::new(),
             rule_id: None,
+            trigger: Some(crate::AlertTrigger::ReviewItem),
             camera_id: None,
             review_item_id: None,
+            fault_key: None,
             title: "Test".into(),
             body: "body".into(),
             labels: Vec::new(),

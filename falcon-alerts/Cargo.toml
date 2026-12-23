@@ -23,10 +23,10 @@ jiff = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
-# Webhook and UnifiedPush POSTs (adr/0043); the HTTP client three crates
+# Webhook and UnifiedPush POSTs (adr/0072); the HTTP client three crates
 # already use, rustls only.
 reqwest = { workspace = true }
-# Webhook signatures: HMAC-SHA256 (adr/0043). Both were already in the
+# Webhook signatures: HMAC-SHA256 (adr/0072). Both were already in the
 # dependency graph through hkdf.
 hmac = { workspace = true }
 sha2 = { workspace = true }

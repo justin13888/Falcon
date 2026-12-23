@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::{Mutex, RwLock};
 
+use crate::alerts::{CameraDelivery, CameraWatch};
 use crate::ids::CameraId;
 
 /// Seconds the bitrate and frame rate are averaged over: long enough to
@@ -69,6 +70,17 @@ impl CameraStats {
     pub fn snapshot(&self, camera: CameraId) -> Option<CameraSnapshot> {
         let meter = self.meters.read().get(&camera).cloned()?;
         Some(meter.snapshot())
+    }
+}
+
+impl CameraWatch for CameraStats {
+    fn deliveries(&self) -> Vec<CameraDelivery> {
+        let now = Instant::now();
+        self.meters
+            .read()
+            .iter()
+            .map(|(&camera, meter)| meter.delivery_at(camera, now))
+            .collect()
     }
 }
 
@@ -146,6 +158,8 @@ struct State {
     session: Option<u64>,
     /// Seconds with frames, oldest first.
     seconds: VecDeque<Second>,
+    /// When the last video frame came, in this session or an earlier one.
+    last_frame: Option<Instant>,
     footage_end: Option<Timestamp>,
     /// Minutes in which a gap ended, oldest first.
     gaps: VecDeque<GapMinute>,
@@ -234,6 +248,9 @@ impl CameraMeter {
         let at = self.second(now);
         let (bytes, frames) = (bytes as u64, u64::from(video));
         let mut state = self.state.lock();
+        if video {
+            state.last_frame = Some(now);
+        }
         match state.seconds.back_mut() {
             Some(last) if last.at == at => {
                 last.bytes = last.bytes.saturating_add(bytes);
@@ -284,6 +301,16 @@ impl CameraMeter {
             .is_some_and(|g| g.at.saturating_add(GAP_WINDOW_MINS) <= minute)
         {
             state.gaps.pop_front();
+        }
+    }
+
+    fn delivery_at(&self, camera_id: CameraId, now: Instant) -> CameraDelivery {
+        let state = self.state.lock();
+        CameraDelivery {
+            camera_id,
+            running_for: now.saturating_duration_since(self.epoch),
+            last_frame_ago: state.last_frame.map(|at| now.saturating_duration_since(at)),
+            last_footage_at: state.footage_end,
         }
     }
 
@@ -416,6 +443,34 @@ mod tests {
         assert!(silent.frames_per_second.abs() < f64::EPSILON);
         meter.session_ended();
         assert_eq!(stream(31.0), None);
+    }
+
+    /// The last video frame is remembered past its session; audio alone is
+    /// no video, and a camera no longer run is not watched.
+    #[test]
+    fn a_delivery_tells_how_long_ago_video_came() {
+        let camera = CameraId::new();
+        let stats = CameraStats::new();
+        let meter = stats.track(camera);
+        let ago = |s: f64| meter.delivery_at(camera, meter.epoch + secs(s));
+        assert_eq!(ago(12.0).running_for, secs(12.0));
+        assert_eq!(ago(12.0).last_frame_ago, None);
+        meter.session_started_at(meter.epoch);
+        meter.frame_at(meter.epoch + secs(20.0), 10, true);
+        meter.session_ended();
+        meter.frame_at(meter.epoch + secs(25.0), 10, false);
+        assert_eq!(ago(30.0).last_frame_ago, Some(secs(10.0)));
+
+        let watched = |stats: &CameraStats| {
+            stats
+                .deliveries()
+                .iter()
+                .map(|d| d.camera_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(watched(&stats), [camera]);
+        stats.forget(camera);
+        assert!(watched(&stats).is_empty());
     }
 
     /// Consecutive footage, with jitter inside the tolerance, has no gap; a

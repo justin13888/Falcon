@@ -94,6 +94,9 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera measurements behind the health API (adr/0060): `start`
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
+    /// The `storage:writes` health component every recorder reports to
+    /// (adr/0072); `stop` clears the camera's cause.
+    pub storage_writes: Arc<HealthSignal>,
     /// Each running camera's latest main keyframe, for the snapshot
     /// endpoint (adr/0065).
     pub snapshots: Arc<Snapshots>,
@@ -204,7 +207,8 @@ impl CameraRegistry {
                 self.deps.event_bus.clone(),
             )
             .with_cursors(self.deps.recording_cursors.clone())
-            .with_meter(meter.clone()),
+            .with_meter(meter.clone())
+            .with_storage_health(self.deps.storage_writes.clone()),
         );
 
         let supervisor = CameraSupervisor::new(
@@ -401,6 +405,9 @@ impl CameraRegistry {
         self.deps.hls_registry.deregister(id);
         self.deps.motion_gates.remove(id);
         self.deps.stats.forget(id);
+        self.deps
+            .storage_writes
+            .recover_cause(id.to_string(), "the camera is no longer recorded");
         self.deps.snapshots.remove(id);
         // CV-side per-camera state (scheduler + audio analyzer maps, shared
         // `cv:camera:{id}` health entry) is forgotten with the chain
@@ -491,6 +498,7 @@ pub(crate) fn test_registry(
         cv_cleanup: Arc::default(),
         recording_cursors: RecordingCursors::new(),
         stats: CameraStats::new(),
+        storage_writes: Arc::new(HealthSignal::new("storage:writes", infra.bus.clone())),
         snapshots: Arc::new(Snapshots::new(falcon_core::WallClock::shared())),
     })
 }
@@ -624,6 +632,29 @@ mod tests {
         }
         registry.stop(id).await;
         assert!(registry.deps.stats.snapshot(id).is_none());
+    }
+
+    /// adr/0072: a camera stopped while its store failed does not leave
+    /// `storage:writes` degraded, and another camera's failure stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_camera_leaves_no_storage_fault_behind() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let health = &registry.deps.storage_writes;
+        let ids = [CameraId::new(), CameraId::new()];
+        for (id, name) in ids.into_iter().zip(["one", "two"]) {
+            infra
+                .insert_camera_row(&testkit::camera_row(id, name))
+                .await
+                .unwrap();
+            registry.start(&fast_camera(id, name), 1).await.unwrap();
+            health.degrade_cause(id.to_string(), "full");
+        }
+        registry.stop(ids[0]).await;
+        assert!(health.is_degraded());
+        registry.stop(ids[1]).await;
+        assert!(!health.is_degraded());
     }
 
     /// adr/0065: every running camera's main keyframes reach the snapshot

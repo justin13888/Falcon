@@ -1,0 +1,105 @@
+amends "Adr.pkl"
+
+id = 72
+title = "Alert rules on review items and system faults"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "Record 43 raises alerts for review items alone, so a camera that dies, a store that refuses footage or an off-site copy that falls behind is found only by looking at the dashboard, often after the footage was needed."
+  "The bus carries `system_health` and `footage_evicted` events, the meters of record 60 tell when each camera last delivered and stored video, and the replication queue tells how old the work owed is."
+  "This record restates what still holds of record 43 and adds faults to it."
+  "No time zone database is compiled in (record 23), so a schedule cannot name a zone."
+  "Replicas share one database (record 37), and a delivery must not be sent twice by two of them."
+  "Crates reach one another only through falcon-core ports (record 29)."
+}
+decision {
+  "Review items and system faults raise notifications. Analysis writes items through `PublishingReviewSink`, which publishes each write on the bus, and every write is evaluated, so an item that later gains a label or turns into an alert can still match."
+  "A rule lists its triggers: `review_item`, the default and all a rule had before, `camera_offline`, `camera_online`, `recording_gap`, `storage_failure`, `footage_evicted` and `replication_lag`."
+  "A rule filters by cameras and camera groups, labels, zones and severities, each matching when empty or when any value matches, and may name only cameras its owner is granted (record 39). Labels, zones and severities filter items alone."
+  "Arming is one household setting: home, away or off, set by hand, plus a weekly schedule of transitions. The mode in force is whichever came last. A fresh install is away with no schedule."
+  "An item raises alerts only in the arming modes its rule lists, so none while off. A fault raises them in every mode, off included, unless the rule sets `faults_follow_arming`."
+  "Offline is no video for the rule's `camera_offline_seconds` (10 s to a day, 30 s by default), whatever the cause, counted from the last frame. A camera that is disabled, or restarted by a settings change, is not offline."
+  "A recording gap is a camera that delivers video of which nothing is stored for 30 s. A silent camera is offline, not in a gap; shorter holes stay in the health API. A restart of the camera ends a gap, which is then measured from the restart."
+  "Storage failure is any degraded `storage:*` health component but the two of eviction, one occurrence per component. Recorders report to a new one, `storage:writes`, from a failed write until a whole chunk is stored."
+  "Eviction is one occurrence from the first footage a limit takes until that limit's health recovers, which it reports after the last footage it took, or degrades anew."
+  "Lag is the age of the oldest live operation a replica is owed against `replication_lag_seconds` (1 min to 30 days, 1 h by default); backfill does not count."
+  "Camera and group filters do not apply to a store's faults, which every enabled account may hear of, as each already reads `system_health` events. Eviction is told through a camera the user may see."
+  "A fault is one occurrence from beginning to end, put to the rules every 5 s while it lasts, or at each eviction pass, so one held back by a cooldown or by arming is told once that is over. Faults are held in memory: after a restart one that lasts is a new occurrence."
+  "A user hears of an item or an occurrence once, through their oldest matching rule; dedup is a unique (user, review item) or (user, fault key) row."
+  "Cooldown is per rule, trigger and camera, or per rule and trigger for storage failure, eviction and lag, read from the stored notifications. An item never holds back a fault, nor one trigger another."
+  "The return of a camera is told, whatever the cooldown, to whoever was told it was gone. A rule for both that said nothing of the outage says nothing of its end; a rule for the return alone applies its own threshold and cooldown."
+  "A time of day is minutes after local midnight at a fixed UTC offset; a client moves the offset when daylight saving changes."
+  "A user's grants are read again for every item and fault, and a rule on a camera they may no longer see stays silent."
+  "Quiet hours, a daily window that may wrap midnight, mark a notification quiet: it is still recorded, streamed and sent to webhooks, but not pushed to phones."
+  "A notification is recorded with one pending delivery per channel in one transaction, then published on the bus, which carries it to SSE clients through the event journal; an SSE alert event reaches only its owner."
+  "A webhook is a JSON POST signed `X-Falcon-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 over \"<t>.<body>\">` with a 32-byte secret the server generates and shows once; a receiver should refuse a stale `t`."
+  "A UnifiedPush message is compact plain JSON (trigger, title, body, ids) POSTed to the user's endpoint on a self-hosted distributor, with `Urgency` high, or low when quiet. It is not RFC 8291 encrypted."
+  "The outbox claims a due delivery with a 60 s lease. A 2xx delivers. 408, 425, 429, 5xx and network failures retry after 10 s, doubling to at most 1 h, for 10 attempts. Any other answer fails at once."
+  "A test notification's delivery gets one attempt and is never retried, and the outbox reads rules' deliveries before test ones, so test notifications, which any viewer may send, never wait ahead of a real alert."
+  "Redirects are not followed. Notifications and their deliveries are kept 30 days."
+  "Any account manages its own rules, UnifiedPush channels and test notification with `view`. A webhook channel needs `admin`. Setting arming needs `operate`."
+  "falcon-alerts depends on falcon-core alone; falcon-server wires it and hands its engine to the API for test notifications."
+}
+consequences {
+  "Every replica evaluates the review items its own analysis publishes and the faults it sees itself, and drains the shared outbox; the dedup row and the claim lease keep an item to one notification and one attempt at a time."
+  "A delivery can be sent twice if a worker stalls past its 60 s lease, so a webhook receiver should treat `X-Falcon-Delivery` as an idempotency key."
+  "A UnifiedPush distributor reads the message, which is why it must be self-hosted; only titles and ids travel, never images."
+  "iOS has no UnifiedPush and no background push without APNs: an iOS client is alerted only while it holds the event stream open."
+  "Any viewer can make the server POST to a URL they choose through a UnifiedPush channel; without redirects, and with only the status kept, nothing but the status comes back."
+  "A schedule stays an hour off for a day if nobody moves the offset at a daylight-saving change."
+  "Review items and notifications join the event journal, so the stream and its 24 h replay carry them."
+  "Upgrading changes no rule: each keeps `review_item` as its only trigger until its owner adds another."
+  "A user who disarms still hears of faults, so a rule for review items alone keeps the silence `off` gave."
+  "An outage is told up to 5 s after its threshold and lag up to a minute after, and a camera with a fault that a server restart spans is told of twice."
+  "`CameraStats` and the `storage:writes` signal outlast a runtime generation, so a settings change neither ends an outage nor begins one. It does begin a recording gap or a spell of eviction anew, so one that spans it may be told of twice."
+}
+alternatives {
+  new {
+    option = "Evaluate rules on detections rather than review items"
+    rejectedBecause =
+      "A detection fires per label and debounce window, while a review item is the one event a person reviews; alerting on it matches what the user is asked to look at."
+  }
+  new {
+    option = "Store schedules with IANA time zone names"
+    rejectedBecause =
+      "It needs a time zone database compiled in or read from the host (record 23), for a correction a client can make by moving the offset."
+  }
+  new {
+    option = "Encrypt UnifiedPush messages with RFC 8291"
+    rejectedBecause =
+      "It needs keys from each client app and an ECDH and HKDF stack for a distributor the user already runs; the message holds no footage."
+  }
+  new {
+    option = "Deliver straight from the engine without an outbox"
+    rejectedBecause =
+      "A receiver down for a minute would lose the notification, and a crash between recording and sending would lose it silently."
+  }
+  new {
+    option = "Per-user arming"
+    rejectedBecause =
+      "Home and away describe the household, and every rule already names the modes it fires in."
+  }
+  new {
+    option = "Raise an offline alert from the camera's `camera:{id}` health or state"
+    rejectedBecause =
+      "They follow failed connections, and a session that stays open while its frames stop would never raise one."
+  }
+  new {
+    option = "Separate fault subscriptions beside rules"
+    rejectedBecause =
+      "They would repeat the cameras, cooldown, quiet hours and ownership a rule already has, for the same channels."
+  }
+  new {
+    option = "Leave faults subject to arming, with an opt-in to ignore it"
+    rejectedBecause =
+      "Arming says whether people are expected, not whether the cameras should work, and a camera that dies while disarmed would be found dead when armed."
+  }
+  new {
+    option = "Store open faults in the database"
+    rejectedBecause =
+      "It buys one alert fewer per restart during a fault, for a table each replica would have to agree on."
+  }
+}
+supersedes = 43
+issues { 42; 80 }
+tags { "alerts" }
