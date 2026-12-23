@@ -496,7 +496,7 @@ reused layout holds only its sample tables; each download reads through its
 own one-fragment cache, freed when it ends.
 
 From its submission until it finishes, fails or is removed, a job holds its
-range so retention cannot delete it mid-scan (adr/0063,
+range so retention cannot delete it mid-scan (adr/0064,
 [retention.md](retention.md)). The hold is a 10-minute lease in the
 database, renewed every 3 minutes by the queue's worker, so a crash leaves
 nothing held. A job whose scan panics is failed, and its footage let go,

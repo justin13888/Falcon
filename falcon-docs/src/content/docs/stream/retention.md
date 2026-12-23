@@ -4,11 +4,11 @@ status: draft
 ---
 
 **Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
-**Related:** [ADR 0063](/developer/decisions/0063-recording-and-retention-with-holds-that-survive/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Related:** [ADR 0064](/developer/decisions/0064-recording-and-retention-with-holds-that-survive/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Keep each camera's footage by its recording settings (adr/0063) and
+Keep each camera's footage by its recording settings (adr/0064) and
 delete the rest — whole chunks, object then row. The recorder writes every
 frame; this sweeper is where recording modes, schedules, tiers, quotas and
 holds take effect. Besides it only deleting a camera removes recorded
@@ -67,7 +67,7 @@ to match the database at that moment
 
 ### Holds
 
-A retention hold (adr/0063) keeps footage until it is released. It is on a
+A retention hold (adr/0064) keeps footage until it is released. It is on a
 review item, whose span is read from the item at each check, or on a camera
 and time range, and it pins every sealed chunk of that camera its span
 touches, whole.
@@ -199,7 +199,7 @@ at boot naming the flag.
   (`storage:disk` degradation → `systemHealth`, eviction gauge,
   per-camera counter, `warn!`/`error!` naming the keys) so a
   retention-promise breach is never silent. A hold is the exception
-  (adr/0063): somebody asked for exactly that footage, so a disk full of it
+  (adr/0064): somebody asked for exactly that footage, so a disk full of it
   stays full. Open chunks are excluded structurally, not by policy. Rejected: readiness-
   degradation-only (recording dies at ENOSPC anyway, just later and
   uncontrolled) and evicting within retention windows only (defeats the

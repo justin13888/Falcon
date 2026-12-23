@@ -150,7 +150,7 @@ pub struct Repositories {
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
     pub reviews: Arc<dyn ReviewRepo>,
-    /// Footage nothing may delete (adr/0063).
+    /// Footage nothing may delete (adr/0064).
     pub holds: Arc<dyn HoldRepo>,
     pub users: Arc<dyn UserRepo>,
     pub grants: Arc<dyn GrantRepo>,

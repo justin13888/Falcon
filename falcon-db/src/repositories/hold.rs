@@ -1,4 +1,4 @@
-//! Retention holds (adr/0063, migration 0020): footage no deletion path
+//! Retention holds (adr/0064, migration 0021): footage no deletion path
 //! takes while a hold on it is active.
 //!
 //! What a hold pins is decided by one predicate, [`held_chunk`], that every

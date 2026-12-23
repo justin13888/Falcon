@@ -1312,7 +1312,7 @@ async fn nothing_is_deleted_from_a_store_that_does_not_match() {
     assert!(sweeper.evict_if_pressured().await.unwrap() > 0);
 }
 
-/// Retention holds (adr/0063).
+/// Retention holds (adr/0064).
 mod holds {
     use proptest::prelude::*;
 

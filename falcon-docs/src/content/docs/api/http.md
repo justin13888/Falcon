@@ -188,7 +188,7 @@ its day window's worth, then stays level, so a store in its steady state is
 | `full` | it is reached: the oldest footage no hold keeps is being deleted, or, on a disk with `storage.disk_evict_enabled = false`, the disk goes on filling |
 
 Footage under a retention hold (`held_bytes`) counts towards the quota and
-never expires, so a camera settles that much higher (adr/0063). When it
+never expires, so a camera settles that much higher (adr/0064). When it
 alone exceeds the quota, the camera's `warnings` has `held_exceeds_quota`.
 
 The disk's limit is `storage.disk_min_free_bytes`, where eviction starts

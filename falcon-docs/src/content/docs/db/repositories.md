@@ -142,7 +142,7 @@ error is a database error with `is_unique_violation()` it becomes
 |---|---|
 | `create` | Insert; duplicate id → `Conflict("camera")` (`camera.rs:61`). |
 | `update` | Full-row update, server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:81-86`). |
-| `delete` | Idempotent; cascades recordings → chunks → segments rows ([schema.md](schema.md)). Footage under a retention hold → `Held`, nothing deleted (adr/0063). |
+| `delete` | Idempotent; cascades recordings → chunks → segments rows ([schema.md](schema.md)). Footage under a retention hold → `Held`, nothing deleted (adr/0064). |
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
@@ -186,7 +186,7 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
 | `get` | `Option<Chunk>`. |
 | `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
-| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). A held chunk is listed only to be tiered, never to expire (adr/0063). |
+| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). A held chunk is listed only to be tiered, never to expire (adr/0064). |
 | `set_tier` | Sets a chunk's retention tier. |
 | `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
 | `tiered_bytes` | A camera's tiered sealed bytes, against its quota; a chunk awaiting its tier is not counted. |
@@ -195,7 +195,7 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `is_held` | Whether an active hold pins the chunk, asked just before each deletion. |
 | `delete` | Deletes the chunk and, by cascade, its fragment rows. |
 
-**`HoldRepo`** (`repositories/hold.rs`, migration 0020, adr/0063): the
+**`HoldRepo`** (`repositories/hold.rs`, migration 0021, adr/0064): the
 predicate that decides what a hold pins (`held_chunk!`) lives here and is
 shared by every `ChunkRepo` query above that mentions held chunks.
 

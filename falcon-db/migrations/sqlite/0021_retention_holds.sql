@@ -1,4 +1,4 @@
--- Retention holds (adr/0063): footage no retention pass, quota or
+-- Retention holds (adr/0064): footage no retention pass, quota or
 -- disk-pressure eviction deletes while a hold on it is active.
 --
 -- A hold is on a review item, whose span is read from `review_items` at

@@ -23,7 +23,7 @@ pub struct TierUsage {
     pub bytes: u64,
     /// The part of `bytes` in chunks that ended in the asked window.
     pub window_bytes: u64,
-    /// The part of `bytes` in chunks a retention hold pins (adr/0063).
+    /// The part of `bytes` in chunks a retention hold pins (adr/0064).
     pub held_bytes: u64,
     /// When the oldest of these chunks no hold pins ended; `None` when all
     /// are held. A held chunk outlives what retention deletes around it, so
@@ -50,17 +50,17 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError>;
     /// Chunks still open: at boot, the ones a crash left behind.
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
-    /// Whether an active retention hold pins the chunk (adr/0063): asked
+    /// Whether an active retention hold pins the chunk (adr/0064): asked
     /// just before each deletion, since the feeds below were read earlier.
     async fn is_held(&self, key: &str) -> Result<bool, DbError>;
-    /// Every camera's sealed chunks no retention hold pins (adr/0063),
+    /// Every camera's sealed chunks no retention hold pins (adr/0064),
     /// oldest end first: the disk-pressure eviction's feed.
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
     /// One camera's sealed chunks of `tier` that ended before
     /// `ended_before`, oldest end first: retention's feed for tiering
     /// (`Pending`) and for each tier's expiry (adr/0044). A chunk a
     /// retention hold pins is left out of an expiry feed, but tiered like
-    /// any other, so it counts towards the quota (adr/0063).
+    /// any other, so it counts towards the quota (adr/0064).
     async fn list_sealed_in_tier(
         &self,
         camera_id: CameraId,
@@ -91,7 +91,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
     /// Every camera's sealed bytes by tier, how many of them ended in
     /// `(after, until]` and how many are held, and its oldest unheld: what
-    /// storage forecasts are made from (adr/0060, adr/0063).
+    /// storage forecasts are made from (adr/0060, adr/0064).
     /// Reads every chunk row.
     async fn usage_by_tier(
         &self,
@@ -101,7 +101,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// The camera's tiered chunks in quota-eviction order: every non-event
     /// chunk oldest end first, then the event chunks oldest end first. A
     /// chunk awaiting its tier, or pinned by a retention hold, is never a
-    /// candidate (adr/0044, adr/0063).
+    /// candidate (adr/0044, adr/0064).
     async fn list_quota_candidates(
         &self,
         camera_id: CameraId,

@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0020_retention_holds.sql (adr/0063). Storage
+-- PostgreSQL twin of sqlite/0021_retention_holds.sql (adr/0064). Storage
 -- forms: 0001_init.sql. `id` is COLLATE "C" because lists break ties by it,
 -- `review_item_id` because the key it is joined to is.
 CREATE TABLE retention_holds (

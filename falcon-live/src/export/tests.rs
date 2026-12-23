@@ -629,7 +629,7 @@ async fn a_cancelled_scan_stops_without_a_clip() {
     assert!(clip.is_none());
 }
 
-/// adr/0063: a job's footage cannot be deleted from its submission until it
+/// adr/0064: a job's footage cannot be deleted from its submission until it
 /// finishes, whether or not it found any, and nothing outside its range is
 /// held.
 #[tokio::test]

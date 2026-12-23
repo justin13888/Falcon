@@ -1,4 +1,4 @@
-//! Retention sweeper (adr/0063): tiers each camera's sealed chunks by its
+//! Retention sweeper (adr/0064): tiers each camera's sealed chunks by its
 //! recording settings, deletes whole chunks whose tier's day window has
 //! passed, and enforces each camera's byte quota; plus the emergency
 //! disk-pressure eviction loop (oldest-first, ignoring every setting) that
@@ -109,7 +109,7 @@ pub struct EvictionConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deletion {
     Deleted,
-    /// A retention hold pins it (adr/0063): kept, and no failure.
+    /// A retention hold pins it (adr/0064): kept, and no failure.
     Held,
     /// Logged; the next sweep retries it.
     Failed,
@@ -305,7 +305,7 @@ impl RetentionSweeper {
     /// tier: a sealed chunk is finished footage, and a continuous recording
     /// that runs for weeks must be evictable too. Every camera's recording
     /// settings are deliberately ignored (D5); open chunks and held ones
-    /// (adr/0063) are never touched. Pressure is re-sampled between small batches so eviction
+    /// (adr/0064) are never touched. Pressure is re-sampled between small batches so eviction
     /// stops as soon as free space clears `watermark + hysteresis`. Unknown
     /// pressure (no successful sample) never evicts.
     #[instrument(skip(self))]
@@ -524,7 +524,7 @@ impl RetentionSweeper {
     /// `quota`, or the budget runs out. A chunk awaiting its tier is
     /// neither counted nor deleted: the review items that decide it may not
     /// be reported yet, so it waits for tiering like any other. A held
-    /// chunk is counted but not deleted (adr/0063). A non-event
+    /// chunk is counted but not deleted (adr/0064). A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
     /// to `event` instead, as at expiry (adr/0044), and re-ranked with the
     /// other events by age within the batch already listed
@@ -640,7 +640,7 @@ impl RetentionSweeper {
     ///
     /// Every deletion comes through here. The feeds leave held chunks out,
     /// but a slow store can put minutes between listing a chunk and reaching
-    /// it, so the hold is looked for again now (adr/0063).
+    /// it, so the hold is looked for again now (adr/0064).
     async fn delete_one(&self, chunk: &Chunk) -> Result<bool, RecordError> {
         let key = StorageKey::new(chunk.storage_key.clone())?;
         if self.chunks.is_held(&chunk.storage_key).await? {

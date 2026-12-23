@@ -480,9 +480,9 @@ opening it (`claim_id`, `claimed_at`), and `created_at`.
 `StoreIdentityRepo::complete_open` updates only under the claim that holds
 the row, and a claim replaces another only once that one is stale.
 
-### Migration 0020 — retention holds
+### Migration 0021 — retention holds
 
-`0020_retention_holds.sql` (adr/0063, [stream/retention](../stream/retention.md))
+`0021_retention_holds.sql` (adr/0064, [stream/retention](../stream/retention.md))
 adds `retention_holds`: `camera_id`, then either `review_item_id` or a range
 (`started_at`, `ended_at`), `created_by` and `created_at`. A held review
 item's span is read from `review_items` at each check, never copied. The row

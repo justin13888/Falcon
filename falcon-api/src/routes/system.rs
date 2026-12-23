@@ -247,7 +247,7 @@ async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<P
 /// events only once no continuous footage is left. So continuous footage
 /// that reaches back to `start` shows neither tier was cut short, and event
 /// footage that does speaks for itself alone. Held chunks show nothing:
-/// they stay whatever is deleted around them (adr/0063).
+/// they stay whatever is deleted around them (adr/0064).
 ///
 /// The quota counts held footage tiered `discard`, which only its hold
 /// keeps, so it is added to the continuous bytes; it is no growth, since

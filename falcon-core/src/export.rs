@@ -128,7 +128,7 @@ pub trait ClipExporter: Send + Sync + 'static {
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
 
     /// Queue a scan of `range` for `owner`, whose footage nothing deletes
-    /// until the job finishes or is removed (adr/0063). The caller bounds
+    /// until the job finishes or is removed (adr/0064). The caller bounds
     /// the span.
     ///
     /// # Errors

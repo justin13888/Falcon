@@ -55,7 +55,7 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn update(&self, camera: &Camera) -> Result<(), DbError>;
     /// Delete a camera and, by cascade, the rows of its footage, whose
     /// objects the orphan sweep then collects. `Held` while a retention
-    /// hold is on any of it (adr/0063).
+    /// hold is on any of it (adr/0064).
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError>;
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError>;
@@ -263,7 +263,7 @@ impl CameraRepo for SqlxCameraRepo {
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
         on_pool!(self.pool, |p| {
             let mut tx = p.begin().await?;
-            // An export's lapsed lease holds nothing (adr/0063).
+            // An export's lapsed lease holds nothing (adr/0064).
             sqlx::query("DELETE FROM retention_holds WHERE camera_id = $1 AND expires_at <= $2")
                 .bind(id.to_string())
                 .bind(SqlTimestamp(Timestamp::now()))

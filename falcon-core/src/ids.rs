@@ -150,7 +150,7 @@ define_id!(
 );
 define_id!(
     /// Identifier for a retention hold: footage nothing may delete while
-    /// it stands (adr/0063).
+    /// it stands (adr/0064).
     HoldId,
     "HoldId"
 );

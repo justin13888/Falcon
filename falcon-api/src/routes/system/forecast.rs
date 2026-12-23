@@ -72,7 +72,7 @@ pub(super) struct Footage {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct TierBytes {
     pub bytes: u64,
-    /// The part of `bytes` under a hold, which never expires (adr/0063).
+    /// The part of `bytes` under a hold, which never expires (adr/0064).
     pub held: u64,
     pub per_day: Option<f64>,
 }
