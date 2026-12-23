@@ -1,6 +1,6 @@
 //! Clip export (adr/0042): a camera's footage over a range as one
 //! progressive MP4, inline for up to 10 minutes and through an export job
-//! for up to 6 hours, which can also make a timelapse (adr/0070). Both downloads answer `Range` and `If-Range`.
+//! for up to 6 hours, which can also make a timelapse (adr/0071). Both downloads answer `Range` and `If-Range`.
 
 use std::sync::Arc;
 

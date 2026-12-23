@@ -252,7 +252,7 @@ reused layout holds only its sample tables; each download reads through its
 own one-fragment cache, freed when it ends.
 
 A job given `timelapse` (`speed`, or `duration_seconds`) makes a timelapse
-instead (adr/0070): the video track's keyframes alone, copied unchanged and
+instead (adr/0071): the video track's keyframes alone, copied unchanged and
 placed on a 25-slots-a-second grid at their sped-up times, a keyframe whose
 slot is taken left out (`falcon-live/src/export/remux/timelapse.rs`).
 

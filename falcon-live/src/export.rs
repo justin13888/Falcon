@@ -8,7 +8,7 @@
 //! sample bytes into place. Nothing is written to disk, and any byte range
 //! of the file can be read on its own, so a download answers `Range`.
 //!
-//! A timelapse (adr/0070) is laid out the same way from the keyframes alone.
+//! A timelapse (adr/0071) is laid out the same way from the keyframes alone.
 //!
 //! [`ExportQueue`] runs long scans one at a time behind a bounded queue.
 

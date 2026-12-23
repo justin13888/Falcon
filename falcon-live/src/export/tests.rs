@@ -504,7 +504,7 @@ async fn a_job_runs_to_ready_and_downloads_its_clip() {
     assert_eq!(queue.jobs(), vec![done]);
 }
 
-/// adr/0070. The footage's payloads are no decodable video, so a decoder or
+/// adr/0071. The footage's payloads are no decodable video, so a decoder or
 /// encoder anywhere on the way would fail the job rather than return them.
 #[tokio::test]
 async fn a_timelapse_job_downloads_the_recorded_keyframes_alone() {

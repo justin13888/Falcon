@@ -17,7 +17,7 @@
 //!    only the fragment it falls in. Nothing is written to disk, and an
 //!    HTTP download can resume with `Range`.
 //!
-//! A timelapse is an export job (adr/0070): the same two passes, keeping
+//! A timelapse is an export job (adr/0071): the same two passes, keeping
 //! only the keyframes and retiming them.
 //!
 //! The access units here are synthetic, so the file demuxes but a decoder

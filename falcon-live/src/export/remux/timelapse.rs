@@ -1,4 +1,4 @@
-//! A timelapse's sample table (adr/0070): the video track's keyframes,
+//! A timelapse's sample table (adr/0071): the video track's keyframes,
 //! retimed. The samples are the recorded ones, byte for byte; nothing is
 //! decoded or encoded.
 //!

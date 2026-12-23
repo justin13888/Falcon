@@ -39,7 +39,7 @@ impl ClipRange {
     }
 }
 
-/// How an export job's footage is sped up (adr/0070): its keyframes alone,
+/// How an export job's footage is sped up (adr/0071): its keyframes alone,
 /// without audio, played at no more than [`Timelapse::MAX_FPS`].
 ///
 /// Footage time is what the range holds, gaps closed up, not the wall-clock
