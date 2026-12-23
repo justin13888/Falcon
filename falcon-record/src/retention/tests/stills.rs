@@ -1,7 +1,7 @@
 //! Still-frame retention (adr/0065).
 
 use falcon_core::{StillId, StillKind, StillRow};
-use falcon_db::SqlxStillRepo;
+use falcon_db::{DbError, SqlxStillRepo, StillFilter};
 
 use super::*;
 
@@ -197,4 +197,104 @@ async fn a_hold_keeps_stills_until_it_is_released() {
     sweeper.sweep_at(now()).await.unwrap();
     assert!(!f.has(&snapshot).await);
     assert!(!f.has(&preview).await);
+}
+
+/// A still repository that delegates everything to the fixture's, placing a
+/// hold right after the event stills are listed, so that the listing names
+/// one held by the time it is reached.
+struct HeldAfterListing {
+    inner: Arc<dyn StillRepo>,
+    holds: SqlxHoldRepo,
+    late: parking_lot::Mutex<Option<Hold>>,
+}
+
+#[async_trait::async_trait]
+impl StillRepo for HeldAfterListing {
+    async fn insert(&self, still: &StillRow) -> Result<(), DbError> {
+        self.inner.insert(still).await
+    }
+    async fn get(&self, id: StillId) -> Result<Option<StillRow>, DbError> {
+        self.inner.get(id).await
+    }
+    async fn list(
+        &self,
+        filter: &StillFilter,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<StillRow>, DbError> {
+        self.inner.list(filter, limit, offset).await
+    }
+    async fn list_event_stills(
+        &self,
+        camera_id: CameraId,
+        ended_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<StillRow>, DbError> {
+        let listed = self
+            .inner
+            .list_event_stills(camera_id, ended_before, limit)
+            .await?;
+        let late = self.late.lock().take();
+        if let Some(hold) = late {
+            self.holds.create(&hold).await.unwrap();
+        }
+        Ok(listed)
+    }
+    async fn is_held(&self, id: StillId) -> Result<bool, DbError> {
+        self.inner.is_held(id).await
+    }
+    async fn list_previews_without_footage(
+        &self,
+        ended_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<StillRow>, DbError> {
+        self.inner
+            .list_previews_without_footage(ended_before, limit)
+            .await
+    }
+    async fn list_without_camera(
+        &self,
+        ended_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<StillRow>, DbError> {
+        self.inner.list_without_camera(ended_before, limit).await
+    }
+    async fn delete(&self, id: StillId) -> Result<(), DbError> {
+        self.inner.delete(id).await
+    }
+}
+
+/// A hold placed after a sweep listed its stills still keeps the one it
+/// covers, and the rest of the listing goes.
+#[tokio::test]
+async fn a_hold_placed_after_the_stills_were_listed_is_honoured() {
+    let f = Fixture::new().await;
+    let (cam, _) = f.camera().await;
+    let old = now() - days(40);
+    let held = f.still(cam, StillKind::Snapshot, old, old).await;
+    let later = old + mins(10);
+    let free = f.still(cam, StillKind::Snapshot, later, later).await;
+    let stills = Arc::new(HeldAfterListing {
+        inner: f.stills(),
+        holds: SqlxHoldRepo::new(f.pool.clone()),
+        late: parking_lot::Mutex::new(Some(Hold {
+            id: HoldId::new(),
+            camera_id: cam,
+            review_item_id: None,
+            from: old - mins(1),
+            to: Some(old + mins(1)),
+            created_by: "user:a".into(),
+            created_at: now(),
+        })),
+    });
+    let sweeper = f
+        .sweeper(vec![(cam, settings(RecordingMode::Continuous, 7, 30))])
+        .with_stills(stills.clone());
+
+    let report = sweeper.sweep_at(now()).await.unwrap();
+
+    assert!(stills.late.lock().is_none(), "the hold came mid-sweep");
+    assert_eq!(report.stills, 1);
+    assert!(f.has(&held).await);
+    assert!(!f.has(&free).await);
 }
