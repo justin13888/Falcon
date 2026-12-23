@@ -14,6 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::encryption::{Envelope, KeyScope};
 use crate::error::EncryptionError;
+use crate::key_vault::SecretKey;
 
 /// A camera's username and password, as the API takes them and the ingest
 /// uses them.
@@ -56,6 +57,16 @@ impl CredentialSealer {
     /// The key vault's error.
     pub async fn check_key(&self) -> Result<(), EncryptionError> {
         self.envelope.check_key().await.map(drop)
+    }
+
+    /// The master key's subkey for purpose `info`
+    /// ([`Envelope::derive_key`]).
+    ///
+    /// # Errors
+    ///
+    /// The key vault's error.
+    pub async fn derive_key(&self, info: &[u8]) -> Result<SecretKey, EncryptionError> {
+        self.envelope.derive_key(info).await
     }
 
     /// Seal `credentials` for `camera`.

@@ -1,13 +1,10 @@
 <script lang="ts">
-  // One camera tile: muted autoplaying live HLS on the same-origin master
-  // playlist (relative URL — ops-ui.md A1). Safari plays HLS natively; every
-  // other browser goes through the vendored hls.js (window.Hls). Cameras in a
-  // non-streaming state render their stateDetail instead of an endlessly
-  // retrying player. All text renders through Svelte's escaping — the old
-  // app.js interpolated stateDetail into innerHTML (latent XSS); no {@html}
-  // anywhere in this tree.
+  // One camera tile: its muted, autoplaying live stream (lib/live.ts). A
+  // camera in a non-streaming state also shows why. All text renders through
+  // Svelte's escaping; there is no {@html} anywhere in this tree.
   import { onMount } from "svelte";
 
+  import { playLive } from "../lib/live";
   import { link } from "../lib/router";
   import type { Camera } from "./CameraGrid.svelte";
 
@@ -15,21 +12,7 @@
 
   let video: HTMLVideoElement | undefined = $state();
 
-  onMount(() => {
-    if (!video) return;
-    const src = `/streams/${camera.id}/master.m3u8`;
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = src; // Safari native HLS
-      return;
-    }
-    if (window.Hls?.isSupported()) {
-      const hls = new window.Hls({ liveDurationInfinity: true });
-      hls.loadSource(src);
-      hls.attachMedia(video);
-      return () => hls.destroy();
-    }
-    return;
-  });
+  onMount(() => (video ? playLive(video, camera.id) : undefined));
 </script>
 
 <div class="camera">

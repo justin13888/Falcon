@@ -235,8 +235,9 @@ pub(crate) async fn playback_timeline(
     // `Z`-suffixed RFC 3339 keeps the URL free of `+`, which query decoding
     // would read as a space.
     let origin = api.public_origin.as_str().trim_end_matches('/');
+    let (token, _) = super::cameras::issue_stream_token(&api, camera_id);
     let vod_playlist_url =
-        format!("{origin}/streams/{camera_id}/vod.m3u8?start={from:.3}&end={to:.3}");
+        format!("{origin}/streams/{camera_id}/vod.m3u8?start={from:.3}&end={to:.3}&token={token}");
     Ok(Json(PlaybackTimeline {
         camera_id: path.camera_id,
         from,

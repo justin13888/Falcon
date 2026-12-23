@@ -30,7 +30,7 @@ pub use camera_recording::{
 };
 pub use cameras::{
     AddCamera, Camera, CameraCredentialsInput, CameraMask, CameraSettings, CameraSettingsPatch,
-    CameraState, CameraZone, LiveStream, MotionSource, SetMasks, SetZones, StreamKind,
+    CameraState, CameraZone, LiveStream, MotionSource, SetMasks, SetZones, StreamKind, StreamToken,
     UpdateCamera,
 };
 pub use events::{

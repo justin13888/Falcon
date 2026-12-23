@@ -156,6 +156,9 @@ async fn timeline_groups_recordings_and_exposes_boundaries() {
         "https://nvr.example/streams/{cid}/vod.m3u8?start="
     )));
     assert!(url.contains("&end="));
+    let (_, token) = url.rsplit_once("&token=").unwrap();
+    let key = &h.api.context().auth.settings().stream_key;
+    key.verify(token, cid, Timestamp::now()).unwrap();
     assert!(!url.contains('+'), "Z-suffixed RFC 3339, no + in the query");
     h.client.assert_conformance();
 }

@@ -447,6 +447,21 @@ pub struct LiveStream {
     pub camera_id: Uuid,
     /// The stream the URLs below serve.
     pub stream: StreamKind,
+    /// The multivariant playlist, with `token` in it. Players start here.
     pub master_url: String,
+    /// The media playlist, with `token` in it.
     pub playlist_url: String,
+    /// The stream token the URLs carry. Any `/streams/{camera_id}/...` URL
+    /// takes a newer one in its place, so playback outlasts it.
+    pub token: String,
+    /// When `token` stops being accepted. Renew it before then.
+    pub token_expires_at: Timestamp,
+}
+
+/// Admits to one camera's streams, live and recorded, for a few minutes as
+/// the `token` query parameter of any `/streams/{camera_id}/...` URL.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct StreamToken {
+    pub token: String,
+    pub expires_at: Timestamp,
 }

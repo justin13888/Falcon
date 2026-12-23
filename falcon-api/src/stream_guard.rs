@@ -1,25 +1,23 @@
-//! The credential check in front of the HLS routes (`/streams/{camera_id}/...`),
-//! which are plain axum routes outside the Kynos router (adr/0039).
+//! The token check in front of the HLS routes (`/streams/{camera_id}/...`),
+//! which are plain axum routes outside the Kynos router (adr/0066).
 //!
-//! A player sends what the API accepts: the session cookie, which a
-//! same-origin `<video>` or hls.js request carries by itself, or an
-//! `Authorization: Bearer` header. Playback is a read, so no CSRF header is
-//! asked for. A camera the caller is not granted answers 404, as the API
-//! does.
+//! Every playlist, init, segment and part request carries a stream token
+//! for its camera in the `token` query parameter. The API's own credentials
+//! are not taken here: the caller presented them, and its camera grant was
+//! checked, when the API issued the token.
 
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use falcon_core::CameraId;
-use http::{HeaderMap, StatusCode, header};
+use http::StatusCode;
+use jiff::Timestamp;
 
-use crate::auth::{AuthTransport, Authn, AuthnError, Permission, Principal, record_auth_failure};
+use crate::auth::{AuthRejection, AuthTransport, Authn, record_auth_failure};
 use crate::host::ClientIp;
-use crate::request::RequestMeta;
-use crate::security::SESSION_COOKIE;
 
-/// Admit a request under `/streams/` only for a caller with `view` on the
-/// camera its path names; pass anything else through.
+/// Admit a request under `/streams/` only with a current stream token for
+/// the camera its path names; pass anything else through.
 pub async fn require_stream_access(
     State(authn): State<Authn>,
     req: Request,
@@ -32,14 +30,32 @@ pub async fn require_stream_access(
     let Some(camera) = stream_camera(req.uri().path()) else {
         return next.run(req).await;
     };
-    let meta = RequestMeta {
-        client_ip: req.extensions().get::<ClientIp>().map(|c| c.0),
-        path: Some(req.uri().path().to_owned()),
+    let Ok(camera) = camera else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    match authorize(&authn, req.headers(), camera, &meta).await {
-        Ok(()) => next.run(req).await,
-        Err(status) => status.into_response(),
+    let Some(token) = req.uri().query().and_then(token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let key = &authn.settings().stream_key;
+    if let Err(reason) = key.verify(token, camera, Timestamp::now()) {
+        record_auth_failure(
+            &AuthRejection::because(reason),
+            req.extensions().get::<ClientIp>().map(|c| c.0),
+            AuthTransport::StreamToken,
+            req.uri().path(),
+        );
+        return StatusCode::UNAUTHORIZED.into_response();
     }
+    next.run(req).await
+}
+
+/// The `token` parameter of a query. A token needs no escaping, so a value
+/// that has any is not one; of several, the first counts.
+fn token(query: &str) -> Option<&str> {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("token="))
+        .filter(|token| !token.is_empty())
 }
 
 /// The camera a `/streams/{camera_id}/...` path names, read from the raw
@@ -50,64 +66,6 @@ fn stream_camera(path: &str) -> Option<Result<CameraId, ()>> {
     let rest = path.strip_prefix("/streams/")?;
     let id = rest.split('/').next().unwrap_or_default();
     Some(id.parse::<uuid::Uuid>().map(CameraId::from).map_err(|_| ()))
-}
-
-async fn authorize(
-    authn: &Authn,
-    headers: &HeaderMap,
-    camera: Result<CameraId, ()>,
-    meta: &RequestMeta,
-) -> Result<(), StatusCode> {
-    let (result, transport) = if let Some(token) = bearer(headers) {
-        (authn.authenticate_bearer(token).await, AuthTransport::Http)
-    } else if let Some(secret) = cookie(headers, SESSION_COOKIE) {
-        (
-            authn.authenticate_cookie(secret).await,
-            AuthTransport::Cookie,
-        )
-    } else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-    let principal: Principal = match result {
-        Ok(p) => p,
-        Err(AuthnError::Rejected(rejection)) => {
-            record_auth_failure(
-                &rejection,
-                meta.client_ip,
-                transport,
-                meta.path.as_deref().unwrap_or("/streams"),
-            );
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        Err(AuthnError::Unavailable) => return Err(StatusCode::SERVICE_UNAVAILABLE),
-    };
-    if !principal.has(Permission::View) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    match camera {
-        Ok(id) if principal.cameras.allows(id) => Ok(()),
-        _ => Err(StatusCode::NOT_FOUND),
-    }
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    scheme
-        .eq_ignore_ascii_case("bearer")
-        .then(|| token.trim())
-        .filter(|t| !t.is_empty())
-}
-
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(n, _)| *n == name)
-        .map(|(_, v)| v)
 }
 
 #[cfg(test)]
@@ -128,17 +86,11 @@ mod tests {
     }
 
     #[test]
-    fn credentials_are_read_from_either_carrier() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            "a=1; falcon_session=s3cret; b=2".parse().unwrap(),
-        );
-        assert_eq!(cookie(&headers, SESSION_COOKIE), Some("s3cret"));
-        assert_eq!(bearer(&headers), None);
-        headers.insert(header::AUTHORIZATION, "Bearer  tok ".parse().unwrap());
-        assert_eq!(bearer(&headers), Some("tok"));
-        headers.insert(header::AUTHORIZATION, "Basic tok".parse().unwrap());
-        assert_eq!(bearer(&headers), None);
+    fn the_token_is_read_from_the_query() {
+        assert_eq!(token("token=1.ab"), Some("1.ab"));
+        assert_eq!(token("rec=x&token=1.ab&_HLS_msn=3"), Some("1.ab"));
+        assert_eq!(token("token=1.a&token=1.b"), Some("1.a"));
+        assert_eq!(token("token="), None);
+        assert_eq!(token("mytoken=1.ab"), None);
     }
 }

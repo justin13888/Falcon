@@ -11,8 +11,8 @@ use eyre::Context as _;
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
     OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, SnapshotSource,
-    StorageDisks, TokenVerifier, cors_layer, ops_router, readiness_probe, require_stream_access,
-    resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
+    StorageDisks, StreamKey, TokenVerifier, cors_layer, ops_router, readiness_probe,
+    require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
     AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
@@ -67,6 +67,7 @@ pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, Wiring
 pub(super) async fn authenticator(
     auth: &AuthConfig,
     server: &ServerConfig,
+    keys: &CredentialSealer,
     repos: Repositories,
 ) -> eyre::Result<Authn> {
     let oidc: Option<Arc<dyn TokenVerifier>> = if auth.enabled && auth.oidc_enabled() {
@@ -90,8 +91,23 @@ pub(super) async fn authenticator(
         cookie_secure,
         login_max_failures: auth.login_max_failures,
         login_window: auth.login_window,
+        stream_key: stream_key(keys).await,
     };
     Ok(Authn::new(repos, settings, oidc))
+}
+
+/// What stream tokens are signed with (adr/0066): derived from the master
+/// key, so every replica takes the others' tokens and a restart keeps the
+/// ones a player holds.
+async fn stream_key(keys: &CredentialSealer) -> StreamKey {
+    match keys.derive_key(b"falcon-stream-token-key-v1").await {
+        Ok(key) => StreamKey::new(key.as_bytes()),
+        Err(e) => {
+            info!(reason = %e, "no master key: stream tokens last until this process restarts, \
+                and other replicas refuse them");
+            StreamKey::random()
+        }
+    }
 }
 
 /// With no account yet, log the one-time setup token once, loudly: it is
@@ -315,8 +331,19 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
             trusted_proxies,
             resolve_client_ip,
         ))
-        .layer(TraceLayer::new_for_http());
+        .layer(TraceLayer::new_for_http().make_span_with(request_span));
     Ok(router)
+}
+
+/// The span of one request. It names the path and leaves out the query, which
+/// may hold a stream token.
+fn request_span(request: &Request) -> tracing::Span {
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        path = request.uri().path(),
+        version = ?request.version(),
+    )
 }
 
 /// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served

@@ -11,6 +11,7 @@
   import { onMount, untrack } from "svelte";
 
   import { gql } from "../lib/graphql";
+  import { playRecorded } from "../lib/live";
   import {
     computeGaps,
     instantForMediaOffset,
@@ -66,7 +67,7 @@
   let windowError = $state<string | null>(null);
 
   let video: HTMLVideoElement | undefined = $state();
-  let hls: HlsPlayer | null = null;
+  let stopPlayer: (() => void) | null = null;
 
   function toLocalInput(ms: number): string {
     const d = new Date(ms);
@@ -152,17 +153,8 @@
 
   function attachPlayer() {
     if (!video || vodUrl === null) return;
-    hls?.destroy();
-    hls = null;
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = vodUrl; // Safari native HLS
-      return;
-    }
-    if (window.Hls?.isSupported()) {
-      hls = new window.Hls();
-      hls.loadSource(vodUrl);
-      hls.attachMedia(video);
-    }
+    stopPlayer?.();
+    stopPlayer = playRecorded(video, cameraId, vodUrl);
   }
 
   function seek(instantMs: number) {
@@ -204,14 +196,13 @@
   }
 
   onMount(() => {
-    void gql<{ camera: { name: string } | null }>(
-      "query ($id: ID!) { camera(id: $id) { name } }",
-      { id: cameraId },
-    )
+    void gql<{ camera: { name: string } | null }>("query ($id: ID!) { camera(id: $id) { name } }", {
+      id: cameraId,
+    })
       .then((data) => (cameraName = data.camera?.name ?? null))
       .catch(() => {});
     void load(fromMs, toMs);
-    return () => hls?.destroy();
+    return () => stopPlayer?.();
   });
 </script>
 

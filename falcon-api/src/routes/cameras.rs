@@ -26,7 +26,7 @@ use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
 use crate::types::{
     AddCamera, Camera, CameraCredentialsInput, LiveStream, SetMasks, SetZones, StreamKind,
-    UpdateCamera,
+    StreamToken, UpdateCamera,
 };
 
 /// What `/cameras/{camera_id}` captures.
@@ -525,12 +525,34 @@ pub(crate) async fn live_stream(
     };
     let origin = api.public_origin.as_str().trim_end_matches('/');
     let base = format!("{origin}/streams/{id}/live/{stream}");
+    let (token, token_expires_at) = issue_stream_token(&api, id);
     Ok(Json(LiveStream {
         camera_id: path.camera_id,
         stream,
-        master_url: format!("{base}/master.m3u8"),
-        playlist_url: format!("{base}/playlist.m3u8"),
+        master_url: format!("{base}/master.m3u8?token={token}"),
+        playlist_url: format!("{base}/playlist.m3u8?token={token}"),
+        token,
+        token_expires_at,
     }))
+}
+
+/// Issue a stream token for a camera, to replace one about to expire.
+#[kynos::post("/cameras/{camera_id}/stream-token")]
+pub(crate) async fn renew_stream_token(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+) -> Result<Json<StreamToken>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let id = CameraId::from(path.camera_id);
+    load_visible(&api, &caller, id).await?;
+    let (token, expires_at) = issue_stream_token(&api, id);
+    Ok(Json(StreamToken { token, expires_at }))
+}
+
+/// A stream token for a camera the caller was just found to see.
+pub(super) fn issue_stream_token(api: &ApiContext, id: CameraId) -> (String, Timestamp) {
+    api.auth.settings().stream_key.issue(id, Timestamp::now())
 }
 
 #[cfg(test)]

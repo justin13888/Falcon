@@ -43,6 +43,18 @@ impl SecretKey {
         Self(key)
     }
 
+    /// The HKDF-SHA-256 subkey of this key for purpose `info`.
+    pub(crate) fn derive(&self, info: &[u8]) -> Self {
+        let mut key = Box::new([0u8; 32]);
+        if Hkdf::<Sha256>::new(None, self.as_bytes())
+            .expand(info, key.as_mut())
+            .is_err()
+        {
+            unreachable!("HKDF-SHA-256 expand of 32 bytes is infallible");
+        }
+        Self(key)
+    }
+
     /// Useful inside `seal` / `open` where we need a `&[u8; 32]`.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0

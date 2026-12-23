@@ -206,7 +206,8 @@ pub(crate) async fn run_server(
              Refusing to start without auth."
         );
     }
-    let authn = wire_api::authenticator(&config.auth, &config.server, repos.clone()).await?;
+    let authn =
+        wire_api::authenticator(&config.auth, &config.server, &sealer, repos.clone()).await?;
     wire_api::announce_setup(&authn).await;
 
     let (reloads, mut reload_rx) = tokio::sync::mpsc::channel::<generation::Reload>(1);

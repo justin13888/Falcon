@@ -1327,6 +1327,7 @@ dependencies = [
  "falcon-vision",
  "futures",
  "hex",
+ "hmac",
  "http",
  "ipnet",
  "jiff 1.0.2",

@@ -90,6 +90,7 @@ pub struct PlaybackTimeline {
     /// A full page was returned; the next one starts at `offset + limit`.
     pub has_more: bool,
     /// The VOD playlist for the whole requested window, not just this page.
+    /// It carries a stream token, good for a few minutes.
     pub vod_playlist_url: String,
 }
 

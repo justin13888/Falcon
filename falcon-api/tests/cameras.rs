@@ -308,7 +308,10 @@ async fn live_stream_names_the_hls_playlists() {
         for (field, file) in [("master_url", "master"), ("playlist_url", "playlist")] {
             assert_eq!(
                 live[field],
-                format!("https://nvr.example/streams/{id}/live/{stream}/{file}.m3u8")
+                format!(
+                    "https://nvr.example/streams/{id}/live/{stream}/{file}.m3u8?token={}",
+                    live["token"].as_str().unwrap()
+                )
             );
         }
     };

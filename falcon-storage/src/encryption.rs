@@ -149,6 +149,17 @@ impl Envelope {
         Ok(self.kek().await?.id)
     }
 
+    /// A key for purpose `info`, derived from the master key: the same for
+    /// every process that reads the same master key, and one-way, so it
+    /// reveals nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// The key vault's error.
+    pub async fn derive_key(&self, info: &[u8]) -> Result<SecretKey, EncryptionError> {
+        Ok(self.kek().await?.key.derive(info))
+    }
+
     /// Check every stored DEK is wrapped under the configured master key,
     /// so a replaced key fails at boot rather than at the first old read.
     ///
