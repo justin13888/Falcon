@@ -54,16 +54,18 @@ pub enum StoreFinding {
 enum Compared {
     /// The database's store, and the key its marker was read whole from.
     Known(StoreRecord, Slot),
-    /// A store to begin, which may be recorded already.
+    /// No marker, and never opened: a store to begin if its footage is the
+    /// database's. It may be recorded already.
     New,
 }
 
 #[derive(Debug, Default)]
 struct Gate {
     opened_at: Option<Instant>,
-    /// The store has no marker and its footage was listed and not known.
-    /// Kept so a refused store is not listed whole at every check.
-    footage_unknown: bool,
+    /// Whether the footage of a store without a marker is the database's,
+    /// once listed. `false` is kept between checks, so a refused store is
+    /// not listed whole at each; `true` lasts one check.
+    footage_ours: Option<bool>,
 }
 
 /// One persistent store and what is known about its identity.
@@ -178,7 +180,8 @@ impl StoreIdentity {
     pub async fn inspect(&self) -> Result<StoreFinding, StorageError> {
         let mut gate = self.gate.lock().await;
         let database = self.ledger.database_id().await?;
-        Ok(match self.compare(database, &mut gate).await? {
+        gate.footage_ours = gate.footage_ours.filter(|ours| !ours);
+        Ok(match self.compare_listing(database, &mut gate).await? {
             Compared::Known(record, _) => StoreFinding::Verified(record),
             Compared::New => StoreFinding::New,
         })
@@ -238,11 +241,12 @@ impl StoreIdentity {
 
     async fn check_gated(&self, gate: &mut Gate) -> Result<(), StorageError> {
         let database = self.ledger.database_id().await?;
+        gate.footage_ours = gate.footage_ours.filter(|ours| !ours);
         for attempt in 0..BUSY_ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(BUSY_WAIT).await;
             }
-            let record = match self.compare(database, gate).await? {
+            let record = match self.compare_listing(database, gate).await? {
                 Compared::Known(record, _) => record,
                 Compared::New => {
                     self.ledger
@@ -302,7 +306,8 @@ impl StoreIdentity {
         gate: &mut Gate,
     ) -> Result<bool, StorageError> {
         // Compared again, as another process may have opened it before the
-        // claim; none can while it is held.
+        // claim; none can while it is held. Nothing is listed here, since
+        // that can outlast the claim: the comparison before it did.
         let (previous, whole) = match self.compare(database, gate).await? {
             Compared::Known(record, _) if record.id != id => return Ok(false),
             Compared::Known(record, whole) => {
@@ -312,6 +317,7 @@ impl StoreIdentity {
                 }
                 (record.last_open, whole)
             }
+            Compared::New if gate.footage_ours != Some(true) => return Ok(false),
             Compared::New => (None, Slot::Main),
         };
         let open = StoreOpen {
@@ -331,6 +337,28 @@ impl StoreIdentity {
         Ok(true)
     }
 
+    /// [`compare`](Self::compare), also telling a store to begin from one
+    /// holding unknown footage. Listing a store can take minutes, so this
+    /// is never called under a claim.
+    async fn compare_listing(
+        &self,
+        database: Uuid,
+        gate: &mut Gate,
+    ) -> Result<Compared, StorageError> {
+        let compared = self.compare(database, gate).await?;
+        if matches!(compared, Compared::New) {
+            let ours = match gate.footage_ours {
+                Some(ours) => ours,
+                None => self.footage_is_ours().await?,
+            };
+            gate.footage_ours = Some(ours);
+            if !ours {
+                return Err(self.refused(StoreMismatch::UnknownFootage));
+            }
+        }
+        Ok(compared)
+    }
+
     /// Whose store this is, by its marker and the ledger.
     async fn compare(&self, database: Uuid, gate: &mut Gate) -> Result<Compared, StorageError> {
         let (found, recorded) = self.read_both().await?;
@@ -348,14 +376,10 @@ impl StoreIdentity {
             }
             marker::Read::Absent | marker::Read::Unreadable(_) => {
                 // Never opened: a new store, or one from before markers.
-                if gate.footage_unknown || !self.footage_is_ours().await? {
-                    gate.footage_unknown = true;
-                    return Err(self.refused(StoreMismatch::UnknownFootage));
-                }
                 return Ok(Compared::New);
             }
         };
-        gate.footage_unknown = false;
+        gate.footage_ours = None;
         if marker.database_id != database {
             return Err(self.refused(StoreMismatch::ForeignDatabase(marker.database_id)));
         }
