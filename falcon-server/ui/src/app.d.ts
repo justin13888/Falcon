@@ -7,6 +7,7 @@ interface HlsConfig {
   liveDurationInfinity?: boolean;
   lowLatencyMode?: boolean;
   maxLiveSyncPlaybackRate?: number;
+  startPosition?: number;
   xhrSetup?: (xhr: XMLHttpRequest, url: string) => void;
 }
 
