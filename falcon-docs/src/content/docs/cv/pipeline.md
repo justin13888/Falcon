@@ -110,6 +110,27 @@ A camera without detection, or whose analysed stream is H.265, has none. Its
 main stream can still be shown
 [on demand](../api/http.md#still-frames-adr0065) if that is H.264.
 
+## Motion activity
+
+Every 10 s each camera's analyzer writes one row about that bucket of time,
+from what it measures anyway
+([ADR 0070](/developer/decisions/0070-motion-activity-series-kept-with-the-footage/),
+`falcon-vision/src/analysis/activity.rs`), so a client can draw where the
+activity is without opening footage.
+
+- `motion_area` is the largest share of the unmasked frame that moved in any
+  one frame, after the filters that keep noise and lighting out of
+  inference. Motion only the camera's own detector reports counts as the
+  whole frame.
+- `labels` are the objects tracked in it, without those only re-checked while
+  they stand still, so a parked car is no activity.
+
+A quiet bucket is a row with area 0; a bucket nothing was analysed in has no
+row. A failed write is retried every second; past 5 minutes the oldest
+buckets are dropped (`falcon_vision_activity_dropped_total`).
+[Served downsampled](../api/http.md#motion-activity-adr0070) over HTTP and
+deleted [with the footage](../stream/retention.md#motion-activity).
+
 ## Design
 
 ### Input: `SchedulerKeyframe`

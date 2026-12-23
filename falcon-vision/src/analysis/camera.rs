@@ -21,6 +21,9 @@
 //! pixels reach neither motion, inference nor the face stack (adr/0038), nor
 //! the still frames cut from what was decoded anyway (adr/0065).
 //!
+//! How much of each frame moved, and which objects were active in it, is
+//! gathered into the camera's motion-activity series (adr/0070).
+//!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
 //! keyframe, and infers on whole-frame tiles instead of luma regions.
@@ -39,6 +42,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use super::activity::ActivitySeries;
 use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
 use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
 use super::emit::{AnalysisOutputs, Emitter};
@@ -195,6 +199,8 @@ impl CameraAnalyzer {
                     let closed = state.review.tick(self.outputs.clock.now());
                     state.stills.closed(&closed);
                     self.write_reviews(&mut state, closed).await;
+                    self.write_activity(&mut state, self.outputs.clock.now())
+                        .await;
                 }
             }
             self.adjust_rate(&mut state);
@@ -204,6 +210,8 @@ impl CameraAnalyzer {
         // Stopping ends the open review item where its last object was seen.
         let closed = state.review.close();
         self.write_reviews(&mut state, closed.clone()).await;
+        state.inflight = None;
+        self.write_activity(&mut state, Timestamp::MAX).await;
         self.scheduler.forget(self.camera_id);
         state.stills.finish(&closed).await;
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
@@ -340,8 +348,15 @@ impl CameraAnalyzer {
         } else {
             Vec::new()
         };
+        // A device's motion counts as the whole frame's: it does not say
+        // where it was.
+        let motion_area = match (motion.is_empty(), plan.tiles) {
+            (true, true) => 1.0,
+            (true, false) => 0.0,
+            (false, _) => state.regions.motion_area(),
+        };
+        state.activity.frame(received_at, motion_area);
         let regions = if motion.is_empty() && plan.tiles {
-            // The device does not say where it saw motion.
             motion = vec![PixelRect::new(0, 0, width, height)];
             full_frame_tiles(
                 width,
@@ -419,6 +434,9 @@ impl CameraAnalyzer {
                 active,
             })
             .collect();
+        for object in seen.iter().filter(|o| o.active) {
+            state.activity.object(inflight.received_at, &object.label);
+        }
         let (recording_id, segment_id) = state.emitter.footage(&self.outputs);
         let changed = state.review.observe(
             self.outputs.clock.now(),
@@ -553,6 +571,31 @@ impl CameraAnalyzer {
         }
     }
 
+    /// Write the activity buckets that ended by `now`, oldest first (adr/0070).
+    /// One a request still out may add labels to waits for it, and one whose
+    /// write fails waits for the next tick.
+    async fn write_activity(&self, state: &mut State, now: Timestamp) {
+        let before = state
+            .inflight
+            .as_ref()
+            .map_or(now, |inflight| now.min(inflight.received_at));
+        while let Some(row) = state.activity.finished(before) {
+            if let Err(e) = self.outputs.sink.record_activity(&row).await {
+                warn!(camera_id = %self.camera_id, bucket = %row.started_at, error = %e,
+                    "activity bucket not recorded; retrying");
+                counter!("falcon_vision_activity_write_failures_total").increment(1);
+                break;
+            }
+            state.activity.written(&row);
+        }
+        let dropped = state.activity.trim();
+        if dropped > 0 {
+            warn!(camera_id = %self.camera_id, dropped,
+                "activity writes kept failing; dropping the oldest buckets");
+            counter!("falcon_vision_activity_dropped_total").increment(dropped as u64);
+        }
+    }
+
     fn note_decode_failure(&self, state: &mut State) {
         counter!("falcon_cv_decode_failures_total", "camera" => self.camera_id.to_string())
             .increment(1);
@@ -600,6 +643,7 @@ struct State {
     review_sweep: bool,
     emitter: Emitter,
     stills: StillCapture,
+    activity: ActivitySeries,
     inflight: Option<Inflight>,
     face_attempts: HashMap<u64, u32>,
     decode_failures: u32,
@@ -639,6 +683,7 @@ impl State {
             review_sweep: true,
             emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
             stills: StillCapture::start(analyzer.camera_id, analyzer.outputs.stills.clone()),
+            activity: ActivitySeries::new(analyzer.camera_id),
             inflight: None,
             face_attempts: HashMap::new(),
             decode_failures: 0,

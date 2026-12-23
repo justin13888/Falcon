@@ -194,7 +194,16 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `sealed_bytes`, `held_bytes` | Every camera's sealed bytes, the footage stored; the part a hold pins. |
 | `writes_between` | Each camera's sealed chunks, bytes and span, for chunks that ended in a stretch of time — what the write rate is measured from. |
 | `is_held` | Whether an active hold pins the chunk, asked just before each deletion. |
-| `delete` | Deletes the chunk and, by cascade, its fragment rows. |
+| `delete` | Deletes the chunk, by cascade its fragment rows, and the activity rows its camera has no other chunk for, in one transaction; those a chunk still open may cover go back to the sweep (adr/0070). |
+
+**`ActivityRepo`** (`repositories/activity.rs`, migration 0026, adr/0070):
+the motion-activity series, one row per camera and 10 s bucket.
+
+| Method | Contract |
+|---|---|
+| `upsert` | Inserts a bucket or merges into it: the larger `motion_area`, both label sets. |
+| `series` | A range at a multiple of 10 s, aligned to the Unix epoch. Each bucket holds the maximum area and every label of the rows in it; grouped in SQL. |
+| `settle` | Judges rows no sweep has checked: marks those a sealed chunk covers, deletes those no chunk does, leaves those under an open one. |
 
 **`HoldRepo`** (`repositories/hold.rs`, migration 0021, adr/0064): the
 predicate that decides what a hold pins (`held_chunk!`) lives here and is

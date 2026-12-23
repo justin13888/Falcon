@@ -534,6 +534,17 @@ reviewed mark. `face_matches` gains an indexed `review_item_id`, the item its
 camera had open. All but `user_reviews` are filled for existing rows; a stored
 match joins an item last seen under 30 s before it, the default review gap.
 
+### Migration 0026 — motion activity
+
+`0026_activity_buckets.sql` (adr/0070, [cv/pipeline](../cv/pipeline.md))
+adds `activity_buckets`, keyed by `camera_id` and `bucket`: whole 10 s
+buckets since the Unix epoch, a number rather than a timestamp so that a
+coarser series is integer division. `motion_area` is the largest share of the
+unmasked frame that moved, `labels_json` a sorted array of the objects
+active. `has_footage` is false until the retention sweep has found the row's
+sealed chunk, and again if that chunk is deleted while an open one may cover
+the row; a partial index lists the rows where it is false.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -550,6 +561,7 @@ match joins an item last seen under 30 s before it, the default review gap.
 | `review_item_labels`, `review_item_zones`, `user_reviews` → `review_items` | `ON DELETE CASCADE` | (nothing deletes review items) |
 | `user_reviews.user_id` → `users` | `ON DELETE CASCADE` | (user delete) that user's reviewed marks go |
 | `face_matches.review_item_id` | **no FK** (0025, plain TEXT) | (nothing deletes review items) |
+| `activity_buckets` | **no FKs at all** (analysis may write a moment after the delete) | rows go in the same transaction; a later one goes at the next retention sweep |
 | `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
 | `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |

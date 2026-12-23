@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod activity;
 mod stills;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats, DetectionEventRow,
-    DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId, FaceGallery,
-    FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId, ReviewSeverity,
-    ReviewSink, StillStore, WallClock,
+    ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats,
+    DetectionEventRow, DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId,
+    FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId,
+    ReviewSeverity, ReviewSink, StillStore, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
@@ -72,6 +73,10 @@ struct MemorySink {
     failing_review_writes: Mutex<u32>,
     /// Every `close_open_review_items` call, as (camera, keep).
     review_sweeps: Mutex<Vec<(Option<CameraId>, Option<ReviewItemId>)>>,
+    /// Every activity bucket written, in order.
+    activity: Mutex<Vec<ActivityBucketRow>>,
+    /// Activity writes to fail before the sink starts accepting them.
+    failing_activity_writes: Mutex<u32>,
 }
 
 #[async_trait]
@@ -121,6 +126,17 @@ impl DetectionSink for MemorySink {
         Ok(())
     }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
+        Ok(())
+    }
+    async fn record_activity(&self, row: &ActivityBucketRow) -> Result<(), PortError> {
+        {
+            let mut failing = self.failing_activity_writes.lock();
+            if *failing > 0 {
+                *failing -= 1;
+                return Err(PortError::new(std::io::Error::other("database down")));
+            }
+        }
+        self.activity.lock().push(row.clone());
         Ok(())
     }
 }

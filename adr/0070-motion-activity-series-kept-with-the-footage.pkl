@@ -1,0 +1,56 @@
+amends "Adr.pkl"
+
+id = 70
+title = "Motion-activity series kept with the footage"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "Finding where anything happened in days of footage should not need the footage opened: a client wants a heat strip along the timeline."
+  "Review items (record 47) say when objects were tracked, not how much moved, and motion no object was found in leaves nothing."
+  "Analysis measures motion on every frame it samples and then forgets it."
+}
+decision {
+  "Analysis writes one row per camera and 10 s bucket it analysed, aligned to the Unix epoch: the largest share of the unmasked frame that moved in any one frame, and the labels of the objects that were active."
+  "The width is fixed, not configured. A client chooses the resolution it reads at instead."
+  "Motion counts after the filters of record 58, so noise, lighting changes and calibration are no activity. An object only re-checked while stationary (record 59) adds no label."
+  "Motion only a camera's own detector reports (record 35) counts as the whole frame moving, since the device does not say where."
+  "A second write of a bucket merges into the row: the larger share, both sets of labels. A failed write is retried by the analyzer itself, which holds 5 minutes of buckets and then drops the oldest."
+  "`GET /api/cameras/{id}/activity` returns a range at a requested resolution, computed by the database. Each returned bucket holds the maximum share and every label of the rows in it."
+  "Returned buckets are whole and aligned to the epoch, so the first may start before the range. One nothing was analysed in is left out; one that was quiet is returned with a share of 0."
+  "Deleting a chunk deletes, in the same transaction, the rows its camera has no other footage from. The retention sweep deletes rows no footage was ever stored for, once a chunk of their time would have been tiered."
+}
+consequences {
+  "A camera adds at most 8640 small rows a day, for as long as its footage is kept and no longer."
+  "Holds, tiers, quotas and eviction reach the series through the chunks, with no rule of its own."
+  "A camera without detection, or whose analysed stream is H.265, has no series."
+  "A camera on its own detector has no rows while the device is quiet, so there a missing bucket also means nothing moved."
+  "Changing the bucket width later needs a migration that merges the stored rows."
+}
+alternatives {
+  new {
+    option = "Compute the strip from detections and review items when asked"
+    rejectedBecause =
+      "They hold no motion area, and they outlive the footage, so the strip would show what can no longer be played."
+  }
+  new {
+    option = "Average the buckets that a coarser one covers"
+    rejectedBecause =
+      "A person crossing for 10 s would vanish from a day-long strip, which is the thing it is for."
+  }
+  new {
+    option = "Write rows only for buckets with activity"
+    rejectedBecause = "A client could not tell a quiet hour from one analysis was down for."
+  }
+  new {
+    option = "Retry failed rows through the queue detections share"
+    rejectedBecause =
+      "In a long outage the steady stream of rows would push detections, which matter more, out of its bound."
+  }
+  new {
+    option = "Add the series to the playback timeline endpoint"
+    rejectedBecause =
+      "That one is paged by segment, so a long range would take many pages to draw one strip."
+  }
+}
+issues { 77 }
+tags { "vision"; "storage"; "api" }

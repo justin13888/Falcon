@@ -1219,3 +1219,36 @@ async fn the_servers_retention_deletes_an_expired_still() {
         assert_eq!(object.is_some(), kept);
     }
 }
+
+/// adr/0070: the wired sweeper judges what analysis wrote through its port,
+/// so a row no footage was stored for does not stay for good.
+#[tokio::test]
+async fn the_sweeper_deletes_activity_without_footage() {
+    use falcon_core::{ActivityBucketRow, CameraId, DetectionSink};
+
+    let config = testkit::ConfigBuilder::in_memory().build();
+    let repos = Repositories::from_pool(Pool::connect_in_memory_for_tests().await.unwrap());
+    let stack = super::wire_storage::build_storage(&config, &repos)
+        .await
+        .unwrap();
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let started_at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
+    repos
+        .record_activity(&ActivityBucketRow {
+            camera_id: CameraId::new(),
+            started_at,
+            motion_area: 0.5,
+            labels: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let sweeper = super::wire_record::retention_sweeper(
+        &config,
+        &stack.storage,
+        stack.media.identities(),
+        &repos,
+        &None,
+        &bus,
+    );
+    assert_eq!(sweeper.sweep_once().await.unwrap().activity, 1);
+}

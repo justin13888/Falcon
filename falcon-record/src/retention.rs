@@ -3,7 +3,8 @@
 //! passed, and enforces each camera's byte quota; plus the eviction loop
 //! (`eviction`) that keeps recording alive when the store fills up. Only
 //! sealed chunks are ever deleted: an open chunk is still being written. A
-//! chunk a retention hold pins is never deleted, by any of these.
+//! chunk a retention hold pins is never deleted, by any of these. The
+//! motion-activity rows go with the chunks they describe (adr/0070).
 
 mod eviction;
 mod policies;
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use falcon_core::{CameraId, RecordingMode, RecordingSettings};
-use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo, StillRepo};
+use falcon_db::{ActivityRepo, Chunk, ChunkRepo, ChunkTier, ReviewRepo, StillRepo};
 use falcon_storage::{Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
@@ -106,6 +107,9 @@ pub struct SweepReport {
     pub promoted: usize,
     /// Still frames deleted (adr/0065).
     pub stills: usize,
+    /// Motion-activity rows deleted for having no footage (adr/0070). Those
+    /// that go with a chunk are not counted.
+    pub activity: u64,
 }
 
 pub struct RetentionSweeper {
@@ -115,6 +119,7 @@ pub struct RetentionSweeper {
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
     stills: Option<Arc<dyn StillRepo>>,
+    activity: Option<Arc<dyn ActivityRepo>>,
     /// What eviction keeps room under; none, and it never runs.
     limits: Vec<StoreLimit>,
     /// The stores behind `storage`, checked before each deleting pass.
@@ -205,6 +210,7 @@ impl RetentionSweeper {
             chunks,
             reviews,
             stills: None,
+            activity: None,
             limits: Vec::new(),
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
@@ -223,6 +229,14 @@ impl RetentionSweeper {
     #[must_use]
     pub fn with_stills(mut self, stills: Arc<dyn StillRepo>) -> Self {
         self.stills = Some(stills);
+        self
+    }
+
+    /// Sweep the motion-activity rows no footage was stored for too
+    /// (adr/0070).
+    #[must_use]
+    pub fn with_activity(mut self, activity: Arc<dyn ActivityRepo>) -> Self {
+        self.activity = Some(activity);
         self
     }
 
@@ -300,12 +314,20 @@ impl RetentionSweeper {
         if let Some(stills) = &self.stills {
             report.stills = self.sweep_stills(stills.as_ref(), &cameras, now).await?;
         }
+        if let Some(activity) = &self.activity {
+            // Footage reaches the database after the frames analysis saw, so
+            // no row is judged before a chunk would be.
+            let settled = before(now, self.config.decision_delay);
+            report.activity = activity.settle(settled).await?;
+            counter!("falcon_retention_activity_deleted_total").increment(report.activity);
+        }
         if report.deleted > 0 || report.tiered > 0 || report.stills > 0 {
             info!(
                 tiered = report.tiered,
                 deleted = report.deleted,
                 promoted = report.promoted,
                 stills = report.stills,
+                activity = report.activity,
                 "retention sweep complete"
             );
         } else {

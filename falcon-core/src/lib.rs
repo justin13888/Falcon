@@ -70,8 +70,8 @@ pub use recording::{
 };
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use records::{
-    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, PreviewTiles,
-    ReviewItemRow, ReviewSeverity, StillKind, StillRow,
+    ActivityBucketRow, AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity,
+    FaceMatchRow, PreviewTiles, ReviewItemRow, ReviewSeverity, StillKind, StillRow,
 };
 pub use shutdown::{GracefulShutdown, await_with_timeout};
 pub use supervise::{

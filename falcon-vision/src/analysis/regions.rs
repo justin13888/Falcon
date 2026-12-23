@@ -115,6 +115,8 @@ pub struct MotionRegionDetector {
     last_pts: Option<Duration>,
     /// Consecutive frames, up to the last one, that had motion.
     motion_frames: u32,
+    /// See [`MotionRegionDetector::motion_area`].
+    motion_area: f32,
     lightswitch_resets: u64,
 }
 
@@ -127,6 +129,7 @@ impl MotionRegionDetector {
             learnt_for: Duration::ZERO,
             last_pts: None,
             motion_frames: 0,
+            motion_area: 0.0,
             lightswitch_resets: 0,
         }
     }
@@ -147,6 +150,7 @@ impl MotionRegionDetector {
         frame: &YuvFrame,
         masked: Option<&[bool]>,
     ) -> Vec<PixelRect> {
+        self.motion_area = 0.0;
         let plane = Plane::of(frame, self.config.frame_height);
         let elapsed = self
             .last_pts
@@ -188,7 +192,7 @@ impl MotionRegionDetector {
             self.config.static_time,
         );
 
-        let boxes = self.boxes(&grid, frame.width(), frame.height());
+        let (boxes, motion_area) = self.boxes(&grid, frame.width(), frame.height());
         if boxes.is_empty() {
             self.motion_frames = 0;
             return Vec::new();
@@ -197,7 +201,16 @@ impl MotionRegionDetector {
         if self.motion_frames < self.config.min_frames {
             return Vec::new();
         }
+        self.motion_area = motion_area;
         boxes
+    }
+
+    /// The share of the last frame's unmasked cells that moved, 0 to 1: the
+    /// active cells in the boxes [`Self::detect`] returned for it, so 0 when
+    /// it returned none.
+    #[must_use]
+    pub fn motion_area(&self) -> f32 {
+        self.motion_area
     }
 
     /// The regions to infer for `targets` in a `width` x `height` frame: at
@@ -225,23 +238,26 @@ impl MotionRegionDetector {
     }
 
     /// The frame-pixel boxes of the grid's components, without the ones too
-    /// small to matter.
-    fn boxes(&self, grid: &CellGrid, width: u32, height: u32) -> Vec<PixelRect> {
+    /// small to matter, and the share of the visible cells active in them.
+    fn boxes(&self, grid: &CellGrid, width: u32, height: u32) -> (Vec<PixelRect>, f32) {
         let cell_px = grid.cell_px;
         let min_area = (self.config.min_area_fraction * (width * height) as f32) as u64;
-        components(&grid.active, grid.cols, grid.rows)
-            .into_iter()
-            .map(|(c0, r0, c1, r1)| {
-                PixelRect::new(
-                    c0 * cell_px,
-                    r0 * cell_px,
-                    (c1 + 1 - c0) * cell_px,
-                    (r1 + 1 - r0) * cell_px,
-                )
-                .clamp_to(width, height)
-            })
-            .filter(|b| !b.is_empty() && b.area() >= min_area.max(1))
-            .collect()
+        let mut kept = Vec::new();
+        let mut boxes = Vec::new();
+        for (c0, r0, c1, r1) in components(&grid.active, grid.cols, grid.rows) {
+            let rect = PixelRect::new(
+                c0 * cell_px,
+                r0 * cell_px,
+                (c1 + 1 - c0) * cell_px,
+                (r1 + 1 - r0) * cell_px,
+            )
+            .clamp_to(width, height);
+            if !rect.is_empty() && rect.area() >= min_area.max(1) {
+                kept.push((c0, r0, c1, r1));
+                boxes.push(rect);
+            }
+        }
+        (boxes, grid.active_share(&kept))
     }
 }
 
@@ -282,6 +298,24 @@ impl CellGrid {
                 .collect(),
             visible: counts.iter().filter(|(_, visible, _)| *visible > 0).count(),
         }
+    }
+
+    /// The share of the visible cells that are active and inside one of
+    /// `boxes`, given as (first column, first row, last column, last row).
+    fn active_share(&self, boxes: &[(u32, u32, u32, u32)]) -> f32 {
+        let moving = self
+            .active
+            .iter()
+            .enumerate()
+            .filter(|(i, active)| {
+                let (c, r) = (*i as u32 % self.cols, *i as u32 / self.cols);
+                **active
+                    && boxes.iter().any(|(c0, r0, c1, r1)| {
+                        (*c0..=*c1).contains(&c) && (*r0..=*r1).contains(&r)
+                    })
+            })
+            .count();
+        (moving as f32 / self.visible.max(1) as f32).min(1.0)
     }
 
     /// Whether at least `fraction` of the visible cells are active, and
