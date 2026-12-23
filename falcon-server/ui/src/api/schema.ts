@@ -551,7 +551,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Deletes a face identity with its enrollments and its match history. */
+        /** Deletes a face identity with its enrollments and its match history. That its face was seen stays on record, as one that cannot be told. */
         delete: operations["delete_face_identity"];
         options?: never;
         head?: never;
@@ -1345,6 +1345,100 @@ export interface paths {
         get: operations["camera_activity"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/faces/sightings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the faces seen, newest first, whether or not anybody was recognised by them. Each tracked person has one sighting. */
+        get: operations["list_face_sightings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/faces/unassigned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lists the kept faces of people who were not recognised, those that look alike together. The groups are a suggestion: look at the images before enrolling somebody from them.
+         * @description Empty unless `face.memory_enabled` is set.
+         */
+        get: operations["list_unassigned_faces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/faces/unassigned/{face_id}/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The JPEG of a kept face, cropped and turned upright. */
+        get: operations["unassigned_face_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/faces/unassigned/{face_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a kept face without enrolling anybody. The sighting it came from stays. */
+        delete: operations["delete_unassigned_face"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/faces/unassigned/enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enrolls a person from kept faces, into an existing identity or a new one, and answers the identity they joined.
+         * @description The faces' stored embeddings become enrollments, so the person is matched
+         *     from their next sighting on, and the kept faces are deleted. With any of
+         *     the faces gone it answers 404 and nobody is enrolled. Past sightings keep
+         *     their labels.
+         */
+        post: operations["assign_faces"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3404,6 +3498,41 @@ export interface components {
              *     analysed at all, or its footage is gone.
              */
             buckets: components["schemas"]["ActivityBucket"][];
+        };
+        /** @description A face kept because nobody was recognised by it. */
+        UnassignedFace: {
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The sighting it is the best view of.
+             */
+            sighting_id: string;
+            /** Format: uuid */
+            camera_id: string;
+            /** Format: date-time */
+            seen_at: string;
+        };
+        /** @description Kept faces that look alike, and may be one person's. */
+        UnassignedFaceGroup: {
+            /** @description Newest first; at least one. */
+            faces: components["schemas"]["UnassignedFace"][];
+        };
+        /**
+         * @description Kept faces of one person to enroll, into an existing identity or a new
+         *     one.
+         */
+        AssignFaces: {
+            /**
+             * Format: uuid
+             * @description The identity to add the faces to. Absent creates a new identity named
+             *     `name`.
+             */
+            identity_id?: string | null;
+            /** @description The new identity's name; ignored with `identity_id`. */
+            name?: string | null;
+            /** @description 1 to 10 kept faces. */
+            face_ids: string[];
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -17794,6 +17923,7 @@ export interface operations {
                 label?: string[];
                 identity_id?: string[];
                 zone?: string[];
+                face?: components["schemas"]["FaceLabel"][];
                 /**
                  * @description Only items in which one of the labels asked for, or any label when
                  *     none is, scored at least this: 0 to 1.
@@ -17960,6 +18090,7 @@ export interface operations {
                 label?: string[];
                 identity_id?: string[];
                 zone?: string[];
+                face?: components["schemas"]["FaceLabel"][];
                 /**
                  * @description Only items in which one of the labels asked for, or any label when
                  *     none is, scored at least this: 0 to 1.
@@ -18505,6 +18636,730 @@ export interface operations {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/unprocessable";
                     };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    list_face_sightings: {
+        parameters: {
+            query?: {
+                /** @description Only this camera's sightings. */
+                camera_id?: string;
+                /**
+                 * @description Only sightings of known people, of unknown ones, or of ones that
+                 *     cannot be told.
+                 */
+                label?: components["schemas"]["FaceLabel"];
+                /** @description Only sightings during this review item. */
+                review_item_id?: string;
+                /** @description Only sightings at or after this instant. */
+                since?: string;
+                /** @description Only sightings before this instant. */
+                until?: string;
+                /** @description Rows to return: 50 when absent, at most 500. */
+                limit?: number;
+                /** @description Rows to skip: 0 when absent. */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceSighting"][];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    list_unassigned_faces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnassignedFaceGroup"][];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    unassigned_face_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                face_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": unknown;
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    delete_unassigned_face: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                face_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the request succeeded and there is no content to send */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    assign_faces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssignFaces"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceIdentity"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unprocessable Entity; Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
             /** @description Internal error */

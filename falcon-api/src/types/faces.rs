@@ -86,7 +86,7 @@ impl FaceMatch {
 }
 
 /// What is known about whose face was seen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema, kynos::ParamValue)]
 #[serde(rename_all = "snake_case")]
 pub enum FaceLabel {
     /// An enrolled person's: several frames agree and none says otherwise.
@@ -143,7 +143,18 @@ pub struct FaceSighting {
 
 impl From<FaceSeenEvent> for FaceSighting {
     fn from(seen: FaceSeenEvent) -> Self {
-        let s = seen.sighting;
+        Self::new(seen.sighting, seen.identity_name)
+    }
+}
+
+impl From<falcon_db::FaceSightingWithIdentity> for FaceSighting {
+    fn from(stored: falcon_db::FaceSightingWithIdentity) -> Self {
+        Self::new(stored.sighting, stored.identity_name)
+    }
+}
+
+impl FaceSighting {
+    fn new(s: falcon_core::FaceSightingRow, identity_name: Option<String>) -> Self {
         Self {
             id: s.id.as_uuid(),
             camera_id: s.camera_id.as_uuid(),
@@ -152,12 +163,53 @@ impl From<FaceSeenEvent> for FaceSighting {
             review_item_id: s.review_item_id.map(|id| id.as_uuid()),
             label: s.label.into(),
             identity_id: s.identity_id.map(|id| id.as_uuid()),
-            identity_name: seen.identity_name,
+            identity_name,
             confidence: s.confidence,
             occurred_at: s.occurred_at,
             bbox: s.bbox,
         }
     }
+}
+
+/// A face kept because nobody was recognised by it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct UnassignedFace {
+    pub id: Uuid,
+    /// The sighting it is the best view of.
+    pub sighting_id: Uuid,
+    pub camera_id: Uuid,
+    pub seen_at: Timestamp,
+}
+
+impl From<falcon_core::UnassignedFace> for UnassignedFace {
+    fn from(face: falcon_core::UnassignedFace) -> Self {
+        Self {
+            id: face.id.as_uuid(),
+            sighting_id: face.sighting_id.as_uuid(),
+            camera_id: face.camera_id.as_uuid(),
+            seen_at: face.seen_at,
+        }
+    }
+}
+
+/// Kept faces that look alike, and may be one person's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct UnassignedFaceGroup {
+    /// Newest first; at least one.
+    pub faces: Vec<UnassignedFace>,
+}
+
+/// Kept faces of one person to enroll, into an existing identity or a new
+/// one.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct AssignFaces {
+    /// The identity to add the faces to. Absent creates a new identity named
+    /// `name`.
+    pub identity_id: Option<Uuid>,
+    /// The new identity's name; ignored with `identity_id`.
+    pub name: Option<String>,
+    /// 1 to 10 kept faces.
+    pub face_ids: Vec<Uuid>,
 }
 
 /// Photos of one person to enroll, for an existing identity or a new one.

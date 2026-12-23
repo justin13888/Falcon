@@ -261,6 +261,41 @@ mod tests {
         assert_eq!(found.unwrap().identity_id, ids[0]);
     }
 
+    /// A gallery that is slow to read, as during an enrollment.
+    struct SlowGallery(tokio::sync::Semaphore);
+
+    #[async_trait]
+    impl FaceGallery for SlowGallery {
+        async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, falcon_core::PortError> {
+            let _ = self.0.acquire().await;
+            Ok(Vec::new())
+        }
+        async fn get_identity(
+            &self,
+            _: FaceIdentityId,
+        ) -> Result<Option<FaceIdentity>, falcon_core::PortError> {
+            Ok(None)
+        }
+    }
+
+    /// Issue 79: enrolling refreshes the index beside matching, which goes
+    /// on over the old one however long that takes.
+    #[tokio::test]
+    async fn matching_goes_on_during_a_refresh() {
+        let slow = Arc::new(SlowGallery(tokio::sync::Semaphore::new(0)));
+        let matcher = CosineFaceMatcher::new(slow.clone(), MatchRules::default());
+        let refresh = matcher.refresh();
+        tokio::pin!(refresh);
+        assert!(futures::poll!(&mut refresh).is_pending());
+        assert_eq!(
+            matcher.match_face(&[1.0, 0.0]).await.unwrap(),
+            FaceVerdict::Stranger
+        );
+        assert!(futures::poll!(&mut refresh).is_pending());
+        slow.0.add_permits(1);
+        refresh.await.unwrap();
+    }
+
     #[tokio::test]
     async fn an_embedding_without_a_direction_says_nothing() {
         let (faces, _) = gallery(&[vec![vec![1.0, 0.0]]]);

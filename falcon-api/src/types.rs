@@ -38,7 +38,10 @@ pub use events::{
     StreamEvent, SystemHealth,
 };
 pub use export::{CreateExport, Export, ExportStatus, Timelapse};
-pub use faces::{EnrollFace, FaceIdentity, FaceLabel, FaceMatch, FaceSighting, RenameFaceIdentity};
+pub use faces::{
+    AssignFaces, EnrollFace, FaceIdentity, FaceLabel, FaceMatch, FaceSighting, RenameFaceIdentity,
+    UnassignedFace, UnassignedFaceGroup,
+};
 pub use holds::{CreateHold, Hold};
 pub use identity::{
     Account, AccountRole, ApiTokenInfo, CameraGrants, ChangePassword, CreateAccount,

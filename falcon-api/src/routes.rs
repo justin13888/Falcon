@@ -228,7 +228,14 @@ pub(crate) fn router() -> ApiRouter {
                     review::search::mark_review_item_reviewed,
                     review::search::clear_review_item_reviewed,
                 ])
-                .mount(kynos::routes![recordings::camera_activity,]),
+                .mount(kynos::routes![recordings::camera_activity,])
+                .mount(kynos::routes![
+                    faces::list_face_sightings,
+                    faces::unassigned::list_unassigned_faces,
+                    faces::unassigned::unassigned_face_image,
+                    faces::unassigned::delete_unassigned_face,
+                    faces::unassigned::assign_faces,
+                ]),
         )
         .mount(kynos::routes![system::version])
 }
