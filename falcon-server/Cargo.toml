@@ -75,6 +75,8 @@ toml = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
+# Encodes the clock-stamped video the live-latency test plays.
+openh264 = { workspace = true }
 # The key provisioner's tests run on a paused clock, which a real database's
 # worker thread would let jump ahead (adr/0052).
 falcon-db = { workspace = true, features = ["mocks"] }

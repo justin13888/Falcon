@@ -1,4 +1,4 @@
-// Token handling for the players (docs/stream/hls.md "Stream tokens").
+// Token handling for the players (docs/api/auth.md "Stream tokens").
 import { describe, expect, it } from "vitest";
 
 import { renewalDelay, withToken } from "./live";

@@ -510,6 +510,12 @@ lease the job renews. `CHECK`s keep each pair together.
 size, columns and tile times), `storage_key` (`UNIQUE`) and `size_bytes`.
 The row is written before its object and deleted after it.
 
+### Migration 0023 — low-latency HLS by default
+
+`0023_llhls_default.sql` (adr/0066) sets `llhls` in every stored
+`cameras.settings_json`: the document spells out every setting, so the old
+default was stored as if chosen.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

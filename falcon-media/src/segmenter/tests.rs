@@ -214,19 +214,15 @@ fn a_segments_parts_tile_it_exactly() {
     });
 }
 
-/// `cameras.*.llhls` defaults off, and `config.rs` justifies that default
-/// by promising the stored bytes do not change: "the recorder emits
-/// exactly one part per segment, which is byte-identical to the
-/// pre-LL-HLS output". That promise is what makes the flag safe to
-/// default off and flip on later, so it is worth a test rather than a
-/// comment — footage that is already written cannot be re-recorded.
+/// With no part target, as the recorder cuts, a segment is one fragment:
+/// every further one would be a `moof` stored for nothing, in footage that
+/// cannot be recorded again.
 #[test]
-fn a_camera_not_serving_ll_hls_stores_one_fragment_per_segment() {
+fn without_a_part_target_a_segment_is_one_part() {
     // A GOP is rarely an exact multiple of the segment target: 25 fps
     // with a 60-frame GOP is 2.4 s against a 2 s target, and is an
     // ordinary surveillance setting rather than a corner case.
     for (fps, gop) in [(30u64, 45usize), (25, 60), (30, 60), (15, 45)] {
-        // Exactly what `camera_registry` builds when `llhls = false`.
         let cfg = CutConfig {
             target: Duration::from_secs(2),
             part: None,
@@ -244,9 +240,7 @@ fn a_camera_not_serving_ll_hls_stores_one_fragment_per_segment() {
             if cut.closes.is_some() {
                 assert_eq!(
                     parts_in_segment, 1,
-                    "a camera with LL-HLS off stored a segment of {parts_in_segment} \
-                     fragments at {fps} fps with a {gop}-frame GOP; every fragment past \
-                     the first is a moof+mdat the pre-LL-HLS recorder never wrote",
+                    "a segment of {parts_in_segment} parts at {fps} fps, {gop}-frame GOP",
                 );
                 parts_in_segment = 0;
             }

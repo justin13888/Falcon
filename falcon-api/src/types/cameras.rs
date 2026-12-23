@@ -153,7 +153,7 @@ pub struct CameraSettings {
     pub onvif_max_alarm_seconds: f64,
     /// Target segment length, 1 to 60 seconds.
     pub segment_duration_seconds: f64,
-    /// Serve low-latency HLS parts.
+    /// Serve live view as low-latency HLS.
     pub llhls: bool,
     /// Low-latency part length, 0.1 to 4 seconds.
     pub part_duration_seconds: f64,

@@ -341,6 +341,19 @@ description = "End-to-end against mediamtx: the camera doctor's ffmpeg-published
 tools = { "github:bluenviron/mediamtx" = "1.22.1" }
 run = "cargo nextest run -p falcon-cli --test doctor_fixtures --run-ignored only"
 
+[tasks."e2e:live"]
+description = "Live latency (adr/0066): camera to screen through a headless browser, p95 <= 2 s"
+# Installs its own Chromium; the system libraries that needs are not mise's
+# to install (`sudo npx playwright install-deps chromium` where missing).
+# #[ignore]d in `mise run test`, which has no browser. --no-capture prints
+# what was measured.
+depends = ["ui:install"]
+tools = { node = "22", "cargo:cargo-nextest" = "latest" }
+run = [
+    "cd falcon-server/ui && npx playwright install --only-shell chromium",
+    "cargo nextest run -p falcon-server --test live_latency --run-ignored only --no-capture",
+]
+
 # --- Artefacts ------------------------------------------------------------
 
 [tasks."build:static"]

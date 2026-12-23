@@ -66,8 +66,8 @@ impl RuntimeSettings {
 ///
 /// The defaults are what a camera added through the API runs with when it
 /// names none (adr/0046): 2 s segments, footage kept forever, motion
-/// gating off, detection and faces on, Falcon's own luma motion, no
-/// LL-HLS and no substream.
+/// gating off, detection and faces on, Falcon's own luma motion, LL-HLS
+/// on (adr/0066) and no substream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct CameraSettings {
@@ -92,7 +92,7 @@ pub struct CameraSettings {
     /// Target segment duration in seconds.
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
-    /// Serve the live stream as Low-Latency HLS.
+    /// Serve the live streams as Low-Latency HLS.
     pub llhls: bool,
     /// Target LL-HLS part length in seconds.
     #[validate(range(min = 0.1, max = 4.0))]
@@ -122,7 +122,7 @@ impl Default for CameraSettings {
             onvif_motion_hold_seconds: super::default_onvif_motion_hold_seconds(),
             onvif_max_alarm_seconds: super::default_onvif_max_alarm_seconds(),
             segment_duration_seconds: super::default_segment_duration_seconds(),
-            llhls: false,
+            llhls: super::default_llhls(),
             part_duration_seconds: super::default_part_duration_seconds(),
             motion_sensitivity: super::default_motion_sensitivity(),
             motion_luma_threshold: super::default_motion_luma_threshold(),

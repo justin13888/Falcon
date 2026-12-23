@@ -30484,7 +30484,7 @@
           },
           "llhls": {
             "type": "boolean",
-            "description": "Serve low-latency HLS parts."
+            "description": "Serve live view as low-latency HLS."
           },
           "part_duration_seconds": {
             "type": "number",

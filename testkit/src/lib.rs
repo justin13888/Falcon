@@ -11,6 +11,7 @@
 //!   frame fixtures.
 //! - [`infra`] — [`TestInfra`], the in-memory repositories + storage + bus
 //!   bundle.
+//! - [`rtsp`] — [`RtspCamera`], an RTSP server over a loopback socket.
 //! - [`jwt`] — RSA keypair, JWKS document, signed-token builder, and a
 //!   `wiremock`-backed OIDC issuer for auth tests.
 
@@ -30,6 +31,7 @@ pub mod config;
 pub mod infra;
 pub mod jwt;
 pub mod keys;
+pub mod rtsp;
 
 pub use camera::{
     access_units, camera_row, idr_access_unit, media_frame, non_idr_access_unit, pps, sps,
@@ -43,3 +45,4 @@ pub use jwt::{
     RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
 pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over};
+pub use rtsp::{AccessUnit, RtspCamera, split_annex_b};

@@ -1351,7 +1351,7 @@ export interface components {
              * @description Target segment length, 1 to 60 seconds.
              */
             segment_duration_seconds: number;
-            /** @description Serve low-latency HLS parts. */
+            /** @description Serve live view as low-latency HLS. */
             llhls: boolean;
             /**
              * Format: double
