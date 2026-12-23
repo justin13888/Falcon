@@ -5,6 +5,10 @@
 //! parameter or schema change in the server therefore reaches each consumer
 //! (the CLI, the end-to-end tests, the camera doctor) as a compile error.
 //!
+//! HLS playlists are the exception: every path ending in `.m3u8` is left out
+//! of the client (adr/0057), so a change to one raises no compile error. Read
+//! a playlist by requesting its URL.
+//!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = falcon_client::Client::new("http://127.0.0.1:8080")?;
