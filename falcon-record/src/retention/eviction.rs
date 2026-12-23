@@ -267,7 +267,10 @@ impl RetentionSweeper {
                     .bus
                     .publish(Event::new(EventPayload::FootageEvicted(camera)));
             }
-            relieved?;
+            // Told last: a recovery ends the spell the footage was taken in.
+            if let Some(detail) = relieved? {
+                limit.recovered(detail);
+            }
             evicted += gone.chunks as usize;
         }
         Ok(evicted)
@@ -275,13 +278,13 @@ impl RetentionSweeper {
 
     /// Evict until `limit` has its target free, the pass reaches its cap, or
     /// nothing is left to take. Unknown free space (no successful sample)
-    /// never evicts.
+    /// never evicts. Returns what to say of the limit's recovery, if it has.
     async fn relieve(
         &self,
         limit: &StoreLimit,
         rate: WriteRate,
         gone: &mut Evicted,
-    ) -> Result<(), RecordError> {
+    ) -> Result<Option<String>, RecordError> {
         let stored = match limit.space {
             Space::Quota(_) => self.chunks.sealed_bytes().await?,
             Space::Disk(_) => 0,
@@ -292,7 +295,7 @@ impl RetentionSweeper {
             Space::Quota(quota) => Some(quota.saturating_sub(stored.saturating_sub(gone.bytes))),
         };
         let Some(free) = free_after(gone) else {
-            return Ok(());
+            return Ok(None);
         };
         let room = match limit.space {
             Space::Quota(quota) => quota.saturating_sub(self.chunks.held_bytes().await?),
@@ -313,10 +316,8 @@ impl RetentionSweeper {
             pressure.evicts_below(start);
         }
         if free >= start {
-            if limit.active.load(Ordering::Relaxed) {
-                limit.recovered(format!("{free} bytes free, enough again"));
-            }
-            return Ok(());
+            let recovering = limit.active.load(Ordering::Relaxed);
+            return Ok(recovering.then(|| format!("{free} bytes free, enough again")));
         }
         self.identities.verify_for_deletes().await?;
 
@@ -339,7 +340,8 @@ impl RetentionSweeper {
     }
 
     /// Delete eviction candidates in order until `free` bytes, measured
-    /// again by `free_after` between batches, reach `target`.
+    /// again by `free_after` between batches, reach `target`. Returns what
+    /// to say of the recovery when they do.
     async fn evict(
         &self,
         limit: &StoreLimit,
@@ -347,7 +349,7 @@ impl RetentionSweeper {
         (mut free, target): (u64, u64),
         free_after: &(impl Fn(&Evicted) -> Option<u64> + Sync),
         gone: &mut Evicted,
-    ) -> Result<(), RecordError> {
+    ) -> Result<Option<String>, RecordError> {
         let kind = limit.kind();
         let settings: HashMap<CameraId, RecordingSettings> =
             self.policies.current().await?.into_iter().collect();
@@ -370,7 +372,7 @@ impl RetentionSweeper {
                      (only open chunks, footage under a retention hold, \
                      chunks that fail to delete or non-footage data left)"
                 );
-                return Ok(());
+                return Ok(None);
             }
             let mut promoted = false;
             let so_far = gone.bytes;
@@ -413,18 +415,17 @@ impl RetentionSweeper {
             };
             free = now_free;
             if free >= target {
-                limit.recovered(format!(
-                    "eviction brought free space to {free} bytes (target \
-                     {target}); {} chunks evicted",
-                    gone.chunks
-                ));
                 info!(
                     limit = kind.as_str(),
                     evicted = gone.chunks,
                     free_bytes = free,
                     "eviction target reached"
                 );
-                return Ok(());
+                return Ok(Some(format!(
+                    "eviction brought free space to {free} bytes (target \
+                     {target}); {} chunks evicted",
+                    gone.chunks
+                )));
             }
         }
         warn!(
@@ -433,7 +434,7 @@ impl RetentionSweeper {
             cap,
             "eviction pass ended while still short of room; continuing next tick"
         );
-        Ok(())
+        Ok(None)
     }
 
     /// Whether a review item overlaps the chunk, by its camera's pre- and
