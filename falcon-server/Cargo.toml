@@ -60,9 +60,6 @@ url = { workspace = true }
 reqwest = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
-# camera-test report v1: serial hashing (sha2 + hex, camera-compatibility.md D2)
-sha2 = { workspace = true }
-hex = { workspace = true }
 # Motion-gate feed bridge (S64): the composition root routes the CV
 # scheduler's decoded keyframes (image::DynamicImage) to the per-camera
 # LumaDeltaGate map (parking_lot::RwLock).
@@ -73,6 +70,7 @@ image = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 bytes = { workspace = true }
+hex = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
 # The key provisioner's tests run on a paused clock, which a real database's
