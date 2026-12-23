@@ -6,7 +6,8 @@
 --
 -- `has_footage` is false until the retention sweep finds the sealed chunk
 -- that covers the row, or deletes the row for having none. From then on the
--- last such chunk's deletion takes the row with it.
+-- last such chunk's deletion takes the row with it, or makes this false
+-- again when a chunk still open may cover the row.
 --
 -- No foreign key: analysis may write a moment after its camera is deleted,
 -- and the sweep deletes that row as it does any other without footage.

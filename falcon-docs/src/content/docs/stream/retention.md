@@ -81,7 +81,8 @@ The [motion-activity](../cv/pipeline.md#motion-activity) rows (adr/0070)
 follow the footage they describe:
 
 - **Deleting a chunk**, for whatever reason, deletes in the same transaction
-  the rows its camera has no other chunk for. A row a held chunk covers stays.
+  the rows its camera has no other chunk for. A row a held chunk covers stays;
+  one only an open chunk may cover goes back to the sweep.
 - **Each sweep** judges, once, the rows older than the decision delay: a row
   no chunk covers was never recorded and is deleted
   (`falcon_retention_activity_deleted_total`).

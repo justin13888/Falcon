@@ -542,7 +542,8 @@ buckets since the Unix epoch, a number rather than a timestamp so that a
 coarser series is integer division. `motion_area` is the largest share of the
 unmasked frame that moved, `labels_json` a sorted array of the objects
 active. `has_footage` is false until the retention sweep has found the row's
-chunk; a partial index lists those rows.
+sealed chunk, and again if that chunk is deleted while an open one may cover
+the row; a partial index lists the rows where it is false.
 
 ### FK / cascade map
 
