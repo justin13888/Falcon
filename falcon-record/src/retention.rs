@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use falcon_core::{CameraId, HealthSignal, RecordingMode, RecordingSettings};
 use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo};
-use falcon_storage::{DiskPressure, Storage, StorageKey};
+use falcon_storage::{DiskPressure, Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
 use tokio_util::sync::CancellationToken;
@@ -132,6 +132,8 @@ pub struct RetentionSweeper {
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
     eviction: Option<EvictionState>,
+    /// The stores behind `storage`, checked before each deleting pass.
+    identities: StoreIdentities,
     /// The position in the camera list the next sweep starts at: the
     /// camera a sweep's budget ran out before, so no camera's backlog
     /// starves the cameras after it.
@@ -218,8 +220,17 @@ impl RetentionSweeper {
             chunks,
             reviews,
             eviction: None,
+            identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
         }
+    }
+
+    /// Name the stores behind the storage: no sweep or eviction deletes
+    /// while the primary one is not verified (adr/0061).
+    #[must_use]
+    pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
+        self.identities = identities;
+        self
     }
 
     /// Install emergency disk-pressure eviction: when `pressure` reports
@@ -303,6 +314,7 @@ impl RetentionSweeper {
             }
             return Ok(0);
         }
+        self.identities.verify_for_deletes().await?;
 
         if !ev.active.swap(true, Ordering::Relaxed) {
             gauge!("falcon_storage_eviction_active").set(1.0);
@@ -388,6 +400,7 @@ impl RetentionSweeper {
     /// cameras write; the remainder goes next sweep, which starts at the
     /// first camera this one did not reach.
     pub(crate) async fn sweep_at(&self, now: Timestamp) -> Result<SweepReport, RecordError> {
+        self.identities.verify_for_deletes().await?;
         let mut report = SweepReport::default();
         let cameras = self.policies.current().await?;
         let mut budget = self.config.budget(cameras.len());

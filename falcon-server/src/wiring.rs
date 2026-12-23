@@ -122,6 +122,7 @@ pub(crate) async fn run_server(
         envelope,
     } = wire_storage::build_storage(&config, &repos).await?;
     probes.startup().complete(StartupStep::Keys);
+    let stores = media.identities().clone();
     // Chunks a crash left open are reconciled before any recorder starts
     // appending (adr/0036). A failure here is logged, not fatal: recording
     // new footage outranks tidying old, and the next boot retries.
@@ -159,13 +160,16 @@ pub(crate) async fn run_server(
     let sweep_handle = wire_record::spawn_retention_sweeper(
         &config,
         &storage,
+        &stores,
         &repos,
         &disk_monitor,
         &event_bus,
         &shutdown,
     );
-    let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
+    let orphan_handle =
+        wire_record::spawn_orphan_sweeper(&config, &storage, &stores, &repos, &shutdown);
     let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
+    let store_handle = wire_storage::spawn_store_monitor(&stores, &event_bus, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
     // Today's, tomorrow's and the next day's data keys, made ahead so a
     // database backup taken at any time of a day holds the keys of the
@@ -303,6 +307,7 @@ pub(crate) async fn run_server(
     handles.push(ops_handle);
     handles.push(heartbeat_handle);
     handles.extend(disk_handle);
+    handles.extend(store_handle);
     handles.extend(key_handle);
     handles.push(pool_metrics_handle);
     handles.push(health_handle);

@@ -1263,3 +1263,22 @@ async fn run_returns_when_cancelled() {
         .unwrap()
         .unwrap();
 }
+
+/// Issue #72: neither a sweep nor an eviction deletes from a store that is
+/// not the database's, or touches the rows of the footage it should hold.
+#[tokio::test]
+async fn nothing_is_deleted_from_a_store_that_does_not_match() {
+    let e = eviction_fixture(FakePressure::new(50, 1_000), 100, 50).await;
+    let store = crate::test_helpers::foreign_store(&e.f.storage).await;
+    let identities = StoreIdentities::new(vec![store.clone()]);
+    let sweeper = e.sweeper.with_identities(identities);
+    let before = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+
+    sweeper.evict_if_pressured().await.unwrap_err();
+    sweeper.sweep_once().await.unwrap_err();
+    let after = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+    assert_eq!(after, before);
+
+    store.adopt().await.unwrap();
+    assert!(sweeper.evict_if_pressured().await.unwrap() > 0);
+}

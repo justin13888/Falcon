@@ -99,6 +99,7 @@ Owns line. This table is the authoritative map.
 | [storage/interface.md](storage/interface.md) | `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs`, `falcon-storage/src/disk.rs` |
 | [storage/backends.md](storage/backends.md) | `falcon-storage/src/backend.rs` |
 | [storage/redundancy.md](storage/redundancy.md) | `falcon-storage/src/redundant.rs` |
+| [storage/identity.md](storage/identity.md) | `falcon-storage/src/identity.rs`, `falcon-server/src/store.rs` |
 | [storage/encryption.md](storage/encryption.md) | `falcon-storage/src/encryption.rs`, `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs` |
 | [db/schema.md](db/schema.md) | `falcon-db/migrations/sqlite/*.sql`, `falcon-db/src/types.rs` |
 | [db/repositories.md](db/repositories.md) | `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs` |

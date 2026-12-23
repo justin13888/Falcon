@@ -36,6 +36,7 @@ pub use spool::{OWNED_SUBDIR as SPOOL_SUBDIR, Spool};
 use crate::encrypted::object_aad;
 use crate::encryption::{Envelope, KeyScope};
 use crate::error::{BackendError, StorageError};
+use crate::identity::StoreIdentities;
 use crate::storage::{ContentType, Storage, StorageKey};
 
 /// Where one fragment's stored bytes lie inside its chunk.
@@ -108,6 +109,7 @@ pub struct ChunkStore {
     encryption: Option<Arc<Envelope>>,
     /// Shared by every clone, so a writer's claim is seen by the sweep.
     claims: claim::Claims,
+    identities: StoreIdentities,
 }
 
 impl std::fmt::Debug for ChunkStore {
@@ -129,6 +131,7 @@ impl ChunkStore {
             spool,
             encryption: None,
             claims: claim::Claims::default(),
+            identities: StoreIdentities::default(),
         }
     }
 
@@ -152,6 +155,19 @@ impl ChunkStore {
     pub fn with_encryption(mut self, envelope: Arc<Envelope>) -> Self {
         self.encryption = Some(envelope);
         self
+    }
+
+    /// Name the stores behind the backend, so recovery can check them.
+    #[must_use]
+    pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
+        self.identities = identities;
+        self
+    }
+
+    /// The stores behind the backend; none unless named.
+    #[must_use]
+    pub fn identities(&self) -> &StoreIdentities {
+        &self.identities
     }
 
     /// The backend as configured, for listing and deleting objects.

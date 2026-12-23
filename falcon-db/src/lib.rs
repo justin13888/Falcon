@@ -30,6 +30,7 @@ pub use repositories::{
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
+pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
     DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink,
@@ -52,4 +53,4 @@ pub use repositories::{
     MockReviewRepo, MockSegmentRepo, MockSessionRepo, MockSystemEventRepo, MockUserRepo,
 };
 #[cfg(any(test, feature = "mocks"))]
-pub use repositories::{MockDataKeyRepo, MockSettingsRepo};
+pub use repositories::{MockDataKeyRepo, MockSettingsRepo, MockStoreIdentityRepo};

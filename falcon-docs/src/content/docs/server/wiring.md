@@ -115,6 +115,10 @@ heart of it — the implementation-selection matrix.
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
     `statvfs` may stall). It feeds the disk gauges and the sweeper's
     eviction, never `/readyz` (adr/0017).
+    With a persistent backend, the supervised `store-identity` task checks
+    every store each minute ([storage/identity](../storage/identity.md));
+    the first check runs as the storage stack is built, before chunk
+    recovery.
     With encryption on, the supervised `key-provisioner` task stores
     the data keys of today, tomorrow and the day after for every camera
     and `system` at once and then hourly (`PROVISION_INTERVAL`), so a
@@ -126,8 +130,8 @@ heart of it — the implementation-selection matrix.
     `ApiState`, router = API merged with the HLS router, plus the ops-UI
     router when `server.enable_ui`
     ([server/ops-ui](ops-ui.md); `wiring.rs`).
-14. Install the readiness probe (database, storage, camera ownership over
-    the camera registry; never disk) into the shared `Probes`, so both
+14. Install the readiness probe (database, storage, store identity, camera
+    ownership over the camera registry; never disk) into the shared `Probes`, so both
     listeners' `/readyz` answer from it.
 15. Bind `server.bind` and serve with graceful shutdown on the root token.
 16. Drain: join supervised tasks with a bounded timeout

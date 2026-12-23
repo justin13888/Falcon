@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use falcon_core::ConfigError;
 
+use crate::identity::StoreMismatch;
+
 /// Errors returned by [`crate::Storage`] implementations.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -43,6 +45,19 @@ pub enum StorageError {
         len: u64,
         size: u64,
     },
+
+    /// The store is not the one the database records in (adr/0061): nothing
+    /// is written to it or deleted from it.
+    #[error("store {store} is refused: {cause}")]
+    StoreRefused { store: String, cause: StoreMismatch },
+
+    /// The store's identity could not be checked yet (adr/0061).
+    #[error("store {store} is not verified: {detail}")]
+    StoreUnverified { store: String, detail: String },
+
+    /// The database's record of its stores failed.
+    #[error("store ledger failed: {0}")]
+    Ledger(String),
 
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),

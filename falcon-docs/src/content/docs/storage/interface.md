@@ -124,6 +124,9 @@ cameras/{camera_id}/segments/recording-{recording_id}/chunk-{sequence:08}.chunk
 | `Backend { backend, source: BackendError }` | A single backend failed; `backend` is its `name()`. |
 | `AllBackendsFailed { key, tried, last }` | Redundant put exhausted every backend ([redundancy.md](redundancy.md)). |
 | `BudgetExhausted { key, budget, elapsed }` | Redundant put ran out of wall-clock budget. |
+| `StoreRefused { store, cause }` | The store does not match the database; nothing is written to it or deleted from it ([identity.md](identity.md)). |
+| `StoreUnverified { store, detail }` | The store's identity could not be checked yet. |
+| `Ledger(String)` | The database's record of its stores failed. |
 | `Encryption(EncryptionError)` | `#[from]` — seal/open/vault failure. |
 | `Config(falcon_core::ConfigError)` | `#[from]` — construction from bad config. |
 

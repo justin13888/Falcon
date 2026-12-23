@@ -904,3 +904,89 @@ fn database_failure_maps_to_wiring_error() {
         "{wiring}"
     );
 }
+
+/// Issue #72: a server whose primary store belongs to another installation
+/// starts, records to its fallback, writes nothing to the primary, and
+/// reports the store on the bus until it is adopted.
+#[tokio::test]
+async fn a_foreign_primary_store_is_reported_and_left_alone() {
+    use falcon_core::{EventPayload, HealthStatus, StorageBackendConfig};
+    use falcon_record::RecordError;
+    use falcon_storage::{ContentType, StorageKey, StoreStatus};
+    use futures::StreamExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("segments");
+    let mut config = testkit::ConfigBuilder::in_memory()
+        .storage_filesystem(&root)
+        .build();
+    let build = |config: falcon_core::FalconConfig| async move {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repos = Repositories::from_pool(pool);
+        let stack = super::wire_storage::build_storage(&config, &repos).await;
+        (stack.unwrap(), repos)
+    };
+    let key = StorageKey::new("cameras/c/a.chunk").unwrap();
+    let body = bytes::Bytes::from_static(b"footage");
+    let (theirs, _) = build(config.clone()).await;
+    let octets = ContentType::octet_stream;
+    theirs
+        .storage
+        .put(&key, body.clone(), octets())
+        .await
+        .unwrap();
+
+    let (alone, repos) = build(config.clone()).await;
+    let refused = alone.storage.put(&key, body.clone(), octets()).await;
+    assert!(matches!(refused, Err(StorageError::StoreRefused { .. })));
+    let refused = alone.storage.delete(&key).await;
+    assert!(matches!(refused, Err(StorageError::StoreRefused { .. })));
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let stores = alone.media.identities();
+    let retention =
+        super::wire_record::retention_sweeper(&config, &alone.storage, stores, &repos, &None, &bus);
+    let refused =
+        |e: &RecordError| matches!(e, RecordError::Storage(StorageError::StoreRefused { .. }));
+    let swept = retention.sweep_once().await.unwrap_err();
+    assert!(refused(&swept), "{swept}");
+    let orphans = super::wire_record::orphan_sweeper(&config, &alone.storage, stores, &repos);
+    let swept = orphans.sweep_once().await.unwrap_err();
+    assert!(refused(&swept), "{swept}");
+
+    config.storage.fallbacks = vec![StorageBackendConfig::Filesystem {
+        root: dir.path().join("fallback"),
+    }];
+    let (ours, _) = build(config).await;
+    let written = StorageKey::new("cameras/c/b.chunk").unwrap();
+    ours.storage.put(&written, body, octets()).await.unwrap();
+    assert!(!root.join("cameras/c/b.chunk").exists());
+    assert!(dir.path().join("fallback/cameras/c/b.chunk").exists());
+    assert!(root.join("cameras/c/a.chunk").exists());
+
+    let mut events = bus.subscribe();
+    let shutdown = GracefulShutdown::new();
+    let stores = ours.media.identities();
+    let monitor = super::wire_storage::spawn_store_monitor(stores, &bus, &shutdown).unwrap();
+    let mut health = async || {
+        let event = events.next().await.unwrap();
+        let EventPayload::SystemHealth(health) = &event.payload else {
+            panic!("a health event, got {event:?}");
+        };
+        assert_eq!(health.component, "storage:identity");
+        health.status
+    };
+    assert_eq!(health().await, HealthStatus::Degraded);
+    let primary = stores.iter().next().unwrap();
+    assert!(matches!(primary.status(), StoreStatus::Refused(_)));
+
+    primary.adopt().await.unwrap();
+    // Only this step runs on the paused clock: a real database's thread
+    // would let it jump ahead.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), health()).await;
+    assert_eq!(recovered.unwrap(), HealthStatus::Up);
+    shutdown.trigger();
+    await_with_timeout(vec![monitor], std::time::Duration::from_secs(5)).await;
+}
