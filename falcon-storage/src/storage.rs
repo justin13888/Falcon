@@ -139,6 +139,15 @@ pub trait Storage: Send + Sync + 'static {
     /// Stable name used in metrics labels and error messages.
     fn name(&self) -> &str;
 
+    /// Owe every off-site replica a copy of the object already stored at
+    /// `key`, as [`put`](Storage::put) does for one it stores: for an object
+    /// whose copy may never have been recorded (adr/0062). Storage without
+    /// replicas owes nothing; a decorator over storage with them must
+    /// forward this.
+    async fn owe_replicas(&self, _key: &StorageKey) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     /// Upload an object. Backends MAY perform atomic temp-rename writes; the
     /// caller assumes that on `Ok(())` the object is durable.
     async fn put(

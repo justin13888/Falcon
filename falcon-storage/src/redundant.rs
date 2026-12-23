@@ -98,22 +98,22 @@ impl RedundantStorage {
             }),
         }
     }
-
-    /// Owe the replicas a copy of the object just stored at `key`. A write
-    /// that cannot be recorded has failed: its caller retries it, where a
-    /// copy nobody owes would never be made.
-    async fn owe_copy(&self, key: &StorageKey) -> Result<(), StorageError> {
-        match &self.inner.outbox {
-            Some(outbox) => outbox.copy(key).await,
-            None => Ok(()),
-        }
-    }
 }
 
 #[async_trait]
 impl Storage for RedundantStorage {
     fn name(&self) -> &str {
         "redundant"
+    }
+
+    /// Called for each object `put` stored too. A write that cannot be
+    /// recorded has failed: its caller retries it, where a copy nobody owes
+    /// would never be made.
+    async fn owe_replicas(&self, key: &StorageKey) -> Result<(), StorageError> {
+        match &self.inner.outbox {
+            Some(outbox) => outbox.copy(key).await,
+            None => Ok(()),
+        }
     }
 
     // `last_err` is updated on each failure; only the final iteration's
@@ -146,7 +146,7 @@ impl Storage for RedundantStorage {
                     .increment(1);
                 histogram!("falcon_storage_put_seconds", "backend" => primary_name.clone())
                     .record(started.elapsed().as_secs_f64());
-                return self.owe_copy(key).await;
+                return self.owe_replicas(key).await;
             }
             // Time ran out (pre-check or timeout): the chain stops here with
             // the budget error — untried fallbacks stay untried
@@ -196,7 +196,7 @@ impl Storage for RedundantStorage {
                         key = %key,
                         "primary failed; succeeded on fallback"
                     );
-                    return self.owe_copy(key).await;
+                    return self.owe_replicas(key).await;
                 }
                 Err(AttemptError::Exhausted(e)) => {
                     counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "err")

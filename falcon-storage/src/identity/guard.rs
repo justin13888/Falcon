@@ -29,6 +29,10 @@ impl Storage for GuardedStorage {
         self.0.backend().name()
     }
 
+    async fn owe_replicas(&self, key: &StorageKey) -> Result<(), StorageError> {
+        self.0.backend().owe_replicas(key).await
+    }
+
     async fn put(
         &self,
         key: &StorageKey,

@@ -216,7 +216,13 @@ async fn recover_one(
 
     let size = match recovered.source {
         RecoverySource::Spool => media.seal(&storage_key).await?,
-        RecoverySource::Stored | RecoverySource::Missing => recovered.size,
+        RecoverySource::Stored => {
+            // The crash may have come before the copy was recorded, or power
+            // loss undone it. Once sealed, nothing would owe it again.
+            media.storage().owe_replicas(&storage_key).await?;
+            recovered.size
+        }
+        RecoverySource::Missing => recovered.size,
     };
     let ended_at = fragment_end(last.started_at, last.duration_seconds);
     // Whether its writer saw motion died with it: count it as motion, so
