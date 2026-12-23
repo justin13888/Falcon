@@ -391,6 +391,44 @@ async fn video_that_is_not_stored_is_a_recording_gap() {
     );
 }
 
+/// A camera restarted by a settings change, on a new meter that has seen no
+/// footage, is in a gap 30 s after the restart and no sooner, whether or
+/// not a check fell before its first frame.
+#[tokio::test]
+async fn a_restarted_camera_is_not_in_a_gap_since_before_the_restart() {
+    const GAP: AlertTrigger = AlertTrigger::RecordingGap;
+    for check_before_first_frame in [false, true] {
+        let rig = Rig::new();
+        rig.add(rig.rule(&[GAP]));
+        let restarted = |running_for, last_frame_ago: Option<u64>| {
+            *rig.cameras.0.lock().unwrap() = vec![CameraDelivery {
+                camera_id: rig.camera,
+                running_for: secs(running_for),
+                last_frame_ago: last_frame_ago.map(secs),
+                last_footage_at: None,
+            }];
+        };
+        rig.delivers(Some(0), Some(1));
+        assert_eq!(rig.after(0).await, []);
+        rig.clock.advance(SignedDuration::from_secs(7_200));
+        rig.delivers(Some(0), Some(1));
+        assert_eq!(rig.after(0).await, []);
+        restarted(3, (!check_before_first_frame).then_some(0));
+        assert_eq!(rig.after(5).await, [], "just restarted");
+        restarted(8, Some(0));
+        assert_eq!(rig.after(5).await, []);
+        restarted(28, Some(0));
+        assert_eq!(rig.after(20).await, []);
+        restarted(38, Some(0));
+        assert_eq!(rig.after(10).await, [GAP]);
+        let lasted = if check_before_first_frame { 30 } else { 38 };
+        assert_eq!(
+            rig.store.notifications()[0].body,
+            format!("Faults · it sends video, but none was stored for {lasted} s")
+        );
+    }
+}
+
 /// A degraded store is told of once until it recovers, to every account;
 /// components that are no store raise nothing.
 #[tokio::test]
@@ -462,9 +500,24 @@ async fn a_spell_of_eviction_is_one_alert() {
     assert!(rig.evicted(rig.camera).await.is_empty());
     rig.health("storage:disk", HealthStatus::Up).await;
     rig.clock.advance(SignedDuration::from_secs(1));
+    rig.health("storage:disk", HealthStatus::Degraded).await;
     assert!(rig.evicted(other).await.is_empty(), "cooling down");
     rig.clock.advance(SignedDuration::from_secs(60));
     assert_eq!(rig.evicted(other).await.len(), 2);
+}
+
+/// A settings change mid-spell makes a new sweeper, whose health starts
+/// afresh: the old one's recovery never comes. Its next spell is told.
+#[tokio::test]
+async fn eviction_is_told_again_after_a_recovery_that_never_came() {
+    let rig = Rig::new();
+    rig.add(rig.rule(&[AlertTrigger::FootageEvicted]));
+    for spell in 0..2 {
+        rig.clock.advance(SignedDuration::from_secs(3_600));
+        rig.health("storage:disk", HealthStatus::Degraded).await;
+        assert_eq!(rig.evicted(rig.camera).await.len(), 1, "spell {spell}");
+        assert!(rig.evicted(rig.camera).await.is_empty());
+    }
 }
 
 /// An off-site copy is told of once it is as far behind as the rule asks,
