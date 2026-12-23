@@ -53,7 +53,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /readyz` | main **and** ops | `render_ready` | none | `200 {"status":"ready",…}` healthy, `503 {"status":"starting"}` before startup is done, `503 {"status":"degraded",…}` on any failed check |
 | `GET /startupz` | main **and** ops | `render_startup` | none | `200 {"status":"started","steps":{…}}` once every step is done, else `503 {"status":"starting",…}` |
 | `GET /version` | main | `version` | **none, deliberately** | `200` JSON `{version, revision, license, sourceUrl}`. Falcon is AGPL-3.0-only and is reached over a network, so licence section 13 owes every remote user the Corresponding Source of the version they are talking to; an offer that first demands credentials is not an offer. Carries a version, a build revision (`null` unless the build set `FALCON_GIT_SHA`), a licence identifier and a URL — no configuration, no camera, no deployment detail |
-| `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0060) |
+| `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0066) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
 | `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0017) |
@@ -161,7 +161,7 @@ probe answers through a slow boot.
 any check failed → **503** `{"status":"degraded","checks":{…}}` where the
 failed check's value is its error detail string.
 
-### Health (adr/0060)
+### Health (adr/0066)
 
 Two reads in `falcon-api/src/routes/system.rs` feed the dashboard. The
 probes above answer "should this process get traffic"; these answer "is

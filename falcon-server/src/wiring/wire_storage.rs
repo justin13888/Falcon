@@ -264,7 +264,7 @@ pub(super) fn primary_pressure(
     disk_monitor.as_ref()?.pressure(primary_root(config)?)
 }
 
-/// The monitored disks as the health API reads them (adr/0060): footage is
+/// The monitored disks as the health API reads them (adr/0066): footage is
 /// written to the primary backend, so that is the one whose filling is
 /// forecast.
 pub(super) fn storage_disks(
@@ -311,7 +311,7 @@ pub(super) fn spawn_disk_monitor(
 mod tests {
     use super::*;
 
-    /// adr/0060: the forecast disk is the primary backend's, never a
+    /// adr/0066: the forecast disk is the primary backend's, never a
     /// replica's, and object storage alone has no disk at all.
     #[test]
     fn the_forecast_disk_is_the_primary_backends() {
