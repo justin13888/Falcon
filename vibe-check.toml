@@ -11,9 +11,11 @@ ignore-paths = ["falcon-docs"]
 
 [rust]
 fmt = true
-# ci.yml runs clippy without `-D warnings` and tolerates hygiene warnings
-# (root Cargo.toml [workspace.lints]); see [baseline] below.
-clippy = true
+# Mirrored as `repo.command.clippy` below: rust.clippy always passes
+# `-D warnings`, which this workspace fails on purpose (root Cargo.toml
+# [workspace.lints]). A baseline cannot absorb that: cargo stops at the
+# first failing crates, so which findings each run reports is a race.
+clippy = false
 # ci.yml: `cargo nextest run --workspace`.
 test = "nextest"
 # ci.yml runs clippy, tests and docs at the default feature set.
@@ -77,6 +79,8 @@ command = ["npm", "--prefix", "falcon-server/ui", "run", "gen:api"]
 name = "openapi"
 command = ["cargo", "run", "--quiet", "-p", "falcon-api", "--example", "openapi"]
 
-[baseline]
-# Existing CI tolerates clippy warnings; only new ones should block.
-"rust.clippy" = true
+# ci.yml `check` job: clippy, failing only on deny-level lints.
+[[repo.command]]
+name = "clippy"
+command = ["cargo", "clippy", "--workspace", "--all-targets"]
+group = "cargo"
