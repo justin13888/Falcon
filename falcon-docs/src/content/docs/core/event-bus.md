@@ -171,6 +171,7 @@ listed where multiple writers overlap):
 | `storage:quota` | retention sweeper eviction | footage is being evicted to stay within `storage.store_quota_bytes`; recovers likewise |
 | `storage:identity` | `store-identity` task ([storage/identity](../storage/identity.md)) | a store does not match the database, one cause per store; recovers once each is verified |
 | `storage:replication` | one `Replicator` per replica, one shared signal ([storage/redundancy](../storage/redundancy.md)) | three passes in a row failed for a replica, one cause per replica; recovers once it takes something |
+| `storage:writes` | every `Recorder`, one shared signal ([stream/recording](../stream/recording.md)) | a recording ended because storage refused its footage, one cause per camera; recovers once a whole chunk is stored, or the camera stops |
 | `storage:snapshots` | `db-snapshot` task ([operations/backup-restore](../operations/backup-restore.md)) | the last database snapshot failed; recovers on the next that succeeds |
 
 New degradable components register their name in this table in the same
