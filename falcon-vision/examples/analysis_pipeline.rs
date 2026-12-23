@@ -190,7 +190,7 @@ fn substream(frames: usize) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One scheduler for the whole process; every camera's analyzer submits
-    // its motion regions to it.
+    // its regions to it.
     let scheduler = Arc::new(InferenceScheduler::start(
         Arc::new(WhitePixelDetector),
         InferenceSchedulerConfig::default(),

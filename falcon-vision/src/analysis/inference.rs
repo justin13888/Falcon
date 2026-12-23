@@ -1,7 +1,7 @@
 //! The one global inference scheduler (adr/0011-cpu-only-analysis.pkl).
 //!
-//! Every camera's analyzer submits the motion regions of its latest frame
-//! here. Dedicated OS threads, outside the async runtime, take regions
+//! Every camera's analyzer submits the regions of its latest frame here.
+//! Dedicated OS threads, outside the async runtime, take regions
 //! round-robin across cameras, one region per camera per turn, into
 //! micro-batches of up to `max_batch`, so a camera with a busy scene cannot
 //! starve a quiet one and a batch amortises one model invocation over
@@ -34,15 +34,15 @@ pub trait BatchDetector: Send + Sync + 'static {
     /// with boxes in that crop's pixel coordinates.
     fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError>;
 
-    /// The square input side the model runs at; motion regions are at least
-    /// this large.
+    /// The square input side the model runs at; regions are at least this
+    /// large.
     fn input_size(&self) -> u32;
 
     /// Stable name for metric labels.
     fn name(&self) -> &'static str;
 }
 
-/// One motion region of a frame and its pixels.
+/// One region of a frame and its pixels.
 #[derive(Debug, Clone)]
 pub struct RegionCrop {
     /// Where the crop sits in the frame.

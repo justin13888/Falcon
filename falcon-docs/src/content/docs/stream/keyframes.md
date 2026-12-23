@@ -86,7 +86,7 @@ subtlety that governs the design:
 
 | Consumer | Needs | Why |
 |---|---|---|
-| Analysis of a camera with no `substream_url` | its keyframes, sampled at `detection.analysis_fps` (default **5**) | the camera's analyzer decodes them with its own persistent decoder and infers only on motion regions ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)); a camera with a substream is analysed on that instead and never reads this ring |
+| Analysis of a camera with no `substream_url` | its keyframes, sampled at `detection.analysis_fps` (default **5**) | the camera's analyzer decodes them with its own persistent decoder and infers only on regions around tracked objects and motion ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/), [ADR 0058](/developer/decisions/0058-detector-regions-from-tracks-and-motion-gated-on/)); a camera with a substream is analysed on that instead and never reads this ring |
 | `LumaDeltaGate` | **every** keyframe | the gate diffs consecutive decoded keyframes; a skipped keyframe is motion the recorder never sees, and a dropped cut cannot be recovered later |
 
 The two subscribe to the same broadcaster independently. The gate's path

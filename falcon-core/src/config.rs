@@ -919,14 +919,16 @@ pub struct DetectionConfig {
     /// the async runtime keeps headroom for recording and HTTP (adr/0011).
     #[validate(range(max = 256))]
     pub inference_threads: u32,
-    /// Most motion regions, across cameras, run as one inference batch.
+    /// Most regions, across cameras, run as one inference batch.
     #[validate(range(min = 1, max = 32))]
     pub max_batch: u32,
-    /// Most motion regions one analysed frame submits to inference; more
-    /// are merged until this many remain.
+    /// Most regions, around tracked objects and motion, one analysed frame
+    /// submits to inference; more are merged until this many remain
+    /// (adr/0058).
     #[validate(range(min = 1, max = 16))]
     pub max_regions_per_frame: u32,
-    /// Minimum confidence to publish a detection.
+    /// Median confidence, over its latest frames, a tracked object needs to
+    /// be reported (adr/0058).
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
     /// Debounce per (camera, label) so a still scene of the same person

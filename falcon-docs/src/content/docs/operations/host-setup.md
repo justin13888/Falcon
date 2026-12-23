@@ -71,7 +71,7 @@ The split that matters: **recording is nearly free, analysis is not.**
 |---|---|---|
 | RTSP demux + remux + seal + write | **~2–4 % of one modern core** | no decode, no re-encode; XChaCha20-Poly1305 seals at GB/s ([benchmarks.md](benchmarks.md) `encryption/*`) |
 | Analysis decode, CPU backend, 640x360 substream | a few % of one core: every access unit decoded, `detection.analysis_fps` = 5 converted | the substream keeps decode cheap; a camera without one decodes 1080p keyframes instead |
-| ONNX inference (YOLO11n 320 INT8, CPU or OpenVINO EP) | on motion regions only, shared across cameras by one batched pool | model- and scene-dependent; a static scene infers nothing |
+| ONNX inference (YOLO11n 320 INT8, CPU or OpenVINO EP) | on regions around tracked objects and motion only, shared across cameras by one batched pool | model- and scene-dependent; a static scene with nothing tracked infers nothing, and an object that settled is re-checked now and then |
 | RAM | **~40–80 MB per camera** | segment buffers ([../architecture.md](../architecture.md)), demux state, HLS window |
 | RAM, fixed | **~500 MB–1.5 GB** | process + ONNX Runtime + loaded model |
 
