@@ -3,7 +3,8 @@
 //! fallbacks plus best-effort async replicas, envelope encryption under
 //! per-camera, per-day data keys (adr/0051), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
-//! fragments (adr/0008).
+//! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
+//! is the database's own before it is written to (adr/0060).
 
 mod backend;
 mod chunk;
@@ -12,6 +13,7 @@ mod disk;
 mod encrypted;
 mod encryption;
 mod error;
+mod identity;
 mod key_vault;
 mod redundant;
 mod storage;
@@ -29,6 +31,10 @@ pub use encryption::{
     rotate, utc_day,
 };
 pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};
+pub use identity::{
+    GuardedStorage, MemoryStoreLedger, StoreFinding, StoreIdentities, StoreIdentity, StoreLedger,
+    StoreMismatch, StoreOpen, StoreRecord, StoreRole, StoreStatus, store_location,
+};
 pub use key_vault::{
     EnvKeyVault, FileKeyVault, KekId, KeyVault, SecretKey, build as build_key_vault,
 };

@@ -1,0 +1,59 @@
+amends "Adr.pkl"
+
+id = 60
+title = "Store identity markers checked against the database"
+status = "accepted"
+date = "2026-12-22"
+context {
+  "The database and the stores are backed up, mounted and replaced apart (record 36 keeps no transaction across them), and nothing told Falcon that the store it was given is the one its database describes."
+  "Retention, the orphan sweep and chunk recovery delete by comparing the two, so an unmounted volume loses index rows, and a database restored from a backup makes the sweep delete every newer recording."
+  "Moonfire NVR settles this with a metadata file in each sample directory holding the directory's and the database's uuid and the last completed open."
+}
+decision {
+  "Each persistent backend (a filesystem root, an S3 bucket and prefix) holds a marker naming its store id, its database's id, its last completed open and any pending one. Memory backends have none."
+  "The marker is kept at `_falcon/store.json` and `_falcon/store.copy.json`, written one after the other and read from whichever is whole, so a torn write is not a mismatch."
+  "The database holds its own id and, per store, its location and last completed open. An open is a sequence number and a unique id."
+  "Opening a store writes the open to the marker as pending, records it in the database if no other open completed since, then writes it to the marker as completed. The database's last open must be the marker's last or pending one."
+  "The server opens each store at its first successful check and again every hour it runs, so a database backup over an hour old is always told apart from the live one."
+  "Stores are checked at startup, every minute, before boot recovery and each chunk sweep, and before each retention, eviction and orphan pass."
+  "A store with another database's id, an unknown or unexpected store id, a missing or unreadable marker, or an open the database does not hold is refused: writes to it and deletes from it fail, `/readyz` fails its `stores` check with the cause, and `storage:identity` health degrades."
+  "A refused store does not stop the server. The other stores keep recording, and open chunks stay in the spool until the store is verified or adopted."
+  "Retention, eviction and the orphan sweep need the primary store verified at that moment; recovery needs the primary and every fallback. A store that does not answer keeps its verdict for writes and stops those passes."
+  "A store the database has verified before stays usable when a new open cannot be written, so a full disk can still be evicted from."
+  "A location without a marker is begun as a new store when it holds no footage or holds a chunk the database indexes, which is how stores from before this record are taken over; otherwise it is refused."
+  "`falcon store adopt` makes a store this database's with its footage, `falcon store init` begins an empty one in place of a lost one, both under a new store id. `falcon store status` reports each store and changes nothing."
+}
+consequences {
+  "Restoring only the database or only the footage stops recording to that store until an operator runs `falcon store adopt`."
+  "Adopting accepts the database as it is: the orphan sweep then deletes footage it does not list, after `storage.orphan_grace`."
+  "A database restored from a backup under an hour old, with no restart or hourly open since, passes the check."
+  "A store unmounted while Falcon runs can take writes for up to a minute, and one unmounted at the first start after upgrading is begun as new."
+  "A refused primary with no fallback fills the spool."
+}
+alternatives {
+  new {
+    option = "Refuse to start on a mismatch"
+    rejectedBecause =
+      "A lost replica would stop every camera, and the operator would lose the UI and `/readyz` that name the cause."
+  }
+  new {
+    option = "Compare the marker before every write and delete"
+    rejectedBecause =
+      "It adds a storage and a database round trip to each object; a check each minute and before each deleting pass bounds the exposure."
+  }
+  new {
+    option = "Open stores only when the server starts"
+    rejectedBecause =
+      "A server runs for months, so last night's backup would hold the same open as the live database and pass."
+  }
+  new {
+    option = "Keep every open in the database"
+    rejectedBecause = "The last sequence and its unique id decide every case; the history has no reader."
+  }
+  new {
+    option = "Require `falcon store adopt` once for every store that predates markers"
+    rejectedBecause = "An upgrade would silently stop recording until someone read the release notes."
+  }
+}
+issues { 72 }
+tags { "storage"; "operations" }

@@ -1,0 +1,419 @@
+//! One store: comparing its marker with the ledger, and opening it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use metrics::gauge;
+use parking_lot::RwLock;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use super::ledger::{StoreLedger, StoreOpen, StoreRecord};
+use super::marker::{self, Marker, Slot};
+use super::{FOOTAGE_PREFIX, StoreMismatch, StoreRole};
+use crate::error::{BackendError, StorageError};
+use crate::storage::{Storage, StorageKey};
+
+/// How long an open lasts before the store is opened again. A database
+/// restored from a backup is told apart by opens made since the backup, so
+/// this bounds how recent a backup can be and go unnoticed. It does not
+/// exceed the orphan sweep's default grace, within which footage the
+/// restored database does not know is kept anyway.
+const REOPEN_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How long reading or writing a marker may take.
+const MARKER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tries at an open another process keeps getting to first.
+const OPEN_ATTEMPTS: usize = 3;
+
+/// What the last check of a store found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreStatus {
+    /// Not checked yet.
+    Unchecked,
+    /// This database's store: writes and deletes pass.
+    Verified,
+    /// Never verified, because the store or the database did not answer.
+    Unreachable(String),
+    /// Not this database's store, or not in step with it.
+    Refused(StoreMismatch),
+}
+
+/// What [`StoreIdentity::inspect`] found, changing nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreFinding {
+    Verified(StoreRecord),
+    /// Not opened yet, and safe to begin: it is empty, or holds footage
+    /// this database indexes.
+    New,
+}
+
+/// What a comparison allows next.
+enum Compared {
+    Known(StoreRecord, Slot),
+    New(Option<StoreRecord>),
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    opened_at: Option<Instant>,
+    /// The store has no marker and its footage was listed and not known.
+    /// Kept so a refused store is not listed whole at every check.
+    footage_unknown: bool,
+}
+
+/// One persistent store and what is known about its identity.
+pub struct StoreIdentity {
+    location: String,
+    role: StoreRole,
+    backend: Arc<dyn Storage>,
+    ledger: Arc<dyn StoreLedger>,
+    status: RwLock<StoreStatus>,
+    /// Serializes this process's checks.
+    gate: Mutex<Gate>,
+}
+
+impl std::fmt::Debug for StoreIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreIdentity")
+            .field("location", &self.location)
+            .field("role", &self.role)
+            .field("status", &*self.status.read())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StoreIdentity {
+    /// The store `backend` reaches, recorded in `ledger` under `location`
+    /// ([`super::store_location`]). Refuses writes until first checked.
+    #[must_use]
+    pub fn new(
+        location: String,
+        role: StoreRole,
+        backend: Arc<dyn Storage>,
+        ledger: Arc<dyn StoreLedger>,
+    ) -> Self {
+        Self {
+            location,
+            role,
+            backend,
+            ledger,
+            status: RwLock::new(StoreStatus::Unchecked),
+            gate: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn location(&self) -> &str {
+        &self.location
+    }
+
+    #[must_use]
+    pub fn role(&self) -> StoreRole {
+        self.role
+    }
+
+    #[must_use]
+    pub fn status(&self) -> StoreStatus {
+        self.status.read().clone()
+    }
+
+    pub(super) fn backend(&self) -> &dyn Storage {
+        self.backend.as_ref()
+    }
+
+    /// Whether the last check allows a write or a delete.
+    pub(super) fn permit(&self) -> Result<(), StorageError> {
+        let detail = match &*self.status.read() {
+            StoreStatus::Verified => return Ok(()),
+            StoreStatus::Refused(cause) => return Err(self.refused(cause.clone())),
+            StoreStatus::Unchecked => "it has not been checked yet".to_string(),
+            StoreStatus::Unreachable(detail) => detail.clone(),
+        };
+        Err(StorageError::StoreUnverified {
+            store: self.location.clone(),
+            detail,
+        })
+    }
+
+    /// Compare the store with the database, opening it when it is due.
+    ///
+    /// A store that does not answer keeps the status it had: an outage says
+    /// nothing about whose store it is. The caller still gets the error, so
+    /// nothing is deleted on an unconfirmed identity.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::StoreRefused`] on a mismatch, or the error that kept
+    /// the store or the database from answering.
+    pub async fn check(&self) -> Result<(), StorageError> {
+        let mut gate = self.gate.lock().await;
+        let outcome = self.check_gated(&mut gate).await;
+        self.record(&outcome);
+        outcome
+    }
+
+    /// Compare the store with the database, changing neither.
+    ///
+    /// # Errors
+    ///
+    /// As [`check`](Self::check).
+    pub async fn inspect(&self) -> Result<StoreFinding, StorageError> {
+        let mut gate = self.gate.lock().await;
+        let database = self.ledger.database_id().await?;
+        Ok(match self.compare(database, &mut gate).await? {
+            Compared::Known(record, _) => StoreFinding::Verified(record),
+            Compared::New(_) => StoreFinding::New,
+        })
+    }
+
+    /// Make this store the database's, whatever its marker says, keeping
+    /// its footage. It gets a new store id, so another copy of it, or the
+    /// database it came from, no longer matches it.
+    ///
+    /// # Errors
+    ///
+    /// When the store or the database does not answer.
+    pub async fn adopt(&self) -> Result<(), StorageError> {
+        let mut gate = self.gate.lock().await;
+        self.begin(&mut gate).await
+    }
+
+    /// Begin an empty store in place of whatever was recorded here: a
+    /// replaced or wiped disk.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreMismatch::HoldsFootage`] when it is not empty, or as
+    /// [`adopt`](Self::adopt).
+    pub async fn initialise(&self) -> Result<(), StorageError> {
+        let mut gate = self.gate.lock().await;
+        if !self.footage().await?.is_empty() {
+            return Err(self.refused(StoreMismatch::HoldsFootage));
+        }
+        self.begin(&mut gate).await
+    }
+
+    async fn begin(&self, gate: &mut Gate) -> Result<(), StorageError> {
+        let database = self.ledger.database_id().await?;
+        let id = Uuid::now_v7();
+        self.ledger.assign(&self.location, id).await?;
+        self.write(&Marker::new(id, database), Slot::Main).await?;
+        *gate = Gate::default();
+        let outcome = self.check_gated(gate).await;
+        self.record(&outcome);
+        outcome
+    }
+
+    async fn check_gated(&self, gate: &mut Gate) -> Result<(), StorageError> {
+        let database = self.ledger.database_id().await?;
+        for _ in 0..OPEN_ATTEMPTS {
+            let (record, whole) = match self.compare(database, gate).await? {
+                Compared::Known(record, whole) => (record, whole),
+                Compared::New(Some(record)) => (record, Slot::Main),
+                Compared::New(None) => {
+                    let id = Uuid::now_v7();
+                    self.ledger.assign(&self.location, id).await?;
+                    let record = StoreRecord {
+                        id,
+                        location: self.location.clone(),
+                        last_open: None,
+                    };
+                    (record, Slot::Main)
+                }
+            };
+            if record.location != self.location {
+                info!(from = %record.location, to = %self.location, "store moved");
+                self.ledger.relocate(record.id, &self.location).await?;
+            }
+            if gate.opened_at.is_some_and(|at| at.elapsed() < REOPEN_AFTER) {
+                return Ok(());
+            }
+            match self.open(database, &record, whole).await {
+                Ok(true) => {
+                    gate.opened_at = Some(Instant::now());
+                    return Ok(());
+                }
+                Ok(false) => {}
+                // The comparison already proved the store: a full or
+                // read-only disk must still be evicted from.
+                Err(e) if record.last_open.is_some() => {
+                    warn!(store = %self.location, error = %e,
+                        "could not record a new open of the store; retrying at the next check");
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(StorageError::Ledger(format!(
+            "another process keeps opening store {}",
+            self.location
+        )))
+    }
+
+    /// Whose store this is, by its marker and the ledger.
+    async fn compare(&self, database: Uuid, gate: &mut Gate) -> Result<Compared, StorageError> {
+        let found = self.within(marker::read(self.backend())).await?;
+        let recorded = self.ledger.at(&self.location).await?;
+        let (marker, whole) = match found {
+            marker::Read::Whole(marker, whole) => (marker, whole),
+            // Unless this database recorded the store and never finished
+            // opening it: then the torn marker is its own first one.
+            marker::Read::Unreadable(detail)
+                if recorded.as_ref().is_none_or(|r| r.last_open.is_some()) =>
+            {
+                return Err(self.refused(StoreMismatch::Unreadable(detail)));
+            }
+            marker::Read::Absent if recorded.as_ref().is_some_and(|r| r.last_open.is_some()) => {
+                return Err(self.refused(StoreMismatch::Missing));
+            }
+            marker::Read::Absent | marker::Read::Unreadable(_) => {
+                // Never opened: a new store, or one from before markers.
+                if gate.footage_unknown || !self.footage_is_ours().await? {
+                    gate.footage_unknown = true;
+                    return Err(self.refused(StoreMismatch::UnknownFootage));
+                }
+                return Ok(Compared::New(recorded));
+            }
+        };
+        gate.footage_unknown = false;
+        if marker.database_id != database {
+            return Err(self.refused(StoreMismatch::ForeignDatabase(marker.database_id)));
+        }
+        let record = match recorded {
+            Some(expected) if expected.id != marker.store_id => {
+                return Err(self.refused(StoreMismatch::Swapped {
+                    expected: expected.id,
+                    found: marker.store_id,
+                }));
+            }
+            Some(expected) => expected,
+            // A location not seen before: a store that moved, if known.
+            None => self
+                .ledger
+                .get(marker.store_id)
+                .await?
+                .ok_or_else(|| self.refused(StoreMismatch::UnknownStore(marker.store_id)))?,
+        };
+        if marker.accounts_for(record.last_open) {
+            return Ok(Compared::Known(record, whole));
+        }
+        let store = marker.sequence();
+        let database = record.last_open.map_or(0, |open| open.sequence);
+        Err(self.refused(match store.cmp(&database) {
+            std::cmp::Ordering::Greater => StoreMismatch::DatabaseOlder { database, store },
+            std::cmp::Ordering::Less => StoreMismatch::StoreOlder { database, store },
+            std::cmp::Ordering::Equal => StoreMismatch::Diverged(store),
+        }))
+    }
+
+    /// Open the store: pending in the marker, complete in the database,
+    /// complete in the marker. `false` when another process completed an
+    /// open first.
+    async fn open(
+        &self,
+        database: Uuid,
+        record: &StoreRecord,
+        whole: Slot,
+    ) -> Result<bool, StorageError> {
+        let previous = record.last_open;
+        let open = StoreOpen {
+            sequence: previous.map_or(0, |o| o.sequence).saturating_add(1),
+            id: Uuid::now_v7(),
+        };
+        let mut marker = Marker::new(record.id, database);
+        marker.last_open = previous;
+        marker.pending_open = Some(open);
+        self.write(&marker, whole).await?;
+
+        let won = self.ledger.complete_open(record.id, previous, open).await?;
+        marker.pending_open = None;
+        if won {
+            marker.last_open = Some(open);
+        } else {
+            // The pending marker may have replaced the winner's: put back
+            // the open the database holds.
+            let Some(winner) = self.ledger.get(record.id).await? else {
+                return Ok(false);
+            };
+            marker.last_open = winner.last_open;
+        }
+        self.write(&marker, Slot::Main).await?;
+        Ok(won)
+    }
+
+    async fn footage(&self) -> Result<Vec<StorageKey>, StorageError> {
+        let listed = self
+            .backend
+            .list(FOOTAGE_PREFIX.to_string(), None, usize::MAX)
+            .await?;
+        Ok(listed.into_iter().map(|object| object.key).collect())
+    }
+
+    async fn footage_is_ours(&self) -> Result<bool, StorageError> {
+        let footage = self.footage().await?;
+        Ok(footage.is_empty() || self.ledger.knows_any(&footage).await?)
+    }
+
+    async fn write(&self, marker: &Marker, whole: Slot) -> Result<(), StorageError> {
+        self.within(marker.write(self.backend(), whole)).await
+    }
+
+    async fn within<T>(
+        &self,
+        io: impl Future<Output = Result<T, StorageError>>,
+    ) -> Result<T, StorageError> {
+        tokio::time::timeout(MARKER_TIMEOUT, io)
+            .await
+            .unwrap_or_else(|_| {
+                Err(StorageError::Backend {
+                    backend: self.backend.name().to_string(),
+                    source: BackendError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the store's marker did not answer in time",
+                    )),
+                })
+            })
+    }
+
+    fn refused(&self, cause: StoreMismatch) -> StorageError {
+        StorageError::StoreRefused {
+            store: self.location.clone(),
+            cause,
+        }
+    }
+
+    /// Keep a check's outcome, logging when it changes.
+    fn record(&self, outcome: &Result<(), StorageError>) {
+        let mut status = self.status.write();
+        let next = match outcome {
+            Ok(()) => StoreStatus::Verified,
+            Err(StorageError::StoreRefused { cause, .. }) => StoreStatus::Refused(cause.clone()),
+            Err(e) => match &*status {
+                StoreStatus::Unchecked | StoreStatus::Unreachable(_) => {
+                    StoreStatus::Unreachable(e.to_string())
+                }
+                known => {
+                    warn!(store = %self.location, error = %e, "store identity check failed");
+                    known.clone()
+                }
+            },
+        };
+        gauge!("falcon_storage_identity_refused", "store" => self.location.clone())
+            .set(f64::from(u8::from(matches!(next, StoreStatus::Refused(_)))));
+        if *status != next {
+            match &next {
+                StoreStatus::Refused(cause) => error!(store = %self.location, %cause,
+                    "store refused: nothing is written to it or deleted from it; \
+                     see `falcon store status`"),
+                StoreStatus::Unreachable(detail) => {
+                    warn!(store = %self.location, %detail, "store could not be verified");
+                }
+                StoreStatus::Verified => info!(store = %self.location, "store verified"),
+                StoreStatus::Unchecked => {}
+            }
+            *status = next;
+        }
+    }
+}
