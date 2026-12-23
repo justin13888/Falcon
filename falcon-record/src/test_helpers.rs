@@ -6,8 +6,11 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use falcon_core::{CameraId, CameraState};
 use falcon_db::{Camera, CameraRepo};
+use falcon_storage::{MemoryStoreLedger, Storage, StoreIdentity, StoreRole};
 use jiff::Timestamp;
 
 pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
@@ -22,4 +25,19 @@ pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
         updated_at: Timestamp::now(),
     };
     repo.create(&cam).await.unwrap();
+}
+
+/// `storage`, already another database's store, as the primary store of a
+/// new one: refused until adopted (adr/0060).
+pub(crate) async fn foreign_store(storage: &Arc<dyn Storage>) -> Arc<StoreIdentity> {
+    let store = || {
+        StoreIdentity::new(
+            "test".into(),
+            StoreRole::Primary,
+            storage.clone(),
+            Arc::new(MemoryStoreLedger::default()),
+        )
+    };
+    store().adopt().await.unwrap();
+    Arc::new(store())
 }

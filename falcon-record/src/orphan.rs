@@ -6,7 +6,9 @@
 //! power loss rolled back. This sweep walks the `cameras/` prefix on the
 //! primary backend and deletes objects older than a grace window that no DB
 //! row (chunk by storage key, init segment by recording id) still
-//! references. One pass runs shortly after boot, then on a slow interval.
+//! references. A database restored from a backup knows none of the footage
+//! recorded since, so no pass runs until the primary store is verified to
+//! match it (adr/0060). One pass runs shortly after boot, then on a slow interval.
 //! Design: [stream/retention](../../docs/stream/retention.md).
 
 use std::str::FromStr as _;
@@ -15,7 +17,7 @@ use std::time::Duration;
 
 use falcon_core::RecordingId;
 use falcon_db::{ChunkRepo, RecordingRepo};
-use falcon_storage::{ObjectMetadata, Storage};
+use falcon_storage::{ObjectMetadata, Storage, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
@@ -48,6 +50,7 @@ pub struct OrphanSweeper {
     storage: Arc<dyn Storage>,
     chunks: Arc<dyn ChunkRepo>,
     recordings: Arc<dyn RecordingRepo>,
+    identities: StoreIdentities,
 }
 
 impl std::fmt::Debug for OrphanSweeper {
@@ -72,7 +75,15 @@ impl OrphanSweeper {
             storage,
             chunks,
             recordings,
+            identities: StoreIdentities::default(),
         }
+    }
+
+    /// Name the stores behind the storage, checked before each pass.
+    #[must_use]
+    pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
+        self.identities = identities;
+        self
     }
 
     /// Run until `cancel` fires: one pass after a short startup delay, then
@@ -108,6 +119,7 @@ impl OrphanSweeper {
     /// One reconciliation pass. Public for tests.
     #[instrument(skip(self))]
     pub async fn sweep_once(&self) -> Result<usize, RecordError> {
+        self.identities.verify_for_deletes().await?;
         let now = Timestamp::now();
         let grace = SignedDuration::try_from(self.config.grace)
             .unwrap_or_else(|_| jiff::SignedDuration::from_hours(1));
@@ -406,5 +418,29 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// Issue #72: with a database restored from a backup, every newer
+    /// recording looks like an orphan. No pass runs until the store is
+    /// adopted.
+    #[tokio::test]
+    async fn no_pass_runs_on_a_store_the_database_does_not_match() {
+        let mut f = fixture(100).await;
+        let orphan = put(f.storage.as_ref(), "cameras/c/newer.chunk").await;
+        let store = crate::test_helpers::foreign_store(&f.storage).await;
+        let identities = StoreIdentities::new(vec![store.clone()]);
+        f.sweeper = f.sweeper.with_identities(identities);
+
+        assert!(matches!(
+            f.sweeper.sweep_once().await,
+            Err(RecordError::Storage(
+                falcon_storage::StorageError::StoreRefused { .. }
+            ))
+        ));
+        assert!(f.storage.head(&orphan).await.unwrap().is_some());
+
+        store.adopt().await.unwrap();
+        assert_eq!(f.sweeper.sweep_once().await.unwrap(), 1);
+        assert!(f.storage.head(&orphan).await.unwrap().is_none());
     }
 }

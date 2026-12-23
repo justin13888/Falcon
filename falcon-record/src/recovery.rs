@@ -7,6 +7,10 @@
 //! index rows past them, and seals what is left; a chunk with nothing left
 //! is deleted. Spool entries no open chunk names are dropped.
 //!
+//! Both compare the database with the store, so neither starts until every
+//! store footage is read from is verified (adr/0060): an unmounted store
+//! looks like one whose chunks were all lost.
+//!
 //! [`recover_open_chunks`] runs once, before any camera starts, so no
 //! recorder is appending to the chunks it reconciles.
 //! [`retry_unowned_chunks`] runs the same reconciliation periodically for
@@ -46,12 +50,20 @@ pub struct RecoveryReport {
 ///
 /// Runs before any writer starts, so no chunk is claimed and every spool
 /// entry no open chunk names is abandoned.
+///
+/// # Errors
+///
+/// When a store footage is read from is not verified, before anything is
+/// changed, or when the database or the spool fails.
 #[instrument(skip_all)]
 pub async fn recover_open_chunks(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
 ) -> Result<RecoveryReport, RecordError> {
+    // Checked here too, for the spool entries: a database restored from a
+    // backup does not name the chunks opened since.
+    media.identities().verify_for_recovery().await?;
     let mut report = reconcile_unowned(media, chunks, segments).await?;
 
     let open: std::collections::HashSet<String> = chunks
@@ -89,6 +101,11 @@ pub async fn recover_open_chunks(
 ///
 /// Claims are per process, so this must run only where one process writes
 /// every open chunk the database holds.
+///
+/// # Errors
+///
+/// When there is a chunk to reconcile and a store footage is read from is
+/// not verified, before anything is changed, or when the database fails.
 #[instrument(skip_all)]
 pub async fn retry_unowned_chunks(
     media: &ChunkStore,
@@ -118,6 +135,7 @@ async fn reconcile_unowned(
     let mut report = RecoveryReport::default();
     let mut skipped = std::collections::HashSet::new();
     let mut failed = 0u64;
+    let mut verified = false;
     loop {
         let limit = PAGE.saturating_add(u32::try_from(skipped.len()).unwrap_or(u32::MAX));
         let page = chunks.list_open(limit).await?;
@@ -132,6 +150,10 @@ async fn reconcile_unowned(
             if media.is_claimed(&chunk.storage_key) {
                 skipped.insert(chunk.storage_key);
                 continue;
+            }
+            if !verified {
+                media.identities().verify_for_recovery().await?;
+                verified = true;
             }
             if let Err(e) = recover_one(
                 media,
@@ -681,5 +703,36 @@ mod tests {
         );
         let spooled = f.media.spooled().await.unwrap();
         assert!(spooled.contains(&live) && spooled.contains(&starting));
+    }
+
+    /// Issue #72: over a store that is not the database's, an open chunk
+    /// whose object is absent keeps its rows, and a spool entry no row
+    /// names keeps its bytes, at boot and at runtime.
+    #[tokio::test]
+    async fn nothing_is_reconciled_against_a_store_that_does_not_match() {
+        let mut f = Fixture::new().await;
+        let lost = f.open("lost").await;
+        f.write(&lost, 0, 1, 64).await;
+        f.media.discard_spooled(&lost).await.unwrap();
+        let newer = StorageKey::new("c/newer.chunk").unwrap();
+        f.media.begin(&newer).await.unwrap();
+        let store = crate::test_helpers::foreign_store(&f.backend).await;
+        let identities = falcon_storage::StoreIdentities::new(vec![store.clone()]);
+        f.media = f.media.clone().with_identities(identities);
+
+        recover_open_chunks(&f.media, &f.chunks, &f.segments)
+            .await
+            .unwrap_err();
+        retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
+            .await
+            .unwrap_err();
+        let index = f.segments.list_for_chunk(lost.as_str()).await.unwrap();
+        assert_eq!(index.len(), 1);
+        assert!(f.chunks.get(lost.as_str()).await.unwrap().is_some());
+        assert_eq!(f.media.spooled().await.unwrap(), vec![newer]);
+
+        store.adopt().await.unwrap();
+        let report = f.recover().await;
+        assert_eq!((report.deleted, report.spool_discarded), (1, 1));
     }
 }
