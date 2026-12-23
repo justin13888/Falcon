@@ -49,7 +49,7 @@ pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
-pub use chunk::{ChunkRepo, SqlxChunkRepo, TierUsage};
+pub use chunk::{CameraWrites, ChunkRepo, SqlxChunkRepo, TierUsage};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};

@@ -349,7 +349,7 @@ impl RetentionSweeper {
             .saturating_add(ev.config.hysteresis_bytes);
         let mut evicted = 0usize;
         while evicted < EVICTION_PASS_CAP {
-            let batch = self.chunks.list_oldest_sealed(EVICTION_BATCH).await?;
+            let batch = self.chunks.list_eviction_candidates(EVICTION_BATCH).await?;
             if batch.is_empty() {
                 error!(
                     "disk below watermark but no evictable chunks remain \

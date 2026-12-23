@@ -733,10 +733,20 @@ impl ChunkRepo for WatchedChunks {
     async fn is_held(&self, key: &str) -> Result<bool, falcon_db::DbError> {
         self.inner.is_held(key).await
     }
-    async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+    async fn list_eviction_candidates(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
         Ok(self
-            .listed(self.inner.list_oldest_sealed(limit).await?)
+            .listed(self.inner.list_eviction_candidates(limit).await?)
             .await)
+    }
+    async fn sealed_bytes(&self) -> Result<u64, falcon_db::DbError> {
+        self.inner.sealed_bytes().await
+    }
+    async fn writes_between(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<falcon_db::CameraWrites>, falcon_db::DbError> {
+        self.inner.writes_between(after, until).await
     }
     async fn mark_motion_after(
         &self,
@@ -1301,11 +1311,21 @@ async fn nothing_is_deleted_from_a_store_that_does_not_match() {
     let store = crate::test_helpers::foreign_store(&e.f.storage).await;
     let identities = StoreIdentities::new(vec![store.clone()]);
     let sweeper = e.sweeper.with_identities(identities);
-    let before = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+    let before =
+        e.f.chunks
+            .list_eviction_candidates(100)
+            .await
+            .unwrap()
+            .len();
 
     sweeper.evict_if_pressured().await.unwrap_err();
     sweeper.sweep_once().await.unwrap_err();
-    let after = e.f.chunks.list_oldest_sealed(100).await.unwrap().len();
+    let after =
+        e.f.chunks
+            .list_eviction_candidates(100)
+            .await
+            .unwrap()
+            .len();
     assert_eq!(after, before);
 
     store.adopt().await.unwrap();

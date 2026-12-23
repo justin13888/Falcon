@@ -501,6 +501,13 @@ item's span is read from `review_items` at each check, never copied. The row
 an export job writes also sets `export_id` and `expires_at`, the end of the
 lease the job renews. `CHECK`s keep each pair together.
 
+### Migration 0022 — eviction order
+
+`0022_eviction_order.sql` (adr/0065, [stream/retention](../stream/retention.md))
+adds `idx_chunks_eviction`, a partial index of sealed chunks on whether the
+tier is `event`, then `ended_at`: the order a full store gives footage up in.
+`size_bytes` makes it covering for the total of stored footage.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

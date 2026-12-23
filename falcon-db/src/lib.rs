@@ -19,13 +19,13 @@ pub use repositories::{
     SqlxAlertRuleRepo, SqlxArmingRepo,
 };
 pub use repositories::{
-    ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter,
-    DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry, JournalPage, RecordingRepo,
-    Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SessionRepo,
-    SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
-    SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo, SqlxRecordingRepo,
-    SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
-    SystemEventRepo, TierUsage, UserChanges, UserRepo,
+    ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, CameraWrites, ChunkRepo,
+    DetectionFilter, DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry,
+    JournalPage, RecordingRepo, Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo,
+    SegmentWindow, SessionRepo, SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo,
+    SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo,
+    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo,
+    SqlxUserRepo, SystemEventRepo, TierUsage, UserChanges, UserRepo,
 };
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
