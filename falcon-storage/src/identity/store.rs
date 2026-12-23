@@ -72,6 +72,8 @@ pub struct StoreIdentity {
     role: StoreRole,
     backend: Arc<dyn Storage>,
     ledger: Arc<dyn StoreLedger>,
+    /// Every location configured beside this one.
+    configured: Vec<String>,
     status: RwLock<StoreStatus>,
     /// Serializes this process's checks.
     gate: Mutex<Gate>,
@@ -102,9 +104,20 @@ impl StoreIdentity {
             role,
             backend,
             ledger,
+            configured: Vec::new(),
             status: RwLock::new(StoreStatus::Unchecked),
             gate: Mutex::default(),
         }
+    }
+
+    /// Name every store location the configuration holds, this one's
+    /// included or not. A store recorded at one of them is still in use
+    /// there, so another carrying its marker is a copy, not the store moved.
+    #[must_use]
+    pub fn with_configured(mut self, mut locations: Vec<String>) -> Self {
+        locations.retain(|location| *location != self.location);
+        self.configured = locations;
+        self
     }
 
     #[must_use]
@@ -354,12 +367,18 @@ impl StoreIdentity {
                 }));
             }
             Some(expected) => expected,
-            // A location not seen before: a store that moved, if known.
-            None => self
-                .ledger
-                .get(marker.store_id)
-                .await?
-                .ok_or_else(|| self.refused(StoreMismatch::UnknownStore(marker.store_id)))?,
+            // A location not seen before: a store that moved, if known, or a
+            // copy of one still in use where it is recorded.
+            None => {
+                let moved =
+                    self.ledger.get(marker.store_id).await?.ok_or_else(|| {
+                        self.refused(StoreMismatch::UnknownStore(marker.store_id))
+                    })?;
+                if self.configured.contains(&moved.location) {
+                    return Err(self.refused(StoreMismatch::Copied(moved.location)));
+                }
+                moved
+            }
         };
         if marker.accounts_for(record.last_open) {
             return Ok(Compared::Known(record, whole));

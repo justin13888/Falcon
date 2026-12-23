@@ -115,7 +115,7 @@ pub(super) fn configured(
         .chain(storage.replicas.iter().map(with_role(StoreRole::Replica)))
     {
         let reached = super::backend(cfg, backend)?;
-        stores.extend(super::identity(backend, role, &reached, repos)?);
+        stores.extend(super::identity(cfg, backend, role, &reached, repos)?);
     }
     Ok(stores)
 }

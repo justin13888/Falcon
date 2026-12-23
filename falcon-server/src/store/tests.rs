@@ -30,7 +30,7 @@ async fn start(cfg: &FalconConfig) -> StoreStatus {
     let (pool, repos) = repos(cfg).await;
     let primary = &cfg.storage.primary;
     let reached = backend(cfg, primary).unwrap();
-    let store = identity(primary, StoreRole::Primary, &reached, &repos)
+    let store = identity(cfg, primary, StoreRole::Primary, &reached, &repos)
         .unwrap()
         .unwrap();
     StoreIdentities::new(vec![store.clone()]).check_all().await;
@@ -248,7 +248,10 @@ async fn a_copied_replica_does_not_displace_its_primary() {
         assert!(
             matches!(
                 found.as_slice(),
-                [StoreStatus::Verified, StoreStatus::Refused(_)]
+                [
+                    StoreStatus::Verified,
+                    StoreStatus::Refused(StoreMismatch::Copied(_))
+                ]
             ),
             "{found:?}"
         );
@@ -279,7 +282,10 @@ async fn a_primary_copied_from_a_kept_disk_is_adopted() {
     assert!(
         matches!(
             found.as_slice(),
-            [StoreStatus::Refused(_), StoreStatus::Verified]
+            [
+                StoreStatus::Refused(StoreMismatch::Copied(_)),
+                StoreStatus::Verified
+            ]
         ),
         "{found:?}"
     );

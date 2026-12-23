@@ -343,6 +343,42 @@ async fn an_abandoned_claim_holds_up_only_a_first_open() {
     assert_eq!(sequence(&ledger).await, 1);
 }
 
+/// A store copied to two new locations is followed at the primary, not at
+/// the replica, and the store at its old location stays unconfigured.
+#[tokio::test]
+async fn of_two_copies_the_primary_is_followed() {
+    let (old, ledger) = (Faulty::new(), ledger());
+    let recorded = store(StoreRole::Primary, &old, &ledger);
+    recorded.check().await.unwrap();
+    let mut copies = Vec::new();
+    for (location, role) in [
+        ("replica", StoreRole::Replica),
+        ("primary", StoreRole::Primary),
+    ] {
+        let copy = Faulty::new();
+        for slot in [marker::Slot::Main, marker::Slot::Copy] {
+            let key = slot.key().unwrap();
+            let body = old.get(&key).await.unwrap();
+            copy.put(&key, body, ContentType::octet_stream())
+                .await
+                .unwrap();
+        }
+        copies.push(Arc::new(
+            StoreIdentity::new(location.into(), role, copy, ledger.clone())
+                .with_configured(vec!["primary".into(), "replica".into()]),
+        ));
+    }
+    StoreIdentities::new(copies.clone()).check_all().await;
+    let statuses: Vec<_> = copies.iter().map(|copy| copy.status()).collect();
+    assert_eq!(
+        statuses,
+        [
+            StoreStatus::Refused(StoreMismatch::Copied("primary".into())),
+            StoreStatus::Verified
+        ]
+    );
+}
+
 /// Deletes depend on the primary alone; recovery on every store footage is
 /// read from; neither on a replica.
 #[tokio::test]

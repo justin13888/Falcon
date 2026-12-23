@@ -52,13 +52,15 @@ pub(super) async fn build_storage(
     let mut guarded =
         |role, cfg: &StorageBackendConfig| -> Result<Arc<dyn Storage>, StorageError> {
             let backend = crate::store::backend(config, cfg)?;
-            Ok(match crate::store::identity(cfg, role, &backend, repos)? {
-                Some(identity) => {
-                    identities.push(identity.clone());
-                    Arc::new(GuardedStorage::new(identity))
-                }
-                None => backend,
-            })
+            Ok(
+                match crate::store::identity(config, cfg, role, &backend, repos)? {
+                    Some(identity) => {
+                        identities.push(identity.clone());
+                        Arc::new(GuardedStorage::new(identity))
+                    }
+                    None => backend,
+                },
+            )
         };
     let primary = guarded(StoreRole::Primary, &config.storage.primary)?;
     let mut fallbacks = Vec::new();

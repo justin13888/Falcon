@@ -18,6 +18,7 @@ decision {
   "The server opens each store at its first successful check and again every hour it runs, so a database backup over an hour old is always told apart from the live one."
   "Stores are checked at startup, every minute, and before each pass of chunk recovery, retention, eviction and the orphan sweep."
   "A store with another database's id, an unknown or unexpected store id, a missing or unreadable marker, or an open the database does not hold is refused."
+  "A store found at a location the database does not know is followed there, unless the location it is recorded at is still configured: then it is a copy, and refused."
   "Writes to a refused store and deletes from it fail, `/readyz` fails its `stores` check with the cause, and the `storage:identity` health component degrades."
   "A refused store does not stop the server. The other stores keep recording, and open chunks stay in the spool until the store is verified or adopted."
   "Retention, eviction and the orphan sweep need the primary store verified at that moment; recovery needs the primary and every fallback. A store that does not answer keeps its verdict for writes and stops those passes."
@@ -27,6 +28,7 @@ decision {
 }
 consequences {
   "Restoring only the database or only the footage stops recording to that store until an operator runs `falcon store adopt`."
+  "A replica seeded by copying the primary, or a new primary copied from a disk kept as a replica, needs one `falcon store adopt`."
   "Adopting accepts the database as it is: the orphan sweep then deletes footage it does not list, after `storage.orphan_grace`."
   "A database restored from a backup under an hour old, with no restart or hourly open since, passes the check."
   "A store unmounted while Falcon runs can take writes for up to a minute, and one unmounted at the first start after upgrading is begun as new."
@@ -44,6 +46,11 @@ alternatives {
     option = "Compare the marker before every write and delete"
     rejectedBecause =
       "It adds a storage and a database round trip to each object; a check each minute and before each deleting pass bounds the exposure."
+  }
+  new {
+    option = "Follow a copied store when the location it is recorded at no longer holds its marker"
+    rejectedBecause =
+      "An unmounted primary would hand its record to its copied replica, and be refused once mounted again."
   }
   new {
     option = "Open stores only when the server starts"

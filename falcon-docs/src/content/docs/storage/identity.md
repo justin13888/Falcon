@@ -42,11 +42,16 @@ marker.
 | No marker where a store was open | refused: unmounted, wiped or replaced |
 | Another database's id | refused: another installation's store |
 | Another store's id than the location's | refused: swapped |
+| At a location the database does not know, the id of a store recorded at one still configured | refused: a copy |
 | A store id the database lacks, or a later open than the database's | refused: the database was restored from a backup |
 | An earlier open than the database's | refused: the store was restored from a backup |
 | Equal sequences, different ids | refused: two copies of the database |
 
-A store found at a location not configured before is followed there.
+A store found at a location the database does not know is followed there
+if its recorded location is no longer configured: the store moved. If that
+location is still configured, this one is a copy, such as a replica seeded
+by copying the primary. Run `falcon store adopt` on the copy once; it gets
+an id of its own.
 
 ### Effect of a refusal
 

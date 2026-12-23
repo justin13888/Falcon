@@ -50,6 +50,8 @@ pub enum StoreMismatch {
     UnknownStore(Uuid),
     #[error("it is store {found}, but store {expected} is recorded here: stores were swapped")]
     Swapped { expected: Uuid, found: Uuid },
+    #[error("it is a copy of the store at {0}, which is still configured")]
+    Copied(String),
     #[error(
         "the database is older than the store (open {database} against {store}): \
          the database was restored from a backup"
@@ -92,9 +94,17 @@ impl StoreIdentities {
     }
 
     /// Check every store. Outcomes are read back with
-    /// [`StoreIdentity::status`].
+    /// [`StoreIdentity::status`]. The primary goes first: when it and a
+    /// replica are both copies of a store at neither's location, the first
+    /// one checked is followed and the other refused.
     pub async fn check_all(&self) {
-        join_all(self.0.iter().map(|store| store.check())).await;
+        let (primary, others): (Vec<_>, Vec<_>) = self
+            .0
+            .iter()
+            .partition(|store| store.role() == StoreRole::Primary);
+        for stores in [primary, others] {
+            join_all(stores.into_iter().map(|store| store.check())).await;
+        }
     }
 
     /// Check the primary store before deleting footage by what the database
