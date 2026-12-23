@@ -100,6 +100,18 @@ struct Entry {
     cancelled: Arc<AtomicBool>,
 }
 
+impl Entry {
+    /// Record that the job ended as `state`, to be kept for `ttl`, and
+    /// count it under `outcome`.
+    fn close(&mut self, state: ExportState, outcome: &'static str, ttl: SignedDuration) {
+        let now = Timestamp::now();
+        counter!("falcon_export_jobs_total", "outcome" => outcome).increment(1);
+        self.job.state = state;
+        self.job.finished_at = Some(now);
+        self.job.expires_at = now.checked_add(ttl).ok();
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// Every known job; ids are UUIDv7, so this is submission order.
@@ -194,8 +206,12 @@ impl ExportQueue {
     /// The worker: runs queued jobs one at a time, and renews the holds of
     /// the unfinished ones, until `shutdown` completes, abandoning the job
     /// in progress.
+    ///
+    /// Run it again if it panics: it first fails the job the panic
+    /// interrupted, whose footage would otherwise stay held.
     pub async fn run(self: Arc<Self>, shutdown: impl Future<Output = ()>) {
         let jobs = async {
+            self.fail_interrupted().await;
             loop {
                 self.run_next().await;
             }
@@ -282,9 +298,30 @@ impl ExportQueue {
         self.release_hold(id).await;
     }
 
+    /// Fail every job an earlier [`Self::run`] left running, and let its
+    /// footage go. Not tried again: the scan that ended the worker once may
+    /// do so each time.
+    async fn fail_interrupted(&self) {
+        let interrupted: Vec<ExportId> = self
+            .state
+            .lock()
+            .jobs
+            .iter_mut()
+            .filter(|(_, e)| matches!(e.job.state, ExportState::Running { .. }))
+            .map(|(id, e)| {
+                error!(export_id = %id, "export job was interrupted");
+                let reason = "the export was interrupted".into();
+                e.close(ExportState::Failed { reason }, "failed", self.limits.ttl);
+                *id
+            })
+            .collect();
+        for id in interrupted {
+            self.release_hold(id).await;
+        }
+    }
+
     /// Record how job `id`'s scan ended.
     fn finish(&self, id: ExportId, outcome: Result<Option<Clip>, LiveError>) {
-        let now = Timestamp::now();
         let mut state = self.state.lock();
         // Removed while it ran: its owner no longer wants it.
         let Some(entry) = state.jobs.get_mut(&id) else {
@@ -312,10 +349,7 @@ impl ExportQueue {
                 )
             }
         };
-        counter!("falcon_export_jobs_total", "outcome" => label).increment(1);
-        entry.job.state = job_state;
-        entry.job.finished_at = Some(now);
-        entry.job.expires_at = now.checked_add(self.limits.ttl).ok();
+        entry.close(job_state, label, self.limits.ttl);
     }
 
     /// Queue job `id` and wake the worker; `None` when the queue filled up
