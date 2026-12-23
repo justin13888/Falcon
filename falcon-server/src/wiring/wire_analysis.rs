@@ -82,29 +82,14 @@ pub(crate) enum AnalysisSource {
     MainKeyframes,
 }
 
-/// How one camera chain is wired for analysis and the motion-gate pump.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ChainAnalysis {
-    pub(crate) source: AnalysisSource,
-    /// Whether the chain tees its main-stream keyframes into a
-    /// `KeyframeBroadcaster`: for main-keyframe analysis, for the
-    /// motion-gate pump, or both.
-    pub(crate) broadcaster: bool,
-}
-
-/// Plan a chain's analysis. `analysed`: a rig is running and the camera
+/// What a chain is analysed on. `analysed`: a rig is running and the camera
 /// opted into detection. `substream`: the camera's substream ingest was
-/// built. `motion_pump`: the camera gates recording on motion and the
-/// decode pump runs.
-pub(crate) fn chain_analysis(analysed: bool, substream: bool, motion_pump: bool) -> ChainAnalysis {
-    let source = match (analysed, substream) {
+/// built.
+pub(crate) fn analysis_source(analysed: bool, substream: bool) -> AnalysisSource {
+    match (analysed, substream) {
         (false, _) => AnalysisSource::None,
         (true, true) => AnalysisSource::Substream,
         (true, false) => AnalysisSource::MainKeyframes,
-    };
-    ChainAnalysis {
-        source,
-        broadcaster: motion_pump || source == AnalysisSource::MainKeyframes,
     }
 }
 

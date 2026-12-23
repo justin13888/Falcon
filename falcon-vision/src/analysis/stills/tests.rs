@@ -129,6 +129,8 @@ async fn a_new_size_an_earlier_clock_or_a_long_gap_starts_a_new_sheet() {
 }
 
 proptest! {
+    // Each case encodes its sheets.
+    #![proptest_config(ProptestConfig::with_cases(48))]
     /// Whatever times tiles come at, every one is in exactly one sheet, and
     /// a sheet's tile times rise, start at its start and end at its end.
     #[test]

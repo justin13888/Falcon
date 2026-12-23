@@ -67,13 +67,14 @@ heart of it — the implementation-selection matrix.
    `CameraRegistry::start` builds the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
    bus-listener task feeding it, ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
-   spawned on a child token. A teed camera gets **its own**
+   spawned on a child token. Every camera gets **its own**
    `KeyframeBroadcaster::for_camera(id, KEYFRAME_RING_CAPACITY = 128)`
    carrying a `cv:keyframes:{id}` `HealthSignal`, handed to the supervisor
    via `with_keyframe_broadcaster` — which installs `tee_keyframes` inside
-   the supervised chain ([stream/keyframes](../stream/keyframes.md)) —
-   **when the camera gates on motion, or is analysed with no
-   `substream_url`** (`chain_analysis`, adr/0011). A motion-gated camera
+   the supervised chain ([stream/keyframes](../stream/keyframes.md)). A
+   `snapshot-tap` task holds its latest keyframe in `Snapshots`
+   (`falcon-server/src/snapshots.rs`, adr/0064), decoded only when a
+   snapshot is asked for. A motion-gated camera
    also gets a forwarder task pumping its subscription into the motion
    gates' decode pump — motion gating is a decoded-keyframe consumer
    ([stream/keyframes](../stream/keyframes.md) "Two consumers") — and its
@@ -83,8 +84,8 @@ heart of it — the implementation-selection matrix.
    `cameras.*.detection_enabled`: its chain adds a `camera-analyzer` task
    fed by an `analysis-substream` task reading `substream_url`, or, with
    no substream, by an `analysis-keyframes` task reading the broadcaster.
-   A camera neither gated nor analysed records normally and is never
-   teed.
+   `analysis_source` picks which (adr/0011). A camera neither gated nor
+   analysed records normally and decodes nothing.
 9a. **A camera that cannot start does not stop the server.** Its row is
    marked `unhealthy` with the reason, and the reconciler leaves it until
    its revision changes.
@@ -276,7 +277,7 @@ deviation):
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
-| Keyframe tee | a motion-gated camera, or an analysed one with no `substream_url` (`chain_analysis`) | `tee_keyframes` wrapping the camera's frame stream, feeding its `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a gated camera's forwarder task feeds the decode pump's bounded channel and a keyframe-analysed camera's `analysis-keyframes` task feeds its analyzer, so teed cameras join and leave at runtime |
+| Keyframe tee | every camera | `tee_keyframes` wrapping the camera's frame stream, feeding its `KeyframeBroadcaster` | — | as designed: each camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; its `snapshot-tap` task holds the latest keyframe, a gated camera's forwarder task feeds the decode pump's bounded channel and a keyframe-analysed camera's `analysis-keyframes` task feeds its analyzer, so cameras join and leave at runtime |
 | Motion gate | the camera's stored recording settings | `LumaDeltaGate` when some mode is `motion` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` otherwise | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decoder's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the decoder cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model ([cv/audio](../cv/audio.md#stubaudioclassifier)); **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | as designed: `build_audio_rig` returns `None` with audio off (no classifier, no frame channel, no ingest audio, no tee, no task); enabled, `select_audio_classifier` runs `ModelStore::ensure` — present ⇒ `OrtYamnetClassifier` (threshold from `audio.confidence_threshold`), `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts. The rig's channel feeds one supervised `audio-analyzer` task fed by every chain's `tee_audio`; `audio.trigger_recording` wires the analyzer's `RecordingTrigger` to the `MotionGateDirectory`'s `force_open` ([stream/recording](../stream/recording.md) "Audio-triggered force-open") |
 | Keyframe decoder | always | `OpenH264Decoder` (CPU, H.264 only) — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |

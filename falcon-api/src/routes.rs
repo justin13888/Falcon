@@ -19,6 +19,7 @@ mod me;
 mod recordings;
 mod review;
 mod settings;
+mod stills;
 mod stream;
 mod system;
 mod users;
@@ -200,6 +201,11 @@ pub(crate) fn router() -> Router<Api> {
                 .mount(kynos::routes![
                     system::camera_health,
                     system::storage_health
+                ])
+                .mount(kynos::routes![
+                    stills::list_stills,
+                    stills::still_image,
+                    stills::camera_snapshot,
                 ]),
         )
         .mount(kynos::routes![system::version])

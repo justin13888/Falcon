@@ -8,10 +8,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{AlertNotifier, CameraId, CameraStats, ClipExporter, RuntimeSettings};
+use bytes::Bytes;
+use falcon_core::{
+    AlertNotifier, CameraId, CameraStats, ClipExporter, RuntimeSettings, StillStore,
+};
 use falcon_db::Repositories;
 use falcon_storage::{CredentialSealer, DiskMonitor};
 use falcon_vision::FaceMatcher;
+use jiff::Timestamp;
 use kynos::di::Provides;
 use kynos::security::Authenticates;
 use tokio_util::sync::CancellationToken;
@@ -80,6 +84,46 @@ impl SettingsLifecycle for NoopCameraLifecycle {
     }
 }
 
+/// A frame of a camera's main stream, as a JPEG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub jpeg: Bytes,
+    /// When the frame was received.
+    pub captured_at: Timestamp,
+}
+
+/// Why a camera's snapshot could not be made. The message reaches the
+/// client as the problem's `detail`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("the camera is not running or has sent no keyframe recently")]
+    NoKeyframe,
+    #[error("other snapshots are being made; try again shortly")]
+    Busy,
+    /// Named by its codec: Falcon decodes only H.264 (adr/0013).
+    #[error(
+        "the camera's main stream is {0}, and snapshots are made only of H.264; \
+         with an H.264 substream_url and detection on, /api/stills has its stills"
+    )]
+    UnsupportedCodec(&'static str),
+    #[error("the main stream's latest keyframe could not be decoded")]
+    Undecodable,
+}
+
+/// Makes a JPEG of a camera's main stream when asked (adr/0064).
+#[async_trait]
+pub trait SnapshotSource: Send + Sync {
+    /// The camera's latest main-stream keyframe, masked, at full size.
+    async fn snapshot(&self, camera_id: CameraId) -> Result<Snapshot, SnapshotError>;
+}
+
+#[async_trait]
+impl SnapshotSource for NoopCameraLifecycle {
+    async fn snapshot(&self, _camera_id: CameraId) -> Result<Snapshot, SnapshotError> {
+        Err(SnapshotError::NoKeyframe)
+    }
+}
+
 /// The disks footage is stored on.
 #[derive(Debug, Clone)]
 pub struct StorageDisks {
@@ -115,6 +159,10 @@ pub struct ApiContext {
     pub alerts: Arc<dyn AlertNotifier>,
     /// What each running camera is doing (adr/0060).
     pub camera_stats: CameraStats,
+    /// Reads the still frames analysis stored (adr/0064).
+    pub stills: Arc<dyn StillStore>,
+    /// Makes snapshots of the main streams of running cameras.
+    pub snapshots: Arc<dyn SnapshotSource>,
     /// `None` when no storage backend is a filesystem.
     pub disks: Option<StorageDisks>,
     /// Cancelled at shutdown; ends every open event stream so the host's

@@ -106,7 +106,9 @@ disk drops stills (`falcon_vision_stills_dropped_total`) and never delays
 analysis. They are sealed like footage and deleted by
 [retention](../stream/retention.md#still-frames).
 
-A camera without detection, or whose analysed stream is H.265, has none.
+A camera without detection, or whose analysed stream is H.265, has none. Its
+main stream can still be shown
+[on demand](../api/http.md#still-frames-adr0064) if that is H.264.
 
 ## Design
 

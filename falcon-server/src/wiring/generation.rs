@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
+use crate::snapshots::Snapshots;
 use crate::stills::MediaStills;
 
 /// What every generation is built over and what outlives each one.
@@ -182,6 +183,7 @@ impl Generation {
             )?)),
             None => None,
         };
+        let snapshots = Arc::new(Snapshots::new(clock.clone()));
         let cv_cleanup = Arc::new(wire_motion::CameraCleanupHooks::default());
         let registry = CameraRegistry::new(CameraRegistryDeps {
             repos: repos.clone(),
@@ -200,6 +202,7 @@ impl Generation {
             cv_cleanup: cv_cleanup.clone(),
             recording_cursors: recording_cursors.clone(),
             stats: camera_stats.clone(),
+            snapshots: snapshots.clone(),
         });
 
         let cv_shared = wire_vision::CvShared {
@@ -265,6 +268,8 @@ impl Generation {
             exports: exports.clone(),
             alerts: alerts.clone(),
             camera_stats,
+            stills,
+            snapshots,
             disks: wire_storage::storage_disks(config, disk_monitor),
             shutdown: scope,
         })

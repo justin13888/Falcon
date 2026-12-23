@@ -58,32 +58,15 @@ fn only_video_frames_become_units() {
     assert!(unit_from_frame(frame(FrameKind::Audio(AudioCodec::Aac))).is_none());
 }
 
-/// Every combination: an analysed camera reads its substream when it has
-/// one and its main-stream keyframes otherwise, and a keyframe broadcaster
-/// exists exactly when keyframe analysis or the motion-gate pump reads it.
+/// An analysed camera reads its substream when it has one and its
+/// main-stream keyframes otherwise.
 #[test]
 fn each_chain_reads_analysis_from_the_right_stream() {
     use AnalysisSource::{MainKeyframes, None, Substream};
-    for analysed in [false, true] {
-        for substream in [false, true] {
-            for pump in [false, true] {
-                let plan = chain_analysis(analysed, substream, pump);
-                let source = match (analysed, substream) {
-                    (false, _) => None,
-                    (true, true) => Substream,
-                    (true, false) => MainKeyframes,
-                };
-                assert_eq!(
-                    plan,
-                    ChainAnalysis {
-                        source,
-                        broadcaster: pump || source == MainKeyframes,
-                    },
-                    "analysed {analysed}, substream {substream}, pump {pump}"
-                );
-            }
-        }
-    }
+    assert_eq!(analysis_source(false, false), None);
+    assert_eq!(analysis_source(false, true), None);
+    assert_eq!(analysis_source(true, true), Substream);
+    assert_eq!(analysis_source(true, false), MainKeyframes);
 }
 
 /// Detects nothing; the test below never reaches inference.

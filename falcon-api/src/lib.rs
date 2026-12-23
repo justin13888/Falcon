@@ -30,7 +30,7 @@ pub use auth::{
 };
 pub use context::{
     Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCameraLifecycle, SettingsLifecycle,
-    StorageDisks,
+    Snapshot, SnapshotError, SnapshotSource, StorageDisks,
 };
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::{ApiError, PROBLEM_BASE};
@@ -55,7 +55,7 @@ pub use types::*;
 /// the build: bump it when `openapi.json` changes, by semver on the
 /// contract. A release that leaves the API untouched leaves it alone, and the
 /// committed document stays byte-identical.
-pub const API_VERSION: &str = "0.6.0";
+pub const API_VERSION: &str = "0.7.0";
 
 /// Every operation, with the document's metadata.
 #[must_use]
