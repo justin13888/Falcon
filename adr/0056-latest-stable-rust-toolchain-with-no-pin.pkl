@@ -12,7 +12,7 @@ context {
 decision {
   "`rust-toolchain.toml` names `channel = \"stable\"` and no version; it is the one place the compiler is selected."
   "`rust-version` in the root `Cargo.toml` is the floor the workspace supports, not a pin; it is raised only when the code needs a newer release."
-  "The image builds on `cargo-chef:latest-rust-1` and then installs the toolchain `rust-toolchain.toml` names, before any dependency is compiled."
+  "The image builds on `cargo-chef:latest-rust-1-bookworm`, whose Debian suite is the distroless runtime's so the binary finds its glibc, and then installs the toolchain `rust-toolchain.toml` names, before any dependency is compiled."
   "CI runs a bare `rustup toolchain install`, never `rustup show active-toolchain ||` before it, because that accepts whatever stable the runner image preinstalled."
   "Whatever a new release breaks is fixed in this repository when it lands, not avoided by pinning the previous one."
   "No nightly feature is used anywhere in the workspace."

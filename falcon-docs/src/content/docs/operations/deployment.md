@@ -18,7 +18,7 @@ the container image, the compose deployment, and the development stack.
 
 The workspace builds on **the latest stable Rust**, edition 2024,
 resolver 3. `rust-toolchain.toml` names `channel = "stable"`, so CI
-and the Dockerfile (`cargo-chef:latest-rust-1`) pick up a new release with
+and the Dockerfile (`cargo-chef:latest-rust-1-bookworm`) pick up a new release with
 no bump anywhere, and a local checkout does at its next `rustup update`;
 whatever a new release breaks is fixed in-repo when it lands. The
 manifest's `rust-version` (currently `1.100`) is only a floor (D3).
@@ -159,7 +159,7 @@ compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1` | installs `nasm`, copies `rust-toolchain.toml`, installs the latest stable it names |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1-bookworm` | installs `nasm`, copies `rust-toolchain.toml`, installs the latest stable it names |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
@@ -179,6 +179,10 @@ treats a missing nasm as non-fatal — without it the image silently ships the
 pure-C decoder, a decode-throughput regression that no build error would
 surface. Putting it in the base means no descendant can compile openh264
 without it.
+
+The base tag names the Debian suite, and it is the runtime's
+(`cc-debian12`, bookworm): a binary linked against a newer glibc than the
+runtime carries does not start.
 
 A `.dockerignore` excludes `target/` from the build context for the same
 correctness reason: a host `target/` copied in by `COPY . .` would land on
@@ -621,7 +625,7 @@ image.
   a release line and ship no development services.
 - **D3 — Latest stable toolchain, no pin** (adr/0056).
   `rust-toolchain.toml` names `stable` and the Dockerfile builds on
-  `cargo-chef:latest-rust-1`; `rust-version` in the manifest is only the
+  `cargo-chef:latest-rust-1-bookworm`; `rust-version` in the manifest is only the
   floor. A new lint or diagnostic that breaks the build is fixed in-repo
   when the release lands. No nightly features are used anywhere in the
   workspace.
