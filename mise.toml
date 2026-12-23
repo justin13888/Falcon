@@ -1,5 +1,5 @@
 # Task interface for the Falcon workspace (see CLAUDE.md and
-# docs/operations/deployment.md). rust-toolchain.toml pins the compiler;
+# docs/operations/deployment.md). rust-toolchain.toml selects the compiler;
 # mise pins the auxiliary cargo tooling the tasks depend on.
 
 [tools]

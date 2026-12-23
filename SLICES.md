@@ -235,7 +235,7 @@ them the intervening work had already satisfied.
 ### S27: Pin the toolchain to stable
 - [x] **Docs:** operations/deployment.md V1
 - **Files:** `rust-toolchain.toml`
-- **Change:** `channel = "1.90"` (stable, matching `rust-version` and the Dockerfile) instead of undated `nightly`. (Originally landed as 1.85, then 1.90; superseded by `channel = "stable"` with no pin, operations/deployment.md D3.)
+- **Change:** `channel = "1.90"` (stable, matching `rust-version` and the Dockerfile) instead of undated `nightly`. (Originally landed as 1.85, then 1.90; superseded by `channel = "stable"` with no pin, adr/0056.)
 - **Depends on:** — (run `cargo build --workspace` first to confirm nothing needs nightly)
 - **Verify:** Clean `cargo build --workspace && cargo test --workspace` on the pinned stable; Docker image builds.
 

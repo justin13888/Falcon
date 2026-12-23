@@ -17,11 +17,11 @@ the container image, the compose deployment, and the development stack.
 ### Toolchain
 
 The workspace builds on **the latest stable Rust**, edition 2024,
-resolver 3. `rust-toolchain.toml` names `channel = "stable"`, so local
-builds, CI, and the Dockerfile (`cargo-chef:latest-rust-1`) all pick up a
-new release with no bump anywhere; whatever a new release breaks is fixed
-in-repo when it lands. The manifest's `rust-version` (currently `1.100`)
-is only a floor (D3).
+resolver 3. `rust-toolchain.toml` names `channel = "stable"`, so CI
+and the Dockerfile (`cargo-chef:latest-rust-1`) pick up a new release with
+no bump anywhere, and a local checkout does at its next `rustup update`;
+whatever a new release breaks is fixed in-repo when it lands. The
+manifest's `rust-version` (currently `1.100`) is only a floor (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -619,15 +619,12 @@ image.
   integration paths locally. The deployments are `deploy/compose.yaml`
   and the Helm chart (adr/0041), which pin their infrastructure images to
   a release line and ship no development services.
-- **D3 — Latest stable toolchain, no pin.** `rust-toolchain.toml` names
-  `stable` and the Dockerfile builds on `cargo-chef:latest-rust-1`, so
-  every environment compiles with the newest stable release and nothing is
-  bumped by hand. Rust 1.x is forward-compatible; a new lint or diagnostic
-  that breaks the build is fixed in-repo when the release lands.
-  `rust-version` in the manifest is only the floor. No nightly features
-  are used anywhere in the workspace. Rejected: an exact pin (needs a
-  manual three-file bump every six weeks and holds back new syntax, lints
-  and compiler performance); nightly channel (time-dependent builds).
+- **D3 — Latest stable toolchain, no pin** (adr/0056).
+  `rust-toolchain.toml` names `stable` and the Dockerfile builds on
+  `cargo-chef:latest-rust-1`; `rust-version` in the manifest is only the
+  floor. A new lint or diagnostic that breaks the build is fixed in-repo
+  when the release lands. No nightly features are used anywhere in the
+  workspace.
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
