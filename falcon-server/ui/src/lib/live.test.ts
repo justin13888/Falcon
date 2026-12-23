@@ -3,7 +3,7 @@
 // records what it was given, and a stubbed API that numbers its tokens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { playLive, renewalDelay, withToken } from "./live";
+import { MAX_RESTARTS, freshVodUrl, playLive, playRecorded, renewalDelay, withToken } from "./live";
 
 const ORIGIN = "https://nvr.example";
 const TOKEN_LIFE_MS = 600_000;
@@ -219,5 +219,112 @@ describe("playLive", () => {
     video.dispatchEvent(new Event("error"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(video.src).toBe("/streams/cam/live/sub/master.m3u8?token=t2");
+  });
+});
+
+describe("playRecorded", () => {
+  const RENEW = "POST /api/cameras/cam/stream-token";
+  const VOD = "https://nvr.example/streams/cam/vod.m3u8?start=a&end=b&token=old";
+  let gaveUp = 0;
+  const start = async () => {
+    gaveUp = 0;
+    stop = playRecorded(element(), "cam", VOD, () => gaveUp++);
+    await settle();
+  };
+
+  it("opens with a token issued now, from the start of the window", async () => {
+    video.currentTime = 77; // Left by the footage shown before.
+    await start();
+    expect(calls).toEqual([RENEW]);
+    expect(newest().source).toBe("/streams/cam/vod.m3u8?start=a&end=b&token=t1");
+    expect(newest().config.startPosition).toBeUndefined();
+    expect(video.paused).toBe(true);
+  });
+
+  it("goes on where it stopped, with a new token", async () => {
+    await start();
+    void video.play();
+    video.currentTime = 1234.5;
+    newest().fail();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(running()).toEqual([newest()]);
+    expect(newest().request("a.m4s")).toBe("a.m4s?token=t2");
+    expect(newest().config.startPosition).toBe(1234.5);
+    expect(video.paused).toBe(false);
+  });
+
+  it("stays paused where the viewer paused it", async () => {
+    await start();
+    video.currentTime = 60;
+    newest().fail();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(video.currentTime).toBe(60);
+    expect(video.paused).toBe(true);
+  });
+
+  it("starts where the viewer sought before it had media", async () => {
+    await start();
+    newest().fail();
+    video.currentTime = 90;
+    void video.play();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(newest().config.startPosition).toBe(90);
+    expect(video.paused).toBe(false);
+  });
+
+  it("gives up on footage that never loads, waiting longer each time", async () => {
+    await start();
+    for (let restart = 0; restart < MAX_RESTARTS; restart++) {
+      newest().fail();
+      const delay = 2_000 * 2 ** restart;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(running()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(running()).toHaveLength(1);
+    }
+    expect(gaveUp).toBe(0);
+    newest().fail();
+    expect(gaveUp).toBe(1);
+    await vi.advanceTimersByTimeAsync(3 * TOKEN_LIFE_MS);
+    expect(FakeHls.players).toHaveLength(MAX_RESTARTS + 1);
+    expect(running()).toEqual([]);
+  });
+
+  it("gives up as well when no token can be had", async () => {
+    up = false;
+    await start();
+    await vi.advanceTimersByTimeAsync(3 * TOKEN_LIFE_MS);
+    expect(gaveUp).toBe(1);
+    expect(calls).toHaveLength(MAX_RESTARTS + 1);
+  });
+
+  it("does not add up failures that playback got past", async () => {
+    await start();
+    for (let hour = 1; hour <= 3 * MAX_RESTARTS; hour++) {
+      video.currentTime = hour * 3600;
+      newest().fail();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(newest().config.startPosition).toBe(hour * 3600);
+    }
+    expect(gaveUp).toBe(0);
+  });
+
+  it("goes on where it stopped in the browser's own player too", async () => {
+    FakeHls.supported = false;
+    await start();
+    video.currentTime = 300;
+    video.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(video.src).toBe("/streams/cam/vod.m3u8?start=a&end=b&token=t2");
+    expect(video.currentTime).toBe(300);
+  });
+});
+
+describe("freshVodUrl", () => {
+  it("replaces the token the timeline came with by one issued now", async () => {
+    const url = "/streams/cam/vod.m3u8?start=a&end=b&token=old";
+    await expect(freshVodUrl("cam", url)).resolves.toBe(url.replace("old", "t1"));
+    up = false;
+    await expect(freshVodUrl("cam", url)).rejects.toThrow("HTTP 503");
   });
 });
