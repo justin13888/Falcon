@@ -1,4 +1,4 @@
-//! Retention sweeper (adr/0065): tiers each camera's sealed chunks by its
+//! Retention sweeper (adr/0066): tiers each camera's sealed chunks by its
 //! recording settings, deletes whole chunks whose tier's day window has
 //! passed, and enforces each camera's byte quota; plus the eviction loop
 //! (`eviction`) that keeps recording alive when the store fills up. Only
@@ -7,6 +7,7 @@
 
 mod eviction;
 mod policies;
+mod stills;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use falcon_core::{CameraId, RecordingMode, RecordingSettings};
-use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo};
+use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo, StillRepo};
 use falcon_storage::{Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
@@ -103,6 +104,8 @@ pub struct SweepReport {
     /// Non-event chunks found to overlap a review item at expiry or under
     /// the quota and kept as event footage instead.
     pub promoted: usize,
+    /// Still frames deleted (adr/0065).
+    pub stills: usize,
 }
 
 pub struct RetentionSweeper {
@@ -111,6 +114,7 @@ pub struct RetentionSweeper {
     storage: Arc<dyn Storage>,
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
+    stills: Option<Arc<dyn StillRepo>>,
     /// What eviction keeps room under; none, and it never runs.
     limits: Vec<StoreLimit>,
     /// The stores behind `storage`, checked before each deleting pass.
@@ -200,6 +204,7 @@ impl RetentionSweeper {
             storage,
             chunks,
             reviews,
+            stills: None,
             limits: Vec::new(),
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
@@ -211,6 +216,13 @@ impl RetentionSweeper {
     #[must_use]
     pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
         self.identities = identities;
+        self
+    }
+
+    /// Sweep the cameras' still frames too (adr/0065).
+    #[must_use]
+    pub fn with_stills(mut self, stills: Arc<dyn StillRepo>) -> Self {
+        self.stills = Some(stills);
         self
     }
 
@@ -285,11 +297,15 @@ impl RetentionSweeper {
             self.sweep_camera(*camera_id, settings, now, &mut budget, &mut report)
                 .await?;
         }
-        if report.deleted > 0 || report.tiered > 0 {
+        if let Some(stills) = &self.stills {
+            report.stills = self.sweep_stills(stills.as_ref(), &cameras, now).await?;
+        }
+        if report.deleted > 0 || report.tiered > 0 || report.stills > 0 {
             info!(
                 tiered = report.tiered,
                 deleted = report.deleted,
                 promoted = report.promoted,
+                stills = report.stills,
                 "retention sweep complete"
             );
         } else {

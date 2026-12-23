@@ -154,10 +154,10 @@ the proxies that actually front the process
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
 | `orphan_sweep_interval` | `6h` | interval between passes after the initial post-boot pass |
 | `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
-| `disk_evict_enabled` | `true` | disk eviction: with less free space on the primary backend's disk than `evict_horizon` of recording, or than `disk_min_free_bytes`, delete the oldest footage, event footage last — overriding every camera's `recording` settings, but never a retention hold; loud via the `storage:disk` health component and the `footage_evicted` event ([stream/retention](stream/retention.md), adr/0065). `false` = the disk goes on filling |
+| `disk_evict_enabled` | `true` | disk eviction: with less free space on the primary backend's disk than `evict_horizon` of recording, or than `disk_min_free_bytes`, delete the oldest footage, event footage last — overriding every camera's `recording` settings, but never a retention hold; loud via the `storage:disk` health component and the `footage_evicted` event ([stream/retention](stream/retention.md), adr/0066). `false` = the disk goes on filling |
 | `evict_horizon` | `1h` | how long recording must be able to go on, at the rate the cameras write now, in the space eviction keeps free; never more than half of what footage can use. `0s` = only `disk_min_free_bytes` |
 | `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | how far past the point it starts at eviction goes on; at most a tenth of `store_quota_bytes` for the quota |
-| `store_quota_bytes` | `0` (none) | the most footage all cameras together may keep, for object storage, which reports no free space: eviction treats what is left of it as free space, whatever `disk_evict_enabled` says. Counts footage only, not database snapshots or replicas |
+| `store_quota_bytes` | `0` (none) | the most footage all cameras together may keep, for object storage, which reports no free space: eviction treats what is left of it as free space, whatever `disk_evict_enabled` says. Counts footage only, not still frames, database snapshots or replicas |
 
 `[storage.snapshots]`: sealed snapshots of a SQLite database, taken only while
 a replica is configured

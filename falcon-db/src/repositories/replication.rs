@@ -122,10 +122,10 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     /// a new target, or one whose store was replaced. `None` until the store
     /// has been opened (adr/0061).
     async fn backfill_due(&self, target: &str) -> Result<Option<Uuid>, DbError>;
-    /// Owe `target` a copy of the next `limit` sealed chunks after `after`
-    /// in key order, skipping those it is already owed something for.
+    /// Owe `target` a copy of the next `limit` sealed chunks and still
+    /// frames after `after` in key order, skipping those it is already owed something for.
     /// Returns the last key looked at, or `None` when there was none.
-    async fn backfill_chunks(
+    async fn backfill_media(
         &self,
         target: &str,
         after: &str,
@@ -137,6 +137,9 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     /// The next `limit` sealed chunks after `after` in key order, with their
     /// sizes: what a target must hold.
     async fn sealed_chunks(&self, after: &str, limit: u32) -> Result<Vec<(String, u64)>, DbError>;
+    /// The keys of the next `limit` still frames after `after`, in order.
+    /// Their rows hold the JPEG's size, not the stored object's.
+    async fn stills(&self, after: &str, limit: u32) -> Result<Vec<String>, DbError>;
     /// Every recording's stored init segment.
     async fn init_segments(&self) -> Result<Vec<String>, DbError>;
     /// When the newest chunk, sealed or open, began.
@@ -383,7 +386,7 @@ impl ReplicationRepo for SqlxReplicationRepo {
     }
 
     #[instrument(skip(self))]
-    async fn backfill_chunks(
+    async fn backfill_media(
         &self,
         target: &str,
         after: &str,
@@ -391,8 +394,18 @@ impl ReplicationRepo for SqlxReplicationRepo {
         now: Timestamp,
     ) -> Result<Option<String>, DbError> {
         let last: Option<String> = on_pool!(self.pool, |p| sqlx::query_scalar(
+            // Each table's page is cut on its own index before they merge.
             "SELECT MAX(storage_key) FROM (
-                 SELECT storage_key FROM chunks WHERE state = 'sealed' AND storage_key > $1
+                 SELECT storage_key FROM (
+                     SELECT storage_key FROM chunks
+                     WHERE state = 'sealed' AND storage_key > $1
+                     ORDER BY storage_key LIMIT $2
+                 ) AS chunk_page
+                 UNION ALL
+                 SELECT storage_key FROM (
+                     SELECT storage_key FROM stills WHERE storage_key > $1
+                     ORDER BY storage_key LIMIT $2
+                 ) AS still_page
                  ORDER BY storage_key LIMIT $2
              ) AS page"
         )
@@ -406,8 +419,12 @@ impl ReplicationRepo for SqlxReplicationRepo {
         on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO replication_tasks
                  (target, storage_key, op, backfill, queued_at, next_attempt_at)
-             SELECT $1, storage_key, 'copy', $2, $3, $3 FROM chunks
-             WHERE state = 'sealed' AND storage_key > $4 AND storage_key <= $5
+             SELECT $1, storage_key, 'copy', $2, $3, $3 FROM (
+                 SELECT storage_key FROM chunks WHERE state = 'sealed'
+                 UNION ALL
+                 SELECT storage_key FROM stills
+             ) AS stored
+             WHERE storage_key > $4 AND storage_key <= $5
              ON CONFLICT (target, storage_key) DO NOTHING"
         )
         .bind(target)
@@ -447,6 +464,18 @@ impl ReplicationRepo for SqlxReplicationRepo {
         .iter()
         .map(row_to_object)
         .collect())
+    }
+
+    #[instrument(skip(self))]
+    async fn stills(&self, after: &str, limit: u32) -> Result<Vec<String>, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query_scalar(
+            "SELECT storage_key FROM stills
+             WHERE storage_key > $1 ORDER BY storage_key LIMIT $2"
+        )
+        .bind(after)
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?))
     }
 
     #[instrument(skip(self))]
@@ -515,13 +544,14 @@ fn row_to_task(row: &impl DbRow) -> Result<ReplicationTask, DbError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use falcon_core::{CameraId, CameraState, RecordingId};
+    use falcon_core::{CameraId, CameraState, RecordingId, StillId, StillKind, StillRow};
     use jiff::SignedDuration;
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
     use crate::repositories::chunk::{ChunkRepo, SqlxChunkRepo};
     use crate::repositories::recording::{RecordingRepo, SqlxRecordingRepo};
+    use crate::repositories::still::{SqlxStillRepo, StillRepo};
     use crate::repositories::store_identity::{
         SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow,
     };
@@ -738,6 +768,7 @@ mod tests {
     async fn a_backfill_covers_each_store_once(pool: Pool) {
         let keys = footage(&pool, 3).await;
         let repo = repo(pool.clone(), &["a"]).await;
+        let stills = SqlxStillRepo::new(pool.clone());
         let stores = SqlxStoreIdentityRepo::new(pool);
         assert_eq!(repo.backfill_due("a").await.unwrap(), None);
         let claim = Uuid::now_v7();
@@ -754,14 +785,23 @@ mod tests {
         repo.enqueue(&keys[1], ReplicationOp::Delete, at(0))
             .await
             .unwrap();
-        let page = repo.backfill_chunks("a", "", 2, at(1)).await.unwrap();
+        let page = repo.backfill_media("a", "", 2, at(1)).await.unwrap();
         assert_eq!(page.as_deref(), Some(keys[1].as_str()));
-        let page = repo.backfill_chunks("a", &keys[1], 2, at(1)).await.unwrap();
+        let page = repo.backfill_media("a", &keys[1], 2, at(1)).await.unwrap();
         assert_eq!(page.as_deref(), Some(keys[2].as_str()));
-        let page = repo.backfill_chunks("a", &keys[2], 2, at(1)).await.unwrap();
+        let page = repo.backfill_media("a", &keys[2], 2, at(1)).await.unwrap();
         assert_eq!(page, None);
         let status = repo.status("a").await.unwrap();
         assert_eq!((status.copies, status.deletes), (2, 1));
+
+        // Stills page with the chunks, in one key order.
+        let old = still(&stills, "chunk-1b").await;
+        let last = still(&stills, "still-9").await;
+        let page = repo.backfill_media("a", &keys[1], 1, at(1)).await.unwrap();
+        assert_eq!(page.as_deref(), Some(old.as_str()));
+        let page = repo.backfill_media("a", &old, 9, at(1)).await.unwrap();
+        assert_eq!(page.as_deref(), Some(last.as_str()));
+        assert_eq!(repo.status("a").await.unwrap().copies, 4);
 
         repo.finish_backfill("a", first).await.unwrap();
         assert_eq!(repo.backfill_due("a").await.unwrap(), None);
@@ -770,6 +810,26 @@ mod tests {
         stores.replace("a", second, claim).await.unwrap();
         assert!(stores.complete_open(second, claim, open(1)).await.unwrap());
         assert_eq!(repo.backfill_due("a").await.unwrap(), Some(second));
+    }
+
+    /// A still frame stored under `key`.
+    async fn still(stills: &SqlxStillRepo, key: &str) -> String {
+        let row = StillRow {
+            id: StillId::new(),
+            camera_id: CameraId::new(),
+            kind: StillKind::Snapshot,
+            review_item_id: None,
+            label: None,
+            started_at: at(0),
+            ended_at: at(0),
+            width: 1,
+            height: 1,
+            tiles: None,
+            storage_key: key.into(),
+            size_bytes: 7,
+        };
+        stills.insert(&row).await.unwrap();
+        row.storage_key
     }
 
     async fn stored_objects_are_listed_in_pages(pool: Pool) {
@@ -782,5 +842,12 @@ mod tests {
         let rest = repo.sealed_chunks(&keys[1], 2).await.unwrap();
         assert_eq!(rest, [(keys[2].clone(), 3)]);
         assert_eq!(repo.init_segments().await.unwrap(), ["init"]);
+
+        let stills = SqlxStillRepo::new(pool);
+        for key in ["s1", "s2", "s3"] {
+            still(&stills, key).await;
+        }
+        assert_eq!(repo.stills("", 2).await.unwrap(), ["s1", "s2"]);
+        assert_eq!(repo.stills("s2", 2).await.unwrap(), ["s3"]);
     }
 }

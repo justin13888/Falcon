@@ -58,32 +58,15 @@ fn only_video_frames_become_units() {
     assert!(unit_from_frame(frame(FrameKind::Audio(AudioCodec::Aac))).is_none());
 }
 
-/// Every combination: an analysed camera reads its substream when it has
-/// one and its main-stream keyframes otherwise, and a keyframe broadcaster
-/// exists exactly when keyframe analysis or the motion-gate pump reads it.
+/// An analysed camera reads its substream when it has one and its
+/// main-stream keyframes otherwise.
 #[test]
 fn each_chain_reads_analysis_from_the_right_stream() {
     use AnalysisSource::{MainKeyframes, None, Substream};
-    for analysed in [false, true] {
-        for substream in [false, true] {
-            for pump in [false, true] {
-                let plan = chain_analysis(analysed, substream, pump);
-                let source = match (analysed, substream) {
-                    (false, _) => None,
-                    (true, true) => Substream,
-                    (true, false) => MainKeyframes,
-                };
-                assert_eq!(
-                    plan,
-                    ChainAnalysis {
-                        source,
-                        broadcaster: pump || source == MainKeyframes,
-                    },
-                    "analysed {analysed}, substream {substream}, pump {pump}"
-                );
-            }
-        }
-    }
+    assert_eq!(analysis_source(false, false), None);
+    assert_eq!(analysis_source(false, true), None);
+    assert_eq!(analysis_source(true, true), Substream);
+    assert_eq!(analysis_source(true, false), MainKeyframes);
 }
 
 /// Detects nothing; the test below never reaches inference.
@@ -112,7 +95,7 @@ impl BatchDetector for NoDetector {
 #[tokio::test]
 async fn a_dead_camera_analyzer_is_made_again_and_degrades_the_camera() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(NoDetector), &infra);
     let cfg = testkit::synthetic_camera_config(CameraId::new());
     // The broadcaster's subscription keeps the feed task, and so the
     // analysis channel, open.
@@ -169,7 +152,7 @@ async fn a_dead_camera_analyzer_is_made_again_and_degrades_the_camera() {
 #[tokio::test]
 async fn regions_use_the_cameras_luma_threshold() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(NoDetector), &infra);
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     cfg.motion_luma_threshold = 40;
     assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 40);
@@ -182,7 +165,7 @@ async fn regions_use_the_cameras_luma_threshold() {
 #[tokio::test]
 async fn the_motion_knobs_reach_the_regions() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let mut rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let mut rig = test_rig(Arc::new(NoDetector), &infra);
     let cfg = testkit::synthetic_camera_config(CameraId::new());
     assert_eq!(
         format!("{:?}", rig.analyzer_config(&cfg, None).regions),
@@ -208,7 +191,7 @@ async fn the_motion_knobs_reach_the_regions() {
 #[tokio::test]
 async fn the_cameras_masks_reach_its_analyzer() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(NoDetector), &infra);
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     assert!(rig.analyzer_config(&cfg, None).masks.is_empty());
     cfg.masks = vec![falcon_core::MaskConfig {
@@ -223,7 +206,7 @@ async fn the_cameras_masks_reach_its_analyzer() {
 #[tokio::test]
 async fn the_cameras_zones_and_the_review_gap_reach_its_analyzer() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(NoDetector), &infra);
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     cfg.zones = vec![falcon_core::ZoneConfig {
         name: "porch".into(),
@@ -289,7 +272,7 @@ fn a_device_motion_source_gets_a_trigger_with_the_cameras_timing() {
 async fn the_analyzer_follows_the_cameras_motion_source() {
     use falcon_core::MotionSource;
     let infra = testkit::TestInfra::new().await.unwrap();
-    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(NoDetector), &infra);
     let cfg = onvif_camera(MotionSource::Onvif);
     assert!(matches!(
         rig.analyzer_config(&cfg, device_motion(&cfg)).motion,

@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 65
+id = 66
 title = "Recording and retention with room kept for an hour of writes"
 status = "accepted"
 date = "2026-12-23"
@@ -36,14 +36,14 @@ decision {
   "Eviction takes non-event chunks of every camera, oldest first, then event chunks, oldest first. One awaiting its tier counts as non-event. Each non-event chunk is first checked for an event overlap, which makes it `event` instead."
   "A pass deletes at most 16 chunks, or four minutes' worth of what the cameras seal if that is more, and passes over a chunk that fails to delete."
   "While it evicts, the `storage:disk` or `storage:quota` health component is degraded. Each pass publishes one `footage_evicted` event per camera, with its chunks, event chunks, bytes and span, on the bus and the event stream."
-  "Each check gives the health API the free space at which eviction starts, for its disk forecast (record 66)."
+  "Each check gives the health API the free space at which eviction starts, for its disk forecast (record 67)."
   "Every deletion asks again, just before the object goes, whether the chunk is held. A chunk is free only when no hold pins it; it is then judged by its tier at the next sweep."
   "A held chunk is tiered like any other and its bytes count towards `quota_bytes`, so a hold displaces the camera's other footage rather than growing its share."
   "A camera with a hold cannot be deleted (409)."
   "Holds are created and deleted with `operate` and read with `view`, each limited to the caller's cameras; both writes are audited. Any operator may delete any hold."
   "An export job holds its range from submission until it finishes, fails or is removed. Jobs do not survive a restart, so this hold is a lease of 10 minutes the queue renews every 3. It is not listed as a hold: a job is its creator's and the admins' (record 42)."
   "`GET /api/system/storage-health` counts held bytes in a camera's footage and forecast, reports them as `held_bytes`, and warns `held_exceeds_quota` when they alone exceed the quota."
-  "Held chunks are never evidence that retention deleted nothing older: the growth record 66 measures looks at the oldest chunk no hold pins."
+  "Held chunks are never evidence that retention deleted nothing older: the growth record 67 measures looks at the oldest chunk no hold pins."
   "A chunk awaiting its tier is neither counted nor deleted by the quota."
   "The settings come from `cameras.<label>.recording` in the config file; `PUT /api/cameras/{camera_id}/recording` (admin) overrides them in `cameras.recording_json` and `DELETE` reverts. `GET` needs `view` and a grant."
   "Retention reads the effective settings every sweep, so day windows and quotas apply to existing footage at once; a mode or schedule change applies to chunks not yet tiered and rebuilds the camera's chain."
@@ -64,7 +64,7 @@ consequences {
   "Held footage can fill the disk. Eviction then deletes everything else and logs that nothing evictable is left, and recording fails when space runs out; only releasing a hold frees it."
   "An event reported after its chunk was evicted while awaiting its tier has no footage. It takes a store with no older non-event footage left."
   "A fallback or replica disk smaller than the footage it is sent fills up and refuses copies, which its gauge and `storage:replication` show; the recording settings, or a larger disk, bound that."
-  "The store quota counts footage only: database snapshots, init segments and replicas come on top."
+  "The store quota counts footage only: database snapshots, still frames, init segments and replicas come on top."
   "A camera whose held footage exceeds its quota keeps no other tiered footage: each sweep deletes it all, which is what the warning is for."
   "Holding pins whole chunks, up to a minute either side of the span asked for."
   "A download of a finished export can still find its footage deleted, as before; a hold on the range prevents that."

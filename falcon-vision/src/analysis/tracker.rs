@@ -191,6 +191,16 @@ impl Tracker {
         &self.tracks
     }
 
+    /// How confident the detection that last matched `track` was. The
+    /// track's own confidence is its highest ever.
+    pub(crate) fn last_score(&self, track: &Track) -> f32 {
+        self.histories
+            .get(&track.id)
+            .and_then(|h| h.scores.back())
+            .copied()
+            .unwrap_or(0.0)
+    }
+
     /// Whether a track has stopped moving. One not confirmed can too, or a
     /// still object that never scores well enough would be looked for on
     /// every frame.

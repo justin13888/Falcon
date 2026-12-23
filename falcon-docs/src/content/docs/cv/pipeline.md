@@ -84,6 +84,32 @@ A camera that sheds for long is asking for more than the machine has: lower
 `analysis_fps` or `max_regions_per_frame`, mask busy areas, or give inference
 more cores.
 
+## Still frames
+
+Analysis also cuts JPEG stills from the frames it has already decoded and
+masked
+([ADR 0065](/developer/decisions/0065-still-frames-from-analysis/),
+`falcon-vision/src/analysis/stills.rs`). None costs a decode.
+
+| Kind | Shows | Stored |
+|---|---|---|
+| `snapshot` | the whole frame a review item opened on, at most 1280 px | when the item opens |
+| `thumbnail` | the item's best object, cropped, at most 320 px | when the item closes |
+| `preview` | a sheet of up to 30 tiles, 160 px wide, about 10 s apart, 6 across | when full, or 5 minutes after its first tile |
+
+A preview's tiles may be irregular: a camera gated on its own motion
+detector decodes nothing in between. Place each by its `offsets_ms`, not by
+its position.
+
+A task per camera encodes and stores them behind a queue of 4, so a slow
+disk drops stills (`falcon_vision_stills_dropped_total`) and never delays
+analysis. They are sealed like footage and deleted by
+[retention](../stream/retention.md#still-frames).
+
+A camera without detection, or whose analysed stream is H.265, has none. Its
+main stream can still be shown
+[on demand](../api/http.md#still-frames-adr0065) if that is H.264.
+
 ## Design
 
 ### Input: `SchedulerKeyframe`

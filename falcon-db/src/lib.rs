@@ -34,6 +34,7 @@ pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
+pub use repositories::{SqlxStillRepo, StillFilter, StillRepo};
 pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
@@ -60,5 +61,5 @@ pub use repositories::{
 };
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
-    MockDataKeyRepo, MockReplicationRepo, MockSettingsRepo, MockStoreIdentityRepo,
+    MockDataKeyRepo, MockReplicationRepo, MockSettingsRepo, MockStillRepo, MockStoreIdentityRepo,
 };

@@ -74,7 +74,9 @@ numbers**; a capacity change edits here and nowhere else. Semantics:
 
 ### Two consumers: CV inference and the motion gate
 
-The broadcaster has **two** production consumers, not one. The CV
+The broadcaster has **two** production consumers that decode. (A third, the
+snapshot tap, only holds each camera's latest keyframe, for
+[`/api/cameras/{id}/snapshot`](../api/http.md#still-frames-adr0065).) The CV
 scheduler is the original ([../cv/pipeline.md](../cv/pipeline.md)); the
 second is `LumaDeltaGate`, the production motion gate
 ([recording.md](recording.md) D8), which decides segment cuts from

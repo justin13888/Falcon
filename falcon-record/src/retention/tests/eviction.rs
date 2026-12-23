@@ -1,4 +1,4 @@
-//! Eviction by write-bandwidth horizon and store quota (adr/0065).
+//! Eviction by write-bandwidth horizon and store quota (adr/0066).
 
 use std::sync::atomic::AtomicU64;
 

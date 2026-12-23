@@ -18,7 +18,8 @@
 //! handed to the face stack, cropped, until it is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
-//! pixels reach neither motion, inference nor the face stack (adr/0038).
+//! pixels reach neither motion, inference nor the face stack (adr/0038), nor
+//! the still frames cut from what was decoded anyway (adr/0065).
 //!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
@@ -49,6 +50,7 @@ use super::mask::FrameMask;
 use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::shedding::{RateShedder, SheddingConfig};
+use super::stills::{Sighting, StillCapture};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use super::zones::ZoneEvaluator;
 use crate::decoder::KeyframeCodec;
@@ -191,6 +193,7 @@ impl CameraAnalyzer {
                 Step::Unit(unit) => self.on_unit(&mut state, unit).await,
                 Step::Tick => {
                     let closed = state.review.tick(self.outputs.clock.now());
+                    state.stills.closed(&closed);
                     self.write_reviews(&mut state, closed).await;
                 }
             }
@@ -200,8 +203,9 @@ impl CameraAnalyzer {
         self.recover_rate("analyzer stopped");
         // Stopping ends the open review item where its last object was seen.
         let closed = state.review.close();
-        self.write_reviews(&mut state, closed).await;
+        self.write_reviews(&mut state, closed.clone()).await;
         self.scheduler.forget(self.camera_id);
+        state.stills.finish(&closed).await;
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
     }
 
@@ -313,6 +317,7 @@ impl CameraAnalyzer {
         // Masked pixels are gone before motion, inference and face crops
         // read the frame (adr/0038).
         let frame = state.masks.apply(frame);
+        state.stills.frame(&frame, received_at);
         // A background left stale while luma was not running would report
         // the whole gap as motion, so it is re-learnt.
         if plan.luma && !state.luma_live {
@@ -422,8 +427,21 @@ impl CameraAnalyzer {
                 segment_id,
             },
         );
-        self.write_reviews(state, changed).await;
         let review_item_id = state.review.current();
+        state.stills.observe(
+            &changed,
+            review_item_id,
+            (&inflight.frame, inflight.received_at),
+            state
+                .tracker
+                .sightings(pts, &inflight.motion)
+                .map(|(track, active)| Sighting {
+                    track,
+                    active,
+                    score: state.tracker.last_score(track),
+                }),
+        );
+        self.write_reviews(state, changed).await;
         for event in events {
             match event {
                 TrackEvent::Confirmed(track) => {
@@ -580,6 +598,7 @@ struct State {
     /// once nothing is pending.
     review_sweep: bool,
     emitter: Emitter,
+    stills: StillCapture,
     inflight: Option<Inflight>,
     face_attempts: HashMap<u64, u32>,
     decode_failures: u32,
@@ -618,6 +637,7 @@ impl State {
             review_pending: Vec::new(),
             review_sweep: true,
             emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
+            stills: StillCapture::start(analyzer.camera_id, analyzer.outputs.stills.clone()),
             inflight: None,
             face_attempts: HashMap::new(),
             decode_failures: 0,

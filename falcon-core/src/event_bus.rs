@@ -44,7 +44,7 @@ pub enum EventPayload {
     /// A user was notified (adr/0043). Only that user's streams carry it.
     AlertNotification(AlertNotification),
     /// A full store gave up some of a camera's footage before its recording
-    /// settings would have (adr/0065).
+    /// settings would have (adr/0066).
     FootageEvicted(FootageEvictedEvent),
     /// Emitted by the bus itself when a subscriber falls behind. The `lost`
     /// count is the number of dropped events for that subscriber.
@@ -251,7 +251,7 @@ pub struct FootageEvictedEvent {
     pub ended_at: Timestamp,
 }
 
-/// Why footage had to go (adr/0065).
+/// Why footage had to go (adr/0066).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum EvictionLimit {

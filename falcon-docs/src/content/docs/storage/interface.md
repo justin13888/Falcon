@@ -190,7 +190,7 @@ and `evicts_below(bytes)` is told the free space eviction keeps, which moves
 with the cameras' write rate and which `watermark_bytes()` then reports to
 the health API. The trait lets eviction tests drive a simulated disk. An
 object store reports no free space; `storage.store_quota_bytes` stands in for
-it (adr/0065).
+it (adr/0066).
 
 ## Decisions
 

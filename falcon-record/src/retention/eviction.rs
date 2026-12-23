@@ -1,4 +1,4 @@
-//! Eviction (adr/0065): when a store no longer has room for the footage the
+//! Eviction (adr/0066): when a store no longer has room for the footage the
 //! cameras are about to write, the oldest footage makes way, whatever its
 //! camera's recording settings, so that recording goes on. Non-event footage
 //! goes before event footage, and a chunk a retention hold pins never does.

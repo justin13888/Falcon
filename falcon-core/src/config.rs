@@ -647,7 +647,7 @@ pub struct StorageConfig {
     pub orphan_sweep_interval: Duration,
     /// Maximum orphaned objects deleted per sweep pass.
     pub orphan_max_delete_per_sweep: u32,
-    /// Disk eviction (adr/0065): when the primary's disk has less free space
+    /// Disk eviction (adr/0066): when the primary's disk has less free space
     /// than `evict_horizon` of recording, or than `disk_min_free_bytes`,
     /// delete the oldest footage, event footage last and none under a
     /// retention hold, whatever the cameras' recording settings. Loud:
@@ -2556,7 +2556,7 @@ mod tests {
     }
 
     /// Eviction keeps an hour of recording free and no store quota is set
-    /// unless asked for (adr/0065).
+    /// unless asked for (adr/0066).
     #[test]
     fn eviction_settings_default_to_an_hour_and_no_quota() {
         let defaults = StorageConfig::default();

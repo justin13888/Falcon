@@ -36,7 +36,7 @@ use tracing::{instrument, warn};
 
 #[cfg(test)]
 pub(crate) use wire_analysis::test_rig;
-pub(crate) use wire_analysis::{AnalysisRig, AnalysisSource, chain_analysis};
+pub(crate) use wire_analysis::{AnalysisRig, AnalysisSource, analysis_source};
 pub(crate) use wire_motion::{CameraCleanupHooks, MotionGateDirectory, camera_motion};
 #[cfg(test)]
 pub(crate) use wire_storage::{build_storage, spawn_replicators};

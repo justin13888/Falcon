@@ -52,7 +52,7 @@ pub(super) fn retention_sweeper(
     // every sweep, or keep-forever for a camera with none (adr/0046). The
     // same task evicts footage, ignoring every setting but no hold, for each
     // limit configured: free space on the primary store's disk, if it is on
-    // one, and the store quota (adr/0065).
+    // one, and the store quota (adr/0066).
     let policies = CameraRecordingPolicies::new(repos.cameras.clone());
     let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(config.storage.chunk_duration),
@@ -61,7 +61,8 @@ pub(super) fn retention_sweeper(
         repos.chunks.clone(),
         repos.reviews.clone(),
     )
-    .with_identities(stores.clone());
+    .with_identities(stores.clone())
+    .with_stills(repos.stills.clone());
     let eviction = falcon_record::EvictionConfig {
         horizon: config.storage.evict_horizon,
         watermark_bytes: config.storage.disk_min_free_bytes,

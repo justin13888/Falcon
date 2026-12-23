@@ -16,6 +16,7 @@ mod identity;
 mod playback;
 mod review;
 mod settings;
+mod stills;
 mod system;
 
 pub use alerts::{
@@ -52,6 +53,7 @@ pub use settings::{
     AudioSettings, DetectionSettings, ExecutionProvider, FaceSettings, IngestSettings, Settings,
     UpdateSettings,
 };
+pub use stills::{PreviewTiles, Still, StillKind};
 pub use system::{
     AnalysisRate, AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth,
     DiscoveredCamera, FootageWarning, ForecastOutcome, HealthStatus, Latency, StorageDisk,

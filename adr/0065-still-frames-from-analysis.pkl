@@ -1,0 +1,59 @@
+amends "Adr.pkl"
+
+id = 65
+title = "Still frames from analysis"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "Reviewing events and scrubbing a timeline need pictures, and decoding video for each one would cost the CPU that record 49 budgets for analysis."
+  "Analysis already decodes the substream and applies the privacy masks of record 47. Recorded footage carries no masks, so a picture cut from it would show what the masks hide."
+  "Only H.264 is decoded in software (record 13), and main streams are often H.265."
+}
+decision {
+  "Stored stills are JPEGs cut from frames analysis has decoded and masked; none causes a decode. The kinds are a snapshot, a thumbnail and a preview."
+  "A snapshot is the whole frame a review item opened on, at most 1280 pixels on its longer side."
+  "A thumbnail is one crop per review item, stored when the item closes: the sighting that ranks best by showing activity, then by confidence times the square root of its share of the frame."
+  "A preview is a sheet of up to 30 tiles 160 pixels wide, one about every 10 seconds, so a full sheet covers about 5 minutes. Each tile's time is stored, as frames may come irregularly."
+  "Encoding and storing run on a task per camera behind a queue of 4. A full queue or a failed store drops the still and counts it; analysis never waits."
+  "A still is a row in `stills` and an object under `stills/`, sealed under the camera's data key (record 51) whenever footage is. The row is written before its object and deleted after it, so no object is ever unnamed."
+  "Snapshots and thumbnails are kept as long as the camera's event footage. A preview is kept while its camera has any footage from its time. A deleted camera's stills are deleted."
+  "A retention hold (record 64) keeps the snapshots and thumbnails of its review item and those its span touches."
+  "`GET /api/cameras/{id}/snapshot` decodes the main stream's latest keyframe when asked, applies the masks and stores nothing. One is decoded at a time, and a keyframe's JPEG is reused until the next."
+  "An H.265 main stream is refused with 422, which points to the stored stills."
+}
+consequences {
+  "A camera without detection, or whose analysed stream is H.265, has no stored stills."
+  "Each running camera holds its latest main keyframe in memory."
+  "Stills do not count toward a camera's storage quota; they are small beside footage."
+  "Replicas receive stills like footage. `falcon backup restore` copies them back, but one that is missing is not reported as lost footage."
+  "A camera removed and added again has a new id, so its old stills are deleted, not carried over."
+}
+alternatives {
+  new {
+    option = "Decode recorded footage when a picture is asked for"
+    rejectedBecause =
+      "It costs a decode per picture, cannot serve H.265, and shows what the privacy masks hide."
+  }
+  new {
+    option = "Store stills in the database"
+    rejectedBecause =
+      "They would be readable there, since only stored objects are sealed, and every database snapshot would carry them."
+  }
+  new {
+    option = "Name stills under `cameras/` with the footage"
+    rejectedBecause =
+      "The orphan sweep deletes objects there that no chunk names, so it would need to know both tables."
+  }
+  new {
+    option = "Keep previews for a fixed number of days"
+    rejectedBecause =
+      "They would outlive footage that a tier, a quota or a deletion removed sooner, and show what was meant to be gone."
+  }
+  new {
+    option = "Decode H.265 keyframes for the snapshot endpoint"
+    rejectedBecause =
+      "It needs the decoder record 13 declined; the substream's stills cover the same scene."
+  }
+}
+issues { 36 }
+tags { "vision"; "storage"; "api" }

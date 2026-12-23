@@ -89,7 +89,7 @@ impl DiskMonitor {
 
     /// The disk under `root`, for eviction. Only the root footage is written
     /// to belongs here: deleting footage need free nothing on the others
-    /// (adr/0065). `None` when `root` is not monitored.
+    /// (adr/0066). `None` when `root` is not monitored.
     #[must_use]
     pub fn pressure(self: &Arc<Self>, root: &Path) -> Option<Arc<dyn DiskPressure>> {
         let index = self.roots.iter().position(|r| r == root)?;
@@ -183,7 +183,7 @@ pub trait DiskPressure: Send + Sync + 'static {
     fn resample(&self);
 
     /// Told at each check the free space below which footage is evicted,
-    /// which follows the cameras' write rate (adr/0065).
+    /// which follows the cameras' write rate (adr/0066).
     fn evicts_below(&self, bytes: u64);
 }
 

@@ -68,7 +68,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// Every camera's sealed chunks in the order a full store gives them up:
     /// every non-event chunk oldest end first, then the event chunks oldest
     /// end first. A chunk awaiting its tier is not an event yet; one a
-    /// retention hold pins is never a candidate (adr/0065).
+    /// retention hold pins is never a candidate (adr/0066).
     async fn list_eviction_candidates(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
     /// The bytes of every camera's sealed chunks: the footage the store
     /// holds.
@@ -257,7 +257,7 @@ impl ChunkRepo for SqlxChunkRepo {
 
     #[instrument(skip(self), fields(limit))]
     async fn list_eviction_candidates(&self, limit: u32) -> Result<Vec<Chunk>, DbError> {
-        // The order's expression is idx_chunks_eviction's (migration 0022).
+        // The order's expression is idx_chunks_eviction's (migration 0023).
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
@@ -1105,7 +1105,7 @@ mod tests {
     }
 
     /// The feed is read every minute on a full disk, so it walks its index
-    /// in order (migration 0022), however many event chunks are older than
+    /// in order (migration 0023), however many event chunks are older than
     /// the footage it wants.
     #[tokio::test]
     async fn the_eviction_feed_is_read_in_index_order() {

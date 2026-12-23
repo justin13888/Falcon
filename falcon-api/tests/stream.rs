@@ -148,7 +148,7 @@ async fn events_carry_their_row_identity_and_filter_by_camera() {
 }
 
 /// Evicted footage is about one camera, so the camera filter, and with it
-/// the caller's grants, applies to it (adr/0065).
+/// the caller's grants, applies to it (adr/0066).
 #[tokio::test]
 async fn evicted_footage_is_streamed_as_its_cameras() {
     let h = Harness::new().await;

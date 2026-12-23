@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 66
+id = 67
 title = "Health API measures cameras and forecasts to the eviction point"
 status = "accepted"
 date = "2026-12-23"
@@ -10,7 +10,7 @@ context {
   "Record 60 forecasts to `storage.disk_min_free_bytes`. Record 65 has eviction keep an hour of recording free, usually more than that, so the point is rarely reached: a full disk would read as an hour from full for as long as eviction holds it there."
   "The dashboard needs each camera's bitrate, frame rate, gaps, decoder lag and inference latency, and the store's disk usage and quota forecast (#49)."
   "Prometheus metrics exist only on the ops listener (record 17), are mostly counters a client would have to difference, and several carry no camera label."
-  "Retention tiers, day windows, per-camera quotas and disk-pressure eviction (record 65) all bound how far footage grows."
+  "Retention tiers, day windows, per-camera quotas and disk-pressure eviction (record 66) all bound how far footage grows."
 }
 decision {
   "The recording and analysis paths write to one in-memory meter per running camera (`falcon_core::CameraStats`); nothing is stored. A write never awaits, and nothing reads a meter to decide what to record or analyse."
@@ -25,7 +25,7 @@ decision {
   "Quota and eviction take events last, so continuous footage that old vouches for the event tier too. A camera with no kept footage grows by nothing."
   "Retention skips a camera whose recording settings cannot be read, so all its sealed footage, tiered or not, is counted and forecast as kept forever."
   "Each tier is forecast to grow at its rate until it holds its day window's worth, then to hold still. A quota forecast is when the camera's sum reaches `quota_bytes`; the disk forecast is when the primary's free space reaches the point eviction starts at."
-  "Eviction gives that point at each check (record 65), and `min_free_bytes` reports it. It moves with the cameras' write rate; with eviction off, or before its first check, it is `storage.disk_min_free_bytes`."
+  "Eviction gives that point at each check (record 66), and `min_free_bytes` reports it. It moves with the cameras' write rate; with eviction off, or before its first check, it is `storage.disk_min_free_bytes`."
   "A forecast is `unknown`, `stable` (not within a year), `fills` with a time, or `full`. The disk is `unknown` while any camera's growth is null, save one holding nine tenths of its quota, which is taken to fill it; it has no forecast when the primary is not a filesystem."
 }
 consequences {

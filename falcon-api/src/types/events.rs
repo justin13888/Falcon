@@ -124,7 +124,7 @@ impl From<SystemEventRow> for SystemHealth {
 }
 
 /// Footage of a camera deleted before its recording settings would have,
-/// because its store was filling up (adr/0065).
+/// because its store was filling up (adr/0066).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct FootageEvicted {
     pub camera_id: Uuid,
@@ -202,7 +202,7 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: AlertNotification,
     },
-    /// A full store gave up some of a camera's footage early (adr/0065).
+    /// A full store gave up some of a camera's footage early (adr/0066).
     FootageEvicted {
         #[serde(flatten)]
         event: FootageEvicted,

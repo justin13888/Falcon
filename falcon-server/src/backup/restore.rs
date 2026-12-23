@@ -215,6 +215,19 @@ async fn restore_footage(
         )
         .await?;
     tally.copied += unsealed.copied;
+    // Stills are the footage's pictures, not the record: one that is missing
+    // is not reported.
+    let mut stills = Tally::default();
+    let mut after = String::new();
+    loop {
+        let page = repos.replication.stills(&after, PAGE).await?;
+        let Some(last) = page.last() else { break };
+        after.clone_from(last);
+        let wanted = page.into_iter().map(|key| (key, None));
+        copier.copy(wanted, &mut stills).await?;
+    }
+    tally.copied += stills.copied;
+    tally.present += stills.present;
     // Snapshots come along, so the server goes on pruning them.
     let snapshots = listing(source.as_ref(), SNAPSHOT_PREFIX).await?;
     copier

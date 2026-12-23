@@ -4,11 +4,11 @@ status: draft
 ---
 
 **Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/retention/`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
-**Related:** [ADR 0065](/developer/decisions/0065-recording-and-retention-with-room-kept-for-an/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Related:** [ADR 0066](/developer/decisions/0066-recording-and-retention-with-room-kept-for-an/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Keep each camera's footage by its recording settings (adr/0065) and
+Keep each camera's footage by its recording settings (adr/0066) and
 delete the rest — whole chunks, object then row. The recorder writes every
 frame; this sweeper is where recording modes, schedules, tiers, quotas and
 holds take effect. Besides it only deleting a camera removes recorded
@@ -57,6 +57,23 @@ so one camera's backlog cannot starve the rest. Each deletion is **object first,
 cascade). Counters: `falcon_retention_tiered_total{tier}`,
 `falcon_retention_deleted_total`,
 `falcon_retention_quota_deleted_total{camera}`.
+
+### Still frames
+
+After the footage, each sweep deletes the stills (adr/0065,
+[../cv/pipeline.md](../cv/pipeline.md)) nothing keeps any more, object
+first, then row:
+
+- **Snapshots and thumbnails** older than the camera's `event` window, at
+  most 200 per camera per sweep. Quota and eviction leave them, and a
+  [hold](#holds) keeps those of its review item or in its span.
+- **Previews** older than the decision delay whose camera has no chunk left
+  from their time, so a preview goes with the last of its footage however
+  that went: discarded, expired, over quota or evicted.
+- **Any still** of a camera that has been deleted.
+
+They do not count toward `quota_bytes`. Counter:
+`falcon_retention_stills_deleted_total{kind}`.
 
 The loop ticks with `MissedTickBehavior::Skip` in a `biased` select that
 honours cancellation first; a failed pass is logged and the loop goes on.
@@ -132,7 +149,7 @@ outside `cameras/` and is never visited.
 ### Eviction (`retention/eviction.rs`)
 
 Recording must go on when the store fills up sooner than the recording
-settings expect (adr/0065). The run loop checks each configured limit every
+settings expect (adr/0066). The run loop checks each configured limit every
 60 s:
 
 | Limit | Free space is | On when |

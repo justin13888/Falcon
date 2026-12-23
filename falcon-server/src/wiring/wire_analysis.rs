@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use falcon_core::{
     CameraConfig, CameraId, CameraMeter, Clock, DetectionConfig, EventBus, HealthRegistry,
-    HealthSignal, RecordingCursors,
+    HealthSignal, RecordingCursors, StillStore,
 };
 use falcon_db::Repositories;
 use falcon_ingest::{
@@ -67,6 +67,8 @@ pub(crate) struct AnalysisRigParts<'a> {
     pub(crate) persistence_health: &'a Arc<HealthSignal>,
     pub(crate) cursors: &'a RecordingCursors,
     pub(crate) faces: Option<FaceStack>,
+    /// Where still frames are kept (adr/0065).
+    pub(crate) stills: Arc<dyn StillStore>,
 }
 
 /// Where a camera's analysis frames come from (adr/0011).
@@ -80,29 +82,14 @@ pub(crate) enum AnalysisSource {
     MainKeyframes,
 }
 
-/// How one camera chain is wired for analysis and the motion-gate pump.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ChainAnalysis {
-    pub(crate) source: AnalysisSource,
-    /// Whether the chain tees its main-stream keyframes into a
-    /// `KeyframeBroadcaster`: for main-keyframe analysis, for the
-    /// motion-gate pump, or both.
-    pub(crate) broadcaster: bool,
-}
-
-/// Plan a chain's analysis. `analysed`: a rig is running and the camera
+/// What a chain is analysed on. `analysed`: a rig is running and the camera
 /// opted into detection. `substream`: the camera's substream ingest was
-/// built. `motion_pump`: the camera gates recording on motion and the
-/// decode pump runs.
-pub(crate) fn chain_analysis(analysed: bool, substream: bool, motion_pump: bool) -> ChainAnalysis {
-    let source = match (analysed, substream) {
+/// built.
+pub(crate) fn analysis_source(analysed: bool, substream: bool) -> AnalysisSource {
+    match (analysed, substream) {
         (false, _) => AnalysisSource::None,
         (true, true) => AnalysisSource::Substream,
         (true, false) => AnalysisSource::MainKeyframes,
-    };
-    ChainAnalysis {
-        source,
-        broadcaster: motion_pump || source == AnalysisSource::MainKeyframes,
     }
 }
 
@@ -158,6 +145,7 @@ impl AnalysisRig {
                 clock: parts.clock.clone(),
                 cursors: Some(parts.cursors.clone()),
                 deferred: Some(deferred.clone()),
+                stills: Some(parts.stills),
             },
             health: parts.health.clone(),
             detection: parts.detection.clone(),
@@ -425,23 +413,26 @@ pub(crate) fn unit_from_keyframe(notice: &KeyframeNotice) -> AnalysisAccessUnit 
 #[allow(clippy::expect_used)]
 pub(crate) fn test_rig(
     detector: Arc<dyn BatchDetector>,
-    repos: &Repositories,
-    event_bus: &Arc<dyn EventBus>,
+    infra: &testkit::TestInfra,
 ) -> AnalysisRig {
     let clock: Arc<dyn Clock> = falcon_core::WallClock::shared();
-    let health = HealthRegistry::new(event_bus.clone());
+    let health = HealthRegistry::new(infra.bus.clone());
     let persistence = health.component("cv:persistence");
     AnalysisRig::new(
         detector,
         AnalysisRigParts {
             detection: &DetectionConfig::default(),
-            repos,
-            event_bus,
+            repos: &infra.repos,
+            event_bus: &infra.bus,
             clock: &clock,
             health: &health,
             persistence_health: &persistence,
             cursors: &RecordingCursors::new(),
             faces: None,
+            stills: Arc::new(crate::stills::MediaStills::new(
+                infra.media.clone(),
+                infra.repos.stills.clone(),
+            )),
         },
     )
     .expect("start the inference pool")

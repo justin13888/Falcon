@@ -1,5 +1,5 @@
 //! When a camera reaches its quota and the disk its watermark, projected
-//! from what recording kept over the last day (adr/0066).
+//! from what recording kept over the last day (adr/0067).
 
 use falcon_core::RecordingSettings;
 

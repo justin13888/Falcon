@@ -1,4 +1,4 @@
--- Migration 0022 — the order a full store gives footage up in (adr/0065).
+-- Migration 0023 — the order a full store gives footage up in (adr/0066).
 --
 -- Eviction takes every camera's non-event chunks oldest end first, then the
 -- event chunks. The leading expression is the query's own, so the feed is an
