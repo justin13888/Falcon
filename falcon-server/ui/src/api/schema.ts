@@ -2464,6 +2464,22 @@ export interface components {
              */
             recognition_confidence: number;
             /**
+             * @description Keep the best view of people who were not recognised, sealed under
+             *     the master key, for administrators to enroll them from. Off deletes
+             *     what was kept.
+             */
+            memory_enabled: boolean;
+            /**
+             * Format: double
+             * @description How long such a face is kept, 1 hour to 90 days.
+             */
+            memory_retention_seconds: number;
+            /**
+             * Format: uint32
+             * @description How many are kept, the newest first; 1 to 1000.
+             */
+            memory_max_faces: number;
+            /**
              * Format: double
              * @description Minimum face detection confidence, 0 to 1.
              */

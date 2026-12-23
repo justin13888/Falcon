@@ -15,8 +15,8 @@ use falcon_api::{
     require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
-    MetricsHandle, ServerConfig, StillStore, spawn_supervised,
+    AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FaceMemory, FalconConfig,
+    GracefulShutdown, MetricsHandle, ServerConfig, StillStore, spawn_supervised,
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
@@ -182,6 +182,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) face_enroller: Option<Arc<FaceEnroller>>,
+    pub(super) face_memory: Arc<dyn FaceMemory>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
     pub(super) camera_lifecycle: Arc<dyn CameraLifecycle>,
     pub(super) settings_lifecycle: Arc<dyn SettingsLifecycle>,
@@ -236,6 +237,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         hls_registry,
         face_matcher,
         face_enroller,
+        face_memory,
         camera_registry,
         camera_lifecycle,
         settings_lifecycle,
@@ -266,6 +268,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         public_origin,
         matcher: face_matcher,
         enroller: face_enroller,
+        face_memory,
         // Camera writes reconcile the camera after they commit, settings
         // writes rebuild the generation (adr/0046).
         camera_lifecycle,

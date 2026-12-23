@@ -34585,6 +34585,22 @@
             "format": "double",
             "description": "Detection confidence below which a face is seen but not recognised\nby, 0 to 1."
           },
+          "memory_enabled": {
+            "type": "boolean",
+            "description": "Keep the best view of people who were not recognised, sealed under\nthe master key, for administrators to enroll them from. Off deletes\nwhat was kept."
+          },
+          "memory_retention_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "How long such a face is kept, 1 hour to 90 days."
+          },
+          "memory_max_faces": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How many are kept, the newest first; 1 to 1000."
+          },
           "detector_confidence": {
             "type": "number",
             "format": "double",
@@ -34603,6 +34619,9 @@
           "min_face_size",
           "min_sharpness",
           "recognition_confidence",
+          "memory_enabled",
+          "memory_retention_seconds",
+          "memory_max_faces",
           "detector_confidence"
         ],
         "description": "Face recognition."

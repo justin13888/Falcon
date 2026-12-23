@@ -150,6 +150,14 @@ pub struct FaceSettings {
     /// Detection confidence below which a face is seen but not recognised
     /// by, 0 to 1.
     pub recognition_confidence: f64,
+    /// Keep the best view of people who were not recognised, sealed under
+    /// the master key, for administrators to enroll them from. Off deletes
+    /// what was kept.
+    pub memory_enabled: bool,
+    /// How long such a face is kept, 1 hour to 90 days.
+    pub memory_retention_seconds: f64,
+    /// How many are kept, the newest first; 1 to 1000.
+    pub memory_max_faces: u32,
     /// Minimum face detection confidence, 0 to 1.
     pub detector_confidence: f64,
 }
@@ -346,14 +354,17 @@ impl From<&FaceConfig> for FaceSettings {
             min_face_size: c.min_face_size,
             min_sharpness: wide(c.min_sharpness),
             recognition_confidence: wide(c.recognition_confidence),
+            memory_enabled: c.memory_enabled,
+            memory_retention_seconds: seconds(c.memory_retention),
+            memory_max_faces: c.memory_max_faces,
             detector_confidence: wide(c.detector_confidence),
         }
     }
 }
 
 impl FaceSettings {
-    fn into_config(self) -> FaceConfig {
-        FaceConfig {
+    fn into_config(self) -> Result<FaceConfig, String> {
+        Ok(FaceConfig {
             enabled: self.enabled,
             detector_model_path: PathBuf::from(self.detector_model_path),
             detector_model_sha256: self.detector_model_sha256,
@@ -366,8 +377,14 @@ impl FaceSettings {
             min_face_size: self.min_face_size,
             min_sharpness: narrow(self.min_sharpness),
             recognition_confidence: narrow(self.recognition_confidence),
+            memory_enabled: self.memory_enabled,
+            memory_retention: duration(
+                "face.memory_retention_seconds",
+                self.memory_retention_seconds,
+            )?,
+            memory_max_faces: self.memory_max_faces,
             detector_confidence: narrow(self.detector_confidence),
-        }
+        })
     }
 }
 
@@ -434,7 +451,7 @@ impl UpdateSettings {
         Ok(RuntimeSettings {
             ingest: self.ingest.into_config()?,
             detection: self.detection.into_config()?,
-            face: self.face.into_config(),
+            face: self.face.into_config()?,
             audio: self.audio.into_config()?,
         })
     }

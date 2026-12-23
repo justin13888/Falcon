@@ -10,6 +10,7 @@
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used)]
 
 pub mod exports;
+pub mod faces;
 pub mod photos;
 
 use std::collections::HashMap;
@@ -148,6 +149,7 @@ impl Harness {
                 falcon_vision::MatchRules::default(),
             )),
             enroller: options.enroller,
+            face_memory: Arc::new(faces::PlainFaces(infra.repos.unassigned_faces.clone())),
             camera_lifecycle: options.lifecycle,
             settings_lifecycle: options.settings_lifecycle,
             credentials: credentials.clone(),

@@ -1161,6 +1161,17 @@ fn validate_input_size(size: u32) -> Result<(), ValidationError> {
     }
 }
 
+/// Biometric data of people who never enrolled is kept for days, not years.
+fn validate_memory_retention(time: &Duration) -> Result<(), ValidationError> {
+    let hour = Duration::from_secs(60 * 60);
+    if (hour..=24 * 90 * hour).contains(time) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("memory_retention")
+            .with_message("face.memory_retention must be 1 hour to 90 days".into()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct FaceConfig {
@@ -1202,6 +1213,16 @@ pub struct FaceConfig {
     /// by. `detector_confidence` is what it takes to be seen.
     #[validate(range(min = 0.0, max = 1.0))]
     pub recognition_confidence: f32,
+    /// Keep the best view of people who were not recognised, sealed, so that
+    /// an administrator can enroll them from it (adr/0074).
+    pub memory_enabled: bool,
+    /// How long such a face is kept.
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_memory_retention"))]
+    pub memory_retention: Duration,
+    /// How many are kept, the newest first.
+    #[validate(range(min = 1, max = 1000))]
+    pub memory_max_faces: u32,
     /// Minimum face detection confidence.
     #[validate(range(min = 0.0, max = 1.0))]
     pub detector_confidence: f32,
@@ -1222,6 +1243,9 @@ impl Default for FaceConfig {
             min_face_size: 40,
             min_sharpness: 30.0,
             recognition_confidence: 0.65,
+            memory_enabled: false,
+            memory_retention: Duration::from_secs(7 * 24 * 60 * 60),
+            memory_max_faces: 500,
             detector_confidence: 0.5,
         }
     }
@@ -2215,6 +2239,8 @@ mod tests {
         assert!(stored.validate().is_ok());
         assert_eq!(stored.match_frames, 3);
         assert!(stored.match_margin > 0.0);
+        assert!(!stored.memory_enabled, "keeping faces is opt-in");
+        assert_eq!(stored.memory_retention, Duration::from_secs(7 * 86_400));
         for broken in [
             r#"{"match_frames": 0}"#,
             r#"{"match_frames": 21}"#,
@@ -2222,6 +2248,10 @@ mod tests {
             r#"{"unknown_threshold": -0.1}"#,
             r#"{"min_sharpness": -1.0}"#,
             r#"{"recognition_confidence": 1.1}"#,
+            r#"{"memory_retention": "59m"}"#,
+            r#"{"memory_retention": "91d"}"#,
+            r#"{"memory_max_faces": 0}"#,
+            r#"{"memory_max_faces": 1001}"#,
         ] {
             let config: FaceConfig = serde_json::from_str(broken).unwrap();
             assert!(config.validate().is_err(), "{broken}");

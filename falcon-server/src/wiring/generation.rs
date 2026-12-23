@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
+use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
 use crate::stills::MediaStills;
@@ -172,6 +173,16 @@ impl Generation {
         let cv_persistence_health = cv_health.component("cv:persistence");
         let stills: Arc<dyn falcon_core::StillStore> =
             Arc::new(MediaStills::new(media.clone(), repos.stills.clone()));
+        let face_memory = SealedFaces::new(
+            repos.unassigned_faces.clone(),
+            crate::keys::envelope(config, repos),
+            clock.clone(),
+            &settings.face,
+        );
+        let faces = faces.map(|stack| falcon_vision::FaceStack {
+            memory: face_memory.for_analysis(),
+            ..stack
+        });
         let analysis = match object_detector {
             Some(detector) => Some(Arc::new(wire_analysis::AnalysisRig::new(
                 detector,
@@ -247,6 +258,7 @@ impl Generation {
         }
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
+        handles.push(face_memory.spawn_sweep(scope));
 
         // Cameras: the reconciler starts every stored camera. One that
         // cannot be built is marked unhealthy and does not hold up boot.
@@ -267,6 +279,7 @@ impl Generation {
             hls_registry,
             face_matcher,
             face_enroller,
+            face_memory,
             camera_registry: &registry,
             camera_lifecycle: Arc::new(ReconcilerLifecycle(reconciler)),
             settings_lifecycle: Arc::new(ReloadLifecycle(reloads.clone())),

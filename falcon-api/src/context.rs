@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AlertNotifier, CameraId, CameraStats, ClipExporter, RuntimeSettings, StillStore,
+    AlertNotifier, CameraId, CameraStats, ClipExporter, FaceMemory, RuntimeSettings, StillStore,
 };
 use falcon_db::Repositories;
 use falcon_storage::{CredentialSealer, DiskMonitor};
@@ -146,6 +146,9 @@ pub struct ApiContext {
     /// Embeds the faces in enrolled photos (adr/0073). `None` while face
     /// recognition is off or one of its models is missing.
     pub enroller: Option<Arc<FaceEnroller>>,
+    /// The kept faces nobody is assigned to (adr/0074); empty while keeping
+    /// them is off.
+    pub face_memory: Arc<dyn FaceMemory>,
     /// The server's reconciler, driven after each camera write commits.
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
     /// Rebuilds the runtime after a settings write commits.
