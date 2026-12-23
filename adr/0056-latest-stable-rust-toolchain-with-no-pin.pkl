@@ -1,0 +1,40 @@
+amends "Adr.pkl"
+
+id = 56
+title = "Latest stable Rust toolchain with no pin"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "An exact compiler pin was restated in `rust-toolchain.toml`, the Dockerfile and `docs/operations/deployment.md`, and had to be bumped by hand in all three at every Rust release, one every six weeks."
+  "Between bumps the pin held the workspace back from new syntax, lints and compiler performance."
+  "Rust 1.x promises that code which compiles on one stable release compiles on the next, so what a release can break is mostly lints and diagnostics."
+}
+decision {
+  "`rust-toolchain.toml` names `channel = \"stable\"` and no version; it is the one place the compiler is selected."
+  "`rust-version` in the root `Cargo.toml` is the floor the workspace supports, not a pin; it is raised only when the code needs a newer release."
+  "The image builds on `cargo-chef:latest-rust-1-bookworm`, whose Debian suite is the distroless runtime's so the binary finds its glibc, and then installs the toolchain `rust-toolchain.toml` names, before any dependency is compiled."
+  "CI runs a bare `rustup toolchain install`, never `rustup show active-toolchain ||` before it, because that accepts whatever stable the runner image preinstalled."
+  "Whatever a new release breaks is fixed in this repository when it lands, not avoided by pinning the previous one."
+  "No nightly feature is used anywhere in the workspace."
+}
+consequences {
+  "A new Rust release is taken up with no change to the repository."
+  "A new lint or diagnostic can turn CI red on a change that did not cause it."
+  "Rebuilding an old commit may use a newer compiler than its first build did, so a build is not reproducible from the commit alone."
+  "A local toolchain moves only at `rustup update`, and a cached image layer keeps its compiler until the layer is rebuilt, so either can trail CI."
+  "Nothing in CI builds on the floor, so `rust-version` is a declared minimum, not a tested one."
+}
+alternatives {
+  new {
+    option = "Pin an exact release"
+    rejectedBecause =
+      "It needs a manual bump in several files every six weeks and holds back new syntax, lints and compiler performance between bumps."
+  }
+  new {
+    option = "Float on the nightly channel"
+    rejectedBecause =
+      "Nightly carries no stability promise, so a build could break for reasons that are not this repository's to fix."
+  }
+}
+issues { 88 }
+tags { "build"; "ci" }

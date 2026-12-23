@@ -102,7 +102,7 @@ jobs:
         run: bash .github/ci/slot.sh "$TASK"
       - if: steps.slot.outputs.active == 'true'
         name: Install toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       - if: steps.slot.outputs.active == 'true'
         name: Install nasm (openh264 source build) and ffmpeg (stream fixtures)
         run: sudo apt-get update && sudo apt-get install -y nasm ffmpeg

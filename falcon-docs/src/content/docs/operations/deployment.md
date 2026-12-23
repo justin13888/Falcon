@@ -16,12 +16,12 @@ the container image, the compose deployment, and the development stack.
 
 ### Toolchain
 
-The workspace builds on **stable Rust, pinned to the `rust-version` in
-the manifest** — currently `1.100`, edition 2024, resolver 3.
-`rust-toolchain.toml` pins the same stable version so local builds, CI,
-and the Dockerfile (`ARG RUST_VERSION=1.100`) compile with one compiler.
-The pin tracks the latest stable release rather than the lowest that
-compiles (sqlx 0.9 alone needs 1.94) — bump all three pins together (D3).
+The workspace builds on **the latest stable Rust**, edition 2024,
+resolver 3. `rust-toolchain.toml` names `channel = "stable"`, so CI
+and the Dockerfile (`cargo-chef:latest-rust-1-bookworm`) pick up a new release with
+no bump anywhere, and a local checkout does at its next `rustup update`;
+whatever a new release breaks is fixed in-repo when it lands. The
+manifest's `rust-version` (currently `1.100`) is only a floor (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -37,7 +37,7 @@ CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
 and the aggregate `check`. Its `[tools]` section pins the auxiliary cargo
 tooling (cargo-nextest, cargo-llvm-cov, cargo-hack) and Node 22 for the
-frontend; the compiler itself stays pinned by `rust-toolchain.toml`.
+frontend; the compiler itself is selected by `rust-toolchain.toml`.
 
 The five one-shot gates (`lint`, `coverage`, `all-features`,
 `features:check`, `docs:check`) set `CARGO_INCREMENTAL=0`. A gate pays for
@@ -159,7 +159,7 @@ compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.100` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1-bookworm` | installs `nasm`, copies `rust-toolchain.toml`, installs the latest stable it names |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
@@ -179,6 +179,10 @@ treats a missing nasm as non-fatal — without it the image silently ships the
 pure-C decoder, a decode-throughput regression that no build error would
 surface. Putting it in the base means no descendant can compile openh264
 without it.
+
+The base tag names the Debian suite, and it is the runtime's
+(`cc-debian12`, bookworm): a binary linked against a newer glibc than the
+runtime carries does not start.
 
 A `.dockerignore` excludes `target/` from the build context for the same
 correctness reason: a host `target/` copied in by `COPY . .` would land on
@@ -532,7 +536,7 @@ with nothing listening, `config-validate` must accept the example config,
 and `libonnxruntime` must exist at the path `ORT_DYLIB_PATH` names (the
 regression guard for "ONNX Runtime provisioning" above).
 
-The toolchain comes from `rust-toolchain.toml` (which pins the
+The toolchain comes from `rust-toolchain.toml` (latest stable; it also lists the
 `rustfmt`/`clippy` components — rustup's minimal CI profile omits them
 otherwise); `nasm` is installed for the openh264 source build;
 `Swatinem/rust-cache` caches the target dir. Two disk measures keep the
@@ -619,11 +623,12 @@ image.
   integration paths locally. The deployments are `deploy/compose.yaml`
   and the Helm chart (adr/0041), which pin their infrastructure images to
   a release line and ship no development services.
-- **D3 — Stable toolchain, single pin.** `rust-version` (manifest),
-  `rust-toolchain.toml`, and the Dockerfile `RUST_VERSION` must name the
-  same stable release, bumped together in one PR. No nightly features are
-  used anywhere in the workspace. Rejected: nightly channel (unpinned
-  nightly makes builds time-dependent and contradicts the Dockerfile).
+- **D3 — Latest stable toolchain, no pin** (adr/0056).
+  `rust-toolchain.toml` names `stable` and the Dockerfile builds on
+  `cargo-chef:latest-rust-1-bookworm`; `rust-version` in the manifest is only the
+  floor. A new lint or diagnostic that breaks the build is fixed in-repo
+  when the release lands. No nightly features are used anywhere in the
+  workspace.
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
