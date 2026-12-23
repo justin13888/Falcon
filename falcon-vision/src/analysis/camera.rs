@@ -262,10 +262,7 @@ impl CameraAnalyzer {
         }
         let crops: Vec<RegionCrop> = regions
             .into_iter()
-            .map(|rect| RegionCrop {
-                rect,
-                pixels: frame.crop_rgb(rect),
-            })
+            .map(|rect| RegionCrop::cut(&frame, rect))
             .collect();
         let rx = self.scheduler.submit(self.camera_id, crops);
         state.inflight = Some(Inflight {

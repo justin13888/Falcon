@@ -229,10 +229,7 @@ pub(crate) async fn infer(
     };
     let crops = regions
         .iter()
-        .map(|&rect| RegionCrop {
-            rect,
-            pixels: candidate.frame.crop_rgb(rect),
-        })
+        .map(|&rect| RegionCrop::cut(&candidate.frame, rect))
         .collect();
     let detector_name = detector.name().to_string();
     let scheduler = match InferenceScheduler::start(detector, InferenceSchedulerConfig::default()) {

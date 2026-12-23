@@ -92,6 +92,7 @@ impl Harness {
 fn crop(tag: u32, x: u32, y: u32) -> RegionCrop {
     RegionCrop {
         rect: PixelRect::new(x, y, tag, 8),
+        frame: (640, 360),
         pixels: RgbImage::new(tag, 8),
     }
 }
