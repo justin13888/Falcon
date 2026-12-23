@@ -3,8 +3,10 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{PortError, ReviewSeverity, StillRow};
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use parking_lot::Mutex;
 use proptest::prelude::*;
+use tokio::sync::Notify;
 
 use super::*;
 use crate::analysis::test_stream::moving_square_stream;
@@ -260,6 +262,62 @@ async fn a_failed_store_loses_only_that_still() {
     capture.finish(&[]).await;
     let kinds: Vec<_> = store.kept.lock().iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [StillKind::Preview]);
+}
+
+/// Says when it was first asked to store, and never finishes.
+#[derive(Default)]
+struct Stuck(Notify);
+
+#[async_trait]
+impl StillStore for Stuck {
+    async fn put(&self, _still: &StillRow, _jpeg: Bytes) -> Result<(), PortError> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+    async fn open(&self, _still: &StillRow) -> Result<Option<Bytes>, PortError> {
+        Ok(None)
+    }
+}
+
+/// With the store stuck, the queue fills and every still past it is dropped
+/// and counted at once, never waited for (adr/0065).
+#[tokio::test]
+async fn stills_past_a_full_queue_are_dropped_and_counted() {
+    const EXTRA: usize = 3;
+    let store = Arc::new(Stuck::default());
+    let mut capture = StillCapture::start(CameraId::new(), Some(store.clone()));
+    let frame = frame(64, 36);
+    let item = ReviewItemId::new();
+    capture.observe(&[], Some(item), (&frame, at(0)), std::iter::empty());
+    // The writer has taken the snapshot and will take nothing more.
+    store.0.notified().await;
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let dropped = || {
+        let drops = snapshotter.snapshot().into_vec().into_iter();
+        drops
+            .filter(|(key, ..)| key.key().name() == "falcon_vision_stills_dropped_total")
+            .map(|(key, _, _, value)| {
+                let kind = key.key().labels().find(|l| l.key() == "kind").unwrap();
+                (kind.value().to_owned(), value)
+            })
+            .collect::<Vec<_>>()
+    };
+    metrics::with_local_recorder(&recorder, || {
+        let mut tiles = (0i64..).map(|i| at(i * 10));
+        for at in tiles.by_ref().take(QUEUE) {
+            capture.frame(&frame, at);
+        }
+        assert_eq!(dropped(), [], "the queue holds {QUEUE}");
+        for at in tiles.take(EXTRA) {
+            capture.frame(&frame, at);
+        }
+    });
+    let expected = DebugValue::Counter(EXTRA as u64);
+    assert_eq!(dropped(), [("preview".to_owned(), expected)]);
+    let (queue, _) = capture.queue.as_ref().unwrap();
+    assert_eq!(queue.capacity(), 0, "the queued stills stay queued");
 }
 
 #[test]
