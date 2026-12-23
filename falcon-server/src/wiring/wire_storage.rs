@@ -1,6 +1,7 @@
 //! Storage wiring: the backend stack, the stores' identity checks
 //! (adr/0061), off-site replication (adr/0063) and the disk monitor.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use falcon_api::StorageDisks;
@@ -11,8 +12,9 @@ use falcon_core::{
 use falcon_db::Repositories;
 use falcon_record::{DbOutbox, ReplicaTarget, Replicator};
 use falcon_storage::{
-    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, GuardedStorage,
-    RedundantStorage, Spool, Storage, StorageError, StoreIdentities, StoreRole, StoreStatus,
+    ChunkStore, CredentialSealer, DiskMonitor, DiskPressure, EncryptedStorage, Envelope,
+    GuardedStorage, RedundantStorage, Spool, Storage, StorageError, StoreIdentities, StoreRole,
+    StoreStatus,
 };
 use jiff::Timestamp;
 use tokio::task::JoinHandle;
@@ -223,10 +225,10 @@ fn report_stores(stores: &StoreIdentities, health: &HealthSignal) {
 /// The disk monitor over every filesystem backend root, if any exists.
 pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     // Disk monitor over every filesystem backend root ([storage/interface]):
-    // publishes the disk gauges and (as `DiskPressure`) drives the retention
-    // sweeper's eviction (adr/0065). It
-    // never feeds `/readyz` (adr/0017). Only built when a filesystem
-    // backend exists — S3/memory have no local medium to watch.
+    // publishes the disk gauges and drives the retention sweeper's eviction
+    // from the primary's ([`primary_pressure`]). It never feeds `/readyz`
+    // (adr/0017). Only built when a filesystem backend exists — S3/memory
+    // have no local medium to watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
         .chain(config.storage.fallbacks.iter())
         .chain(config.storage.replicas.iter())
@@ -243,6 +245,25 @@ pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     })
 }
 
+/// Where the primary backend, the one footage is written to, stores it on a
+/// disk.
+fn primary_root(config: &FalconConfig) -> Option<&Path> {
+    match &config.storage.primary {
+        StorageBackendConfig::Filesystem { root } => Some(root),
+        _ => None,
+    }
+}
+
+/// The disk eviction keeps room on: the primary's. Footage deleted for a
+/// full fallback need not be there, and the original is not given up for a
+/// replica's copy (adr/0065).
+pub(super) fn primary_pressure(
+    config: &FalconConfig,
+    disk_monitor: &Option<Arc<DiskMonitor>>,
+) -> Option<Arc<dyn DiskPressure>> {
+    disk_monitor.as_ref()?.pressure(primary_root(config)?)
+}
+
 /// The monitored disks as the health API reads them (adr/0060): footage is
 /// written to the primary backend, so that is the one whose filling is
 /// forecast.
@@ -251,10 +272,7 @@ pub(super) fn storage_disks(
     disk_monitor: &Option<Arc<DiskMonitor>>,
 ) -> Option<StorageDisks> {
     let monitor = disk_monitor.clone()?;
-    let primary = match &config.storage.primary {
-        StorageBackendConfig::Filesystem { root } => Some(root.clone()),
-        _ => None,
-    };
+    let primary = primary_root(config).map(Path::to_path_buf);
     Some(StorageDisks { monitor, primary })
 }
 

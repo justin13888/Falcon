@@ -28,7 +28,7 @@ decision {
   "While a camera's tiered chunks exceed `quota_bytes` (0 is no quota), its oldest non-event chunks are deleted first, then its oldest event chunks. The quota overrides the day windows; eviction overrides both. None of them overrides a hold."
   "A retention hold is on a review item or on a camera and time range. It pins every sealed chunk of its camera its span touches, and nothing deletes a pinned chunk, however full the disk: not a day window, the `discard` tier, the quota, nor eviction."
   "A held review item's span is read from the item at every check, so an open item is held to its end, a false positive too. The pre- and post-roll are not added; a hold on a range takes in more."
-  "Every minute eviction checks the free space of the filesystem roots, the least of them counting, and deletes footage while it is short: `storage.disk_evict_enabled`, on by default."
+  "Every minute eviction checks the free space of the disk the primary store is on, and deletes footage while it is short: `storage.disk_evict_enabled`, on by default. The disk of a fallback or replica never makes it delete."
   "Short is less than `storage.evict_horizon` (1 h) of recording at the current write rate, or than `storage.disk_min_free_bytes`. It stops `storage.disk_evict_hysteresis_bytes` past that."
   "The write rate is the sum over cameras of what each sealed in the last decision delay, over the time that footage spans. Retention deletes nothing that young, so it is all there to measure."
   "The horizon claims at most half of what is free or could be freed, held footage not counted, so a store too small for an hour of recording still keeps footage."
@@ -63,6 +63,7 @@ consequences {
   "Event footage outlasts all other footage on a full store, so continuous footage can shrink to nothing while old events stay; `event_days` bounds them."
   "Held footage can fill the disk. Eviction then deletes everything else and logs that nothing evictable is left, and recording fails when space runs out; only releasing a hold frees it."
   "An event reported after its chunk was evicted while awaiting its tier has no footage. It takes a store with no older non-event footage left."
+  "A fallback or replica disk smaller than the footage it is sent fills up and refuses copies, which its gauge and `storage:replication` show; the recording settings, or a larger disk, bound that."
   "The store quota counts footage only: database snapshots, init segments and replicas come on top."
   "A camera whose held footage exceeds its quota keeps no other tiered footage: each sweep deletes it all, which is what the warning is for."
   "Holding pins whole chunks, up to a minute either side of the span asked for."
@@ -74,6 +75,11 @@ alternatives {
     option = "Keep a fixed number of free bytes"
     rejectedBecause =
       "No one number suits both two cameras and sixty-four: it is minutes of recording for one and wastes the disk of the other."
+  }
+  new {
+    option = "Keep the horizon free on every filesystem root, fallbacks and replicas included"
+    rejectedBecause =
+      "Footage is written to the primary, so deleting it need free nothing on a full fallback: the primary would lose its footage, events too, for a disk that stays full. A full replica would trade originals for copies."
   }
   new {
     option = "Leave chunks awaiting their tier until after event footage"

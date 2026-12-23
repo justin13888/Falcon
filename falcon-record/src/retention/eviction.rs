@@ -210,7 +210,7 @@ impl Evicted {
 }
 
 impl RetentionSweeper {
-    /// Keep the disks `pressure` reads able to take `config.horizon` of
+    /// Keep the disk `pressure` reads, the one footage is stored on, able to take `config.horizon` of
     /// recording by evicting footage, regardless of every camera's recording
     /// settings ([stream/retention] eviction, D5).
     #[must_use]
@@ -288,7 +288,7 @@ impl RetentionSweeper {
         };
         // Bytes free once `gone` has gone.
         let free_after = |gone: &Evicted| match &limit.space {
-            Space::Disk(pressure) => pressure.min_free_bytes(),
+            Space::Disk(pressure) => pressure.free_bytes(),
             Space::Quota(quota) => Some(quota.saturating_sub(stored.saturating_sub(gone.bytes))),
         };
         let Some(free) = free_after(gone) else {

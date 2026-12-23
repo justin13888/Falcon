@@ -1129,7 +1129,7 @@ async fn eviction_follows_the_limits_configured() {
 }
 
 /// Issue #74: a full fallback or replica disk takes no footage from the
-/// primary, whose deletion would free nothing there.
+/// primary, however little that frees there.
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn a_full_secondary_disk_evicts_nothing() {

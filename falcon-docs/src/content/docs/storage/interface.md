@@ -180,9 +180,12 @@ sampled.
 
 The monitor never blocks or fails a write itself. The retention sweeper's
 eviction ([../stream/retention.md](../stream/retention.md)), which frees
-space so recording survives, sees it through the `DiskPressure` trait:
-`min_free_bytes()` is the minimum across roots from the latest sample, `None`
-unless *every* root sampled successfully; `resample()` takes a fresh sample;
+space so recording survives, sees one root of it, the primary backend's,
+through the `DiskPressure` trait (`DiskMonitor::pressure(root)`):
+deleting footage need free nothing on a fallback, and a replica's copy is
+not worth the original.
+`free_bytes()` is that root's latest sample, `None` if it failed;
+`resample()` takes a fresh one;
 and `evicts_below(bytes)` is told the free space eviction keeps, which moves
 with the cameras' write rate and which `watermark_bytes()` then reports to
 the health API. The trait lets eviction tests drive a simulated disk. An

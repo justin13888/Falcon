@@ -12,7 +12,7 @@ use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Start the `retention-sweeper` task, with eviction for a disk
+/// Start the `retention-sweeper` task, with eviction for the primary disk
 /// (`storage.disk_evict_enabled`) and for `storage.store_quota_bytes`.
 pub(super) fn spawn_retention_sweeper(
     config: &FalconConfig,
@@ -51,8 +51,8 @@ pub(super) fn retention_sweeper(
     // camera row each tick by its stored recording settings, read afresh
     // every sweep, or keep-forever for a camera with none (adr/0046). The
     // same task evicts footage, ignoring every setting but no hold, for each
-    // limit configured: free disk space where a disk monitor exists, and the
-    // store quota (adr/0065).
+    // limit configured: free space on the primary store's disk, if it is on
+    // one, and the store quota (adr/0065).
     let policies = CameraRecordingPolicies::new(repos.cameras.clone());
     let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(config.storage.chunk_duration),
@@ -67,13 +67,11 @@ pub(super) fn retention_sweeper(
         watermark_bytes: config.storage.disk_min_free_bytes,
         hysteresis_bytes: config.storage.disk_evict_hysteresis_bytes,
     };
-    match (&disk_monitor, config.storage.disk_evict_enabled) {
-        (Some(monitor), true) => {
-            sweeper = sweeper.with_disk_eviction(
-                monitor.clone() as Arc<dyn falcon_storage::DiskPressure>,
-                eviction.clone(),
-                event_bus.clone(),
-            );
+    let disk = super::wire_storage::primary_pressure(config, disk_monitor);
+    let on_disk = disk.is_some();
+    match (disk, config.storage.disk_evict_enabled) {
+        (Some(disk), true) => {
+            sweeper = sweeper.with_disk_eviction(disk, eviction.clone(), event_bus.clone());
         }
         (Some(_), false) => {
             info!(
@@ -84,7 +82,7 @@ pub(super) fn retention_sweeper(
         (None, _) => {}
     }
     match config.storage.store_quota_bytes {
-        0 if disk_monitor.is_none() => {
+        0 if !on_disk => {
             info!(
                 "no storage.store_quota_bytes: object storage reports no free \
                  space, so footage is bounded only by the cameras' recording settings"

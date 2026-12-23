@@ -624,10 +624,10 @@ pub struct StorageConfig {
     /// database or key file, is refused at load. Unused with the `memory`
     /// backend, which spools in memory.
     pub spool_dir: PathBuf,
-    /// The least free space eviction keeps on every filesystem root
+    /// The least free space eviction keeps on the primary backend's disk
     /// (`disk_evict_enabled`), however little the cameras write; usually
     /// `evict_horizon` asks for more. It never affects `/readyz` (adr/0017).
-    /// Ignored when no filesystem backend is configured. Default 1 GiB.
+    /// Ignored unless the primary is a filesystem. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
     /// completed write survives power loss. Default `true`; `false` opts out
@@ -647,7 +647,7 @@ pub struct StorageConfig {
     pub orphan_sweep_interval: Duration,
     /// Maximum orphaned objects deleted per sweep pass.
     pub orphan_max_delete_per_sweep: u32,
-    /// Disk eviction (adr/0065): when a filesystem root has less free space
+    /// Disk eviction (adr/0065): when the primary's disk has less free space
     /// than `evict_horizon` of recording, or than `disk_min_free_bytes`,
     /// delete the oldest footage, event footage last and none under a
     /// retention hold, whatever the cameras' recording settings. Loud:

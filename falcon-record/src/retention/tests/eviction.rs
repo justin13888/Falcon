@@ -42,7 +42,7 @@ impl FillingDisk {
 }
 
 impl DiskPressure for FillingDisk {
-    fn min_free_bytes(&self) -> Option<u64> {
+    fn free_bytes(&self) -> Option<u64> {
         Some(self.free())
     }
     fn resample(&self) {}

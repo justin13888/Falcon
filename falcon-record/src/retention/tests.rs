@@ -1138,7 +1138,7 @@ impl FakePressure {
 }
 
 impl falcon_storage::DiskPressure for FakePressure {
-    fn min_free_bytes(&self) -> Option<u64> {
+    fn free_bytes(&self) -> Option<u64> {
         Some(self.free.load(std::sync::atomic::Ordering::Relaxed))
     }
     fn resample(&self) {

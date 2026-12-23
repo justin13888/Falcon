@@ -51,8 +51,8 @@ root = "/app/data/segments"
 
 [storage]
 fallback_budget = "10s"
-# The least free space eviction keeps on every filesystem root, however
-# little the cameras write.
+# The least free space eviction keeps on the primary's disk, however little
+# the cameras write.
 disk_min_free_bytes = 1073741824
 # fsync_on_write = true  # fsync fs segment writes; set false for flash-wear-sensitive installs
 # Orphan reconciliation (docs/stream/retention.md): crash-mid-put objects

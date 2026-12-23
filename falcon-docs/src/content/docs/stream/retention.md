@@ -137,7 +137,7 @@ settings expect (adr/0065). The run loop checks each configured limit every
 
 | Limit | Free space is | On when |
 |---|---|---|
-| disk | the least free on any filesystem root ([../storage/interface.md](../storage/interface.md)) | `storage.disk_evict_enabled` (default) and a filesystem backend |
+| disk | what is free on the primary backend's disk ([../storage/interface.md](../storage/interface.md)); a full fallback or replica disk evicts nothing | `storage.disk_evict_enabled` (default) and a filesystem primary |
 | store quota | `storage.store_quota_bytes` less all sealed footage | the quota is set; for object storage, which reports no free space |
 
 - **Starts** below `storage.evict_horizon` (1 h) of recording at the current

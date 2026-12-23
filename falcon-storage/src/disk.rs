@@ -2,15 +2,15 @@
 //!
 //! A [`DiskMonitor`] samples `statvfs` for every configured filesystem
 //! backend root, publishes the `falcon_storage_disk_available_bytes` /
-//! `falcon_storage_disk_used_ratio` gauges, and reports pressure against the
-//! `storage.disk_min_free_bytes` watermark to the retention sweeper
+//! `falcon_storage_disk_used_ratio` gauges, and shows the disk footage is stored
+//! on to the retention sweeper, which evicts from it
 //! ([storage/interface](../../docs/storage/interface.md)). The gauges are the
 //! alert channel; `/readyz` never checks disk (adr/0017). The monitor never
 //! blocks or fails a write.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use metrics::gauge;
 use tracing::warn;
@@ -87,6 +87,18 @@ impl DiskMonitor {
             .collect()
     }
 
+    /// The disk under `root`, for eviction. Only the root footage is written
+    /// to belongs here: deleting footage need free nothing on the others
+    /// (adr/0065). `None` when `root` is not monitored.
+    #[must_use]
+    pub fn pressure(self: &Arc<Self>, root: &Path) -> Option<Arc<dyn DiskPressure>> {
+        let index = self.roots.iter().position(|r| r == root)?;
+        Some(Arc::new(RootPressure {
+            monitor: self.clone(),
+            index,
+        }))
+    }
+
     /// The free space below which footage is evicted: what
     /// [`DiskPressure::evicts_below`] was last told, or
     /// `storage.disk_min_free_bytes` while eviction is off.
@@ -156,19 +168,18 @@ fn sample_root(root: &Path) -> Result<DiskSpace, String> {
     }
 }
 
-/// The disks as the eviction loop sees them
-/// ([stream/retention](../../docs/stream/retention.md) eviction): the
-/// current worst-case free space across roots, plus the ability to take a
-/// fresh sample after deleting data. Trait-shaped so eviction is testable
-/// with a fake.
+/// The disk footage is stored on, as the eviction loop sees it
+/// ([stream/retention](../../docs/stream/retention.md) eviction): its free
+/// space, plus the ability to take a fresh sample after deleting data.
+/// Trait-shaped so eviction is testable with a fake.
 pub trait DiskPressure: Send + Sync + 'static {
-    /// Minimum available bytes across all roots from the latest sample.
-    /// `None` when no root has a successful sample — callers must treat
-    /// unknown pressure as "do nothing", never as "evict".
-    fn min_free_bytes(&self) -> Option<u64>;
+    /// Available bytes at the latest sample. `None` when it failed —
+    /// callers must treat unknown pressure as "do nothing", never as
+    /// "evict".
+    fn free_bytes(&self) -> Option<u64>;
 
-    /// Take a fresh sample (one `statvfs` per root — cheap, but a dying
-    /// disk may stall; eviction calls this between small delete batches).
+    /// Take a fresh sample (one `statvfs` — cheap, but a dying disk may
+    /// stall; eviction calls this between small delete batches).
     fn resample(&self);
 
     /// Told at each check the free space below which footage is evicted,
@@ -176,23 +187,34 @@ pub trait DiskPressure: Send + Sync + 'static {
     fn evicts_below(&self, bytes: u64);
 }
 
-impl DiskPressure for DiskMonitor {
-    fn min_free_bytes(&self) -> Option<u64> {
-        let state = self.state.lock().ok()?;
-        state
-            .iter()
-            .map(|s| s.as_ref().ok().map(|space| space.available_bytes))
-            .collect::<Option<Vec<u64>>>()?
-            .into_iter()
-            .min()
+/// One root of a [`DiskMonitor`], from [`DiskMonitor::pressure`].
+#[derive(Debug)]
+struct RootPressure {
+    monitor: Arc<DiskMonitor>,
+    index: usize,
+}
+
+impl DiskPressure for RootPressure {
+    fn free_bytes(&self) -> Option<u64> {
+        let state = self.monitor.state.lock().ok()?;
+        let space = state.get(self.index)?.as_ref().ok()?;
+        Some(space.available_bytes)
     }
 
     fn resample(&self) {
-        self.sample();
+        let Some(root) = self.monitor.roots.get(self.index) else {
+            return;
+        };
+        let sample = sample_root(root);
+        if let Ok(mut state) = self.monitor.state.lock()
+            && let Some(slot) = state.get_mut(self.index)
+        {
+            *slot = sample;
+        }
     }
 
     fn evicts_below(&self, bytes: u64) {
-        self.evict_below.store(bytes, Ordering::Relaxed);
+        self.monitor.evict_below.store(bytes, Ordering::Relaxed);
     }
 }
 
@@ -213,7 +235,7 @@ fn nearest_existing_ancestor(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -239,9 +261,9 @@ mod tests {
     fn usage_names_every_root_with_its_space() {
         let dir = tempfile::tempdir().unwrap();
         let roots = vec![dir.path().to_path_buf(), dir.path().join("replica")];
-        let monitor = DiskMonitor::new(roots.clone(), 42);
+        let monitor = Arc::new(DiskMonitor::new(roots.clone(), 42));
         assert_eq!(monitor.watermark_bytes(), 42);
-        monitor.evicts_below(43);
+        monitor.pressure(dir.path()).unwrap().evicts_below(43);
         assert_eq!(monitor.watermark_bytes(), 43);
         let usage = monitor.usage();
         assert_eq!(
@@ -253,6 +275,36 @@ mod tests {
             assert!(space.total_bytes > 0);
             assert!(space.available_bytes <= space.total_bytes);
         }
+    }
+
+    /// Eviction reads the one disk it is given: neither a fuller nor an
+    /// unreadable one beside it changes what it sees.
+    #[test]
+    fn pressure_is_of_the_one_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots: Vec<_> = ["primary", "fallback", "replica"]
+            .iter()
+            .map(|name| dir.path().join(name))
+            .collect();
+        let monitor = Arc::new(DiskMonitor::new(roots.clone(), 0));
+        let space = |available_bytes| {
+            Ok(DiskSpace {
+                total_bytes: 1_000,
+                available_bytes,
+            })
+        };
+        let state = vec![space(500), space(0), Err("gone".into())];
+        *monitor.state.lock().unwrap() = state.clone();
+        let of = |root: &Path| monitor.pressure(root).unwrap();
+        assert_eq!(of(&roots[0]).free_bytes(), Some(500));
+        assert_eq!(of(&roots[1]).free_bytes(), Some(0));
+        assert_eq!(of(&roots[2]).free_bytes(), None);
+        assert!(monitor.pressure(dir.path()).is_none(), "not monitored");
+
+        of(&roots[0]).resample();
+        let now = monitor.state.lock().unwrap().clone();
+        assert_ne!(now[0], state[0], "sampled again");
+        assert_eq!(now[1..], state[1..], "the others are left as they were");
     }
 
     #[test]

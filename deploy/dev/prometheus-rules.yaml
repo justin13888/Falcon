@@ -6,13 +6,14 @@
 groups:
   - name: falcon-storage
     rules:
-      # Eviction keeps storage.evict_horizon of recording free, and never
-      # less than storage.disk_min_free_bytes (docs/stream/retention.md), so
-      # a disk full of footage settles above this line once the cameras write
-      # more than about 2 GiB an hour. Below it then, footage is not what
-      # fills the disk, or eviction cannot keep up. The example config's
-      # minimum is 1 GiB (deploy/falcon.example.toml); this fires at double
-      # that, per storage root. Tune the two thresholds together.
+      # Eviction keeps storage.evict_horizon of recording free on the primary
+      # store's disk, and never less than storage.disk_min_free_bytes
+      # (docs/stream/retention.md), so that disk, full of footage, settles
+      # above this line once the cameras write more than about 2 GiB an hour.
+      # Below it then, footage is not what fills the disk, or eviction cannot
+      # keep up. The example config's minimum is 1 GiB
+      # (deploy/falcon.example.toml); this fires at double that, per storage
+      # root. Tune the two thresholds together.
       - alert: FalconDiskFreeLow
         # falcon_storage_disk_available_bytes{root} is sampled by the disk
         # monitor (docs/core/observability.md, falcon-storage/src/disk.rs).
@@ -24,9 +25,10 @@ groups:
           summary: "Falcon storage root {{ $labels.root }} is low on free space"
           description: >-
             Free space on storage root {{ $labels.root }} has been below
-            2 GiB for 10 minutes. Eviction deletes the oldest footage,
-            overriding the recording settings, to keep
-            storage.disk_min_free_bytes free. Free space or grow the array.
+            2 GiB for 10 minutes. On the primary store's disk eviction
+            deletes the oldest footage, overriding the recording settings, to
+            keep storage.disk_min_free_bytes free; a fallback or replica disk
+            goes on filling. Free space or grow the array.
       # Eviction takes event footage only once no other footage is left, so
       # this is the store failing to keep what recording is for.
       - alert: FalconEventFootageEvicted
