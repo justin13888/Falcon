@@ -401,18 +401,10 @@ pub fn encode_embedding(embedding: &[f32]) -> Vec<u8> {
 /// Decode an f32 embedding from little-endian BLOB bytes. Rejects inputs
 /// that aren't a multiple of 4 bytes.
 pub fn decode_embedding(bytes: &[u8]) -> Result<Vec<f32>, &'static str> {
-    if !bytes.len().is_multiple_of(4) {
+    let (chunks, []) = bytes.as_chunks::<4>() else {
         return Err("embedding blob must be a multiple of 4 bytes");
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        // chunks_exact yields exact 4-byte slices, so try_into never fails.
-        let arr: [u8; 4] = chunk
-            .try_into()
-            .map_err(|_| "chunks_exact produced wrong length")?;
-        out.push(f32::from_le_bytes(arr));
-    }
-    Ok(out)
+    };
+    Ok(chunks.iter().copied().map(f32::from_le_bytes).collect())
 }
 
 #[cfg(test)]

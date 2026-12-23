@@ -15,22 +15,12 @@ const E: &str = "runtime_settings";
 
 /// The settings as stored, with the revision a writer must name to replace
 /// them. Revision 0 is the defaults, never saved.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StoredSettings {
     pub settings: RuntimeSettings,
     pub revision: i64,
     /// When they were last saved; `None` at revision 0.
     pub updated_at: Option<Timestamp>,
-}
-
-impl Default for StoredSettings {
-    fn default() -> Self {
-        Self {
-            settings: RuntimeSettings::default(),
-            revision: 0,
-            updated_at: None,
-        }
-    }
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
