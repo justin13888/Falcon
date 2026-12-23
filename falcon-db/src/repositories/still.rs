@@ -547,6 +547,7 @@ mod tests {
             started_at: at(0),
             ended_at: Some(at(1)),
             labels: vec!["person".into()],
+            label_scores: std::collections::BTreeMap::new(),
             zones: Vec::new(),
             recording_id: None,
             segment_id: None,

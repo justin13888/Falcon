@@ -1,17 +1,23 @@
 //! `/api/review` (adr/0038): review items listed and filtered, their
-//! detections, and the acknowledge, bookmark and false-positive lifecycle.
+//! detections, and the acknowledge, bookmark and false-positive lifecycle;
+//! searched and counted by what was in them, with reviewed state per user
+//! (adr/0069).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod support;
 
-use falcon_api::PROBLEM_BASE;
+use std::collections::BTreeMap;
+
+use falcon_api::{AuthSettings, PROBLEM_BASE};
 use falcon_core::{
-    CameraId, DetectionEventRow, EventId, ReviewItemId, ReviewItemRow, ReviewSeverity,
+    CameraGroupId, CameraId, DetectionEventRow, EventId, FaceEnrollmentId, FaceIdentity,
+    FaceIdentityId, FaceMatchRow, ReviewItemId, ReviewItemRow, ReviewSeverity,
 };
+use falcon_db::{CameraGroup, Role};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use support::{Harness, OPERATOR, VIEWER};
+use support::{Harness, OPERATOR, Options, VIEWER};
 
 fn item(camera_id: CameraId, at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
     ReviewItemRow {
@@ -21,6 +27,7 @@ fn item(camera_id: CameraId, at: Timestamp, severity: ReviewSeverity) -> ReviewI
         started_at: at,
         ended_at: Some(at + SignedDuration::from_secs(20)),
         labels: vec!["person".into()],
+        label_scores: BTreeMap::new(),
         zones: vec!["porch".into()],
         recording_id: None,
         segment_id: None,
@@ -241,5 +248,357 @@ async fn a_review_item_lists_its_detections() {
         .send()
         .await
         .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+    h.client.assert_conformance();
+}
+
+/// The ids of a search's items, following every page.
+async fn search(h: &Harness, token: &str, query: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        // First, since a parameter that does not repeat takes its first value.
+        let path = format!("/api/review/search?{cursor}{query}");
+        let res = h.client.get(&path).bearer(token).send().await;
+        res.assert_status(200);
+        let page: Value = res.json();
+        found.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["item"]["id"].as_str().unwrap().to_owned()),
+        );
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = format!("cursor={next}&"),
+            None => return found,
+        }
+    }
+}
+
+async fn group(h: &Harness, name: &str, cameras: &[CameraId]) -> CameraGroupId {
+    let now = Timestamp::now();
+    let group = CameraGroup {
+        id: CameraGroupId::new(),
+        name: name.into(),
+        position: 0,
+        cameras: cameras.to_vec(),
+        created_at: now,
+        updated_at: now,
+    };
+    h.infra.repos.camera_groups.create(&group).await.unwrap();
+    group.id
+}
+
+/// Each filter reaches the search over HTTP and narrows it, a repeated one
+/// passes on any of its values, and the pages join up without a repeat.
+#[tokio::test]
+async fn search_filters_by_what_was_in_an_item() {
+    let h = Harness::new().await;
+    let (a, b) = (h.camera("a").await, h.camera("b").await);
+    let base: Timestamp = "2026-03-01T12:00:00Z".parse().unwrap();
+    let person = ReviewItemRow {
+        label_scores: BTreeMap::from([("person".into(), 0.9)]),
+        ..item(a, base, ReviewSeverity::Alert)
+    };
+    let both = ReviewItemRow {
+        labels: vec!["car".into(), "person".into()],
+        label_scores: BTreeMap::from([("car".into(), 0.9), ("person".into(), 0.5)]),
+        zones: vec!["yard, back".into()],
+        ..item(
+            b,
+            base + SignedDuration::from_mins(1),
+            ReviewSeverity::Detection,
+        )
+    };
+    let dog = ReviewItemRow {
+        labels: vec!["dog".into()],
+        zones: Vec::new(),
+        ..item(
+            b,
+            base + SignedDuration::from_hours(24),
+            ReviewSeverity::Alert,
+        )
+    };
+    for row in [&person, &both, &dog] {
+        h.infra.repos.reviews.upsert(row).await.unwrap();
+    }
+    let who = FaceIdentity {
+        id: FaceIdentityId::new(),
+        name: "Ada".into(),
+        description: None,
+        created_at: base,
+        updated_at: base,
+    };
+    let faces = &h.infra.repos.faces;
+    faces.create_identity(&who).await.unwrap();
+    faces
+        .record_match(&FaceMatchRow {
+            id: EventId::new(),
+            camera_id: b,
+            recording_id: None,
+            segment_id: None,
+            review_item_id: Some(both.id),
+            identity_id: who.id,
+            enrollment_id: FaceEnrollmentId::new(),
+            occurred_at: base,
+            similarity: 0.8,
+            bbox: [0.0; 4],
+            acknowledged_at: None,
+        })
+        .await
+        .unwrap();
+    for (row, mark) in [(&person, "bookmarked"), (&dog, "false-positive")] {
+        h.client
+            .put(&format!("/api/review/{}/{mark}", row.id))
+            .bearer(OPERATOR)
+            .send()
+            .await
+            .assert_status(200);
+    }
+    let (ga, gb) = (group(&h, "ga", &[a]).await, group(&h, "gb", &[b]).await);
+
+    let [person, both, dog] = [person, both, dog].map(|row| row.id.to_string());
+    for (query, expected) in [
+        (String::new(), vec![&dog, &both, &person]),
+        ("limit=1".into(), vec![&dog, &both, &person]),
+        ("limit=0".into(), vec![&dog, &both, &person]),
+        (format!("camera_id={a}"), vec![&person]),
+        (
+            format!("camera_id={a}&camera_id={b}"),
+            vec![&dog, &both, &person],
+        ),
+        (format!("group_id={gb}"), vec![&dog, &both]),
+        (
+            format!("group_id={ga}&group_id={gb}"),
+            vec![&dog, &both, &person],
+        ),
+        (format!("group_id={ga}&camera_id={b}"), vec![]),
+        ("label=person".into(), vec![&both, &person]),
+        ("label=person&label=dog".into(), vec![&dog, &both, &person]),
+        ("min_score=0.8".into(), vec![&both, &person]),
+        ("label=person&min_score=0.8".into(), vec![&person]),
+        ("zone=yard%2C+back".into(), vec![&both]),
+        (
+            "zone=porch&zone=yard%2C%20back".into(),
+            vec![&both, &person],
+        ),
+        (format!("identity_id={}", who.id), vec![&both]),
+        (format!("identity_id={}", FaceIdentityId::new()), vec![]),
+        ("severity=alert".into(), vec![&dog, &person]),
+        ("bookmarked=true".into(), vec![&person]),
+        ("false_positive=false".into(), vec![&both, &person]),
+        ("since=2026-03-01T12:01:00Z".into(), vec![&dog, &both]),
+        ("until=2026-03-01T12:01:00Z".into(), vec![&person]),
+        ("label=person&severity=detection".into(), vec![&both]),
+    ] {
+        assert_eq!(
+            search(&h, VIEWER, &query).await,
+            expected.into_iter().cloned().collect::<Vec<_>>(),
+            "{query}"
+        );
+    }
+
+    let page = get(&h, "/api/review/search?label=car").await;
+    assert_eq!(page["items"][0]["item"]["label_scores"]["person"], 0.5);
+    assert!(page["next_cursor"].is_null());
+
+    let days = get(&h, "/api/review/summary?label=person&label=dog").await;
+    assert_eq!(
+        days,
+        serde_json::json!([
+            { "day": "2026-03-02", "alerts": 1, "detections": 0 },
+            { "day": "2026-03-01", "alerts": 1, "detections": 1 },
+        ])
+    );
+    let days = get(&h, "/api/review/summary?utc_offset_minutes=720").await;
+    assert_eq!(
+        days[1]["day"], "2026-03-02",
+        "noon UTC is the next day twelve hours east"
+    );
+
+    for bad in [
+        "search?cursor=nonsense",
+        "search?min_score=2",
+        "search?camera_id=front",
+        "summary?utc_offset_minutes=2000",
+        "summary?severity=urgent",
+    ] {
+        h.client
+            .get(&format!("/api/review/{bad}"))
+            .bearer(VIEWER)
+            .send()
+            .await
+            .assert_status(400);
+    }
+    h.client.assert_conformance();
+}
+
+/// Items that arrive while a client pages neither repeat nor hide any.
+#[tokio::test]
+async fn a_search_page_follows_the_last_whatever_arrives() {
+    let h = Harness::new().await;
+    let camera = h.camera("a").await;
+    let base = Timestamp::now() - SignedDuration::from_mins(60);
+    // All at once, so only their ids order them.
+    let mut rows: Vec<_> = (0..5)
+        .map(|_| item(camera, base, ReviewSeverity::Alert))
+        .collect();
+    for row in &rows {
+        h.infra.repos.reviews.upsert(row).await.unwrap();
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.id.to_string()));
+    let first = get(&h, "/api/review/search?limit=2").await;
+    let newer = item(
+        camera,
+        base + SignedDuration::from_mins(1),
+        ReviewSeverity::Alert,
+    );
+    h.infra.repos.reviews.upsert(&newer).await.unwrap();
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let rest = search(&h, VIEWER, &format!("limit=2&cursor={cursor}")).await;
+    assert_eq!(
+        rest,
+        rows[2..]
+            .iter()
+            .map(|r| r.id.to_string())
+            .collect::<Vec<_>>()
+    );
+    h.client.assert_conformance();
+}
+
+/// A caller finds, counts and marks only items of cameras they are granted,
+/// whichever way they name another's.
+#[tokio::test]
+async fn search_never_leaves_the_callers_grants() {
+    let h = Harness::new().await;
+    let (mine, theirs) = (h.camera("mine").await, h.camera("theirs").await);
+    let (user, token) = h.account("nadia", Role::Viewer).await;
+    h.grant(user, &[mine]).await;
+    let at: Timestamp = "2026-03-01T12:00:00Z".parse().unwrap();
+    let my_item = item(mine, at, ReviewSeverity::Alert);
+    let their_item = item(theirs, at, ReviewSeverity::Alert);
+    for row in [&my_item, &their_item] {
+        h.infra.repos.reviews.upsert(row).await.unwrap();
+    }
+    let mixed = group(&h, "mixed", &[mine, theirs]).await;
+    let hidden = group(&h, "hidden", &[theirs]).await;
+    let my_id = my_item.id.to_string();
+    for (query, expected) in [
+        (String::new(), 1),
+        ("label=person&zone=porch".into(), 1),
+        (format!("camera_id={theirs}"), 0),
+        (format!("camera_id={mine}&camera_id={theirs}"), 1),
+        (format!("group_id={mixed}"), 1),
+        (format!("group_id={hidden}"), 0),
+        (format!("group_id={hidden}&camera_id={theirs}"), 0),
+        (format!("group_id={mixed}&camera_id={theirs}"), 0),
+        ("reviewed=false".into(), 1),
+        // A cursor just past their item leaks nothing either.
+        (
+            format!(
+                "cursor={}_{}",
+                (at + SignedDuration::from_secs(1)).as_nanosecond(),
+                their_item.id
+            ),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            search(&h, &token, &query).await,
+            vec![my_id.clone(); expected],
+            "{query}"
+        );
+        if query.starts_with("cursor") {
+            continue;
+        }
+        let res = h
+            .client
+            .get(&format!("/api/review/summary?{query}"))
+            .bearer(&token)
+            .send()
+            .await;
+        res.assert_status(200);
+        let days: Vec<Value> = res.json();
+        let counted: u64 = days.iter().map(|d| d["alerts"].as_u64().unwrap()).sum();
+        assert_eq!(counted, expected as u64, "{query}");
+    }
+    let path = format!("/api/review/{}/reviewed", their_item.id);
+    for res in [
+        h.client.put(&path).bearer(&token).send().await,
+        h.client.delete(&path).bearer(&token).send().await,
+    ] {
+        res.assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+    }
+    for path in ["/api/review/search", "/api/review/summary"] {
+        h.client.get(path).send().await.assert_status(401);
+    }
+    h.client.assert_conformance();
+}
+
+/// A viewer keeps their own reviewed mark, which neither another user nor
+/// the shared acknowledgement sees.
+#[tokio::test]
+async fn reviewed_is_each_users_own() {
+    let h = Harness::new().await;
+    let camera = h.camera("a").await;
+    let row = item(camera, Timestamp::now(), ReviewSeverity::Alert);
+    h.infra.repos.reviews.upsert(&row).await.unwrap();
+    let id = row.id.to_string();
+    let path = format!("/api/review/{id}/reviewed");
+
+    let res = h.client.put(&path).bearer(VIEWER).send().await;
+    res.assert_status(200);
+    let marked: Value = res.json();
+    assert_eq!(marked["item"]["id"], id);
+    assert!(marked["item"]["acknowledged_at"].is_null());
+    assert!(marked["reviewed_at"].is_string());
+
+    let listed = get(&h, "/api/review/search").await;
+    assert_eq!(listed["items"][0]["reviewed_at"], marked["reviewed_at"]);
+    let mine = std::slice::from_ref(&id);
+    assert_eq!(search(&h, VIEWER, "reviewed=true").await, mine);
+    assert!(search(&h, VIEWER, "reviewed=false").await.is_empty());
+    assert!(search(&h, OPERATOR, "reviewed=true").await.is_empty());
+    assert_eq!(search(&h, OPERATOR, "reviewed=false").await, mine);
+
+    let res = h.client.delete(&path).bearer(VIEWER).send().await;
+    res.assert_status(200);
+    assert!(res.json::<Value>()["reviewed_at"].is_null());
+    assert_eq!(search(&h, VIEWER, "reviewed=false").await, mine);
+
+    h.client
+        .put(&format!("/api/review/{}/reviewed", ReviewItemId::new()))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+    h.client.assert_conformance();
+}
+
+/// Without authentication the caller has no account to keep a mark for:
+/// setting or clearing one is refused, and every item is unreviewed.
+#[tokio::test]
+async fn a_caller_without_an_account_has_no_reviewed_mark() {
+    let h = Harness::with(Options {
+        settings: AuthSettings {
+            enforced: false,
+            ..AuthSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let camera = h.camera("a").await;
+    let row = item(camera, Timestamp::now(), ReviewSeverity::Alert);
+    h.infra.repos.reviews.upsert(&row).await.unwrap();
+    let path = format!("/api/review/{}/reviewed", row.id);
+    for res in [
+        h.client.put(&path).bearer("anything").send().await,
+        h.client.delete(&path).bearer("anything").send().await,
+    ] {
+        res.assert_problem(403, &format!("{PROBLEM_BASE}forbidden"));
+    }
+    let all = [row.id.to_string()];
+    assert_eq!(search(&h, "anything", "reviewed=false").await, all);
+    assert!(search(&h, "anything", "reviewed=true").await.is_empty());
     h.client.assert_conformance();
 }

@@ -73,7 +73,7 @@ first line of stdin.
 
 | Role | Permissions (scopes) |
 |---|---|
-| viewer | `view`: cameras, footage, events, review items, health |
+| viewer | `view`: cameras, footage, events, review items and their own reviewed marks, health |
 | operator | `view`, `operate`: acknowledge, bookmark, mark, hold footage |
 | admin | `view`, `operate`, `admin`: cameras, faces, accounts, discovery, audit log |
 

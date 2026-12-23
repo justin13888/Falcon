@@ -3,7 +3,10 @@
 //!
 //! Each mark is a sub-resource set with `PUT` and cleared with `DELETE`;
 //! both answer the item as it now stands. Marks are independent: marking
-//! an item a false positive neither acknowledges nor un-bookmarks it.
+//! an item a false positive neither acknowledges nor un-bookmarks it. These
+//! three are shared by every user; [`search`] has the one that is not.
+
+pub(super) mod search;
 
 use std::sync::Arc;
 
@@ -108,6 +111,7 @@ pub(crate) async fn list_review_items(
         bookmarked: query.bookmarked,
         false_positive: query.false_positive,
         cameras,
+        ..ReviewFilter::default()
     };
     let rows = api
         .repositories

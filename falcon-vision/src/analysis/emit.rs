@@ -134,7 +134,8 @@ impl Emitter {
         Ok(true)
     }
 
-    /// Report a face match found on a tracked person.
+    /// Report a face match found on a tracked person while `review_item_id`
+    /// was open.
     ///
     /// # Errors
     ///
@@ -145,6 +146,7 @@ impl Emitter {
         outputs: &AnalysisOutputs,
         found: &FaceMatch,
         bbox: BoundingBox,
+        review_item_id: Option<ReviewItemId>,
     ) -> Result<(), CvError> {
         let name = outputs
             .gallery
@@ -156,6 +158,7 @@ impl Emitter {
             id: EventId::new(),
             camera_id: self.camera_id,
             recording_id,
+            review_item_id,
             segment_id,
             identity_id: found.identity_id,
             enrollment_id: found.enrollment_id,

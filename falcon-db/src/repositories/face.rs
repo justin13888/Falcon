@@ -1,7 +1,9 @@
 //! Face identities, enrollments, and match events.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use falcon_core::{
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+};
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
@@ -225,8 +227,9 @@ impl FaceRepo for SqlxFaceRepo {
             "INSERT INTO face_matches
              (id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
               occurred_at, similarity,
-              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at,
+              review_item_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(m.id.to_string())
         .bind(m.camera_id.to_string())
@@ -241,6 +244,7 @@ impl FaceRepo for SqlxFaceRepo {
         .bind(m.bbox[2])
         .bind(m.bbox[3])
         .bind(m.acknowledged_at.map(SqlTimestamp))
+        .bind(m.review_item_id.map(|id| id.to_string()))
         .execute(p)
         .await?
         .rows_affected());
@@ -258,7 +262,7 @@ impl FaceRepo for SqlxFaceRepo {
             "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
                     m.enrollment_id, m.occurred_at, m.similarity,
                     m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
-                    i.name AS identity_name
+                    m.review_item_id, i.name AS identity_name
              FROM face_matches m
              JOIN face_identities i ON i.id = m.identity_id
              WHERE m.camera_id = $1 ORDER BY m.occurred_at DESC LIMIT $2 OFFSET $3",
@@ -284,7 +288,7 @@ impl FaceRepo for SqlxFaceRepo {
             "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
                     m.enrollment_id, m.occurred_at, m.similarity,
                     m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
-                    i.name AS identity_name
+                    m.review_item_id, i.name AS identity_name
              FROM face_matches m
              JOIN face_identities i ON i.id = m.identity_id
              WHERE m.identity_id = $1 ORDER BY m.occurred_at DESC LIMIT $2 OFFSET $3",
@@ -392,10 +396,20 @@ fn row_to_match(row: &impl DbRow) -> Result<FaceMatchRow, DbError> {
             source: format!("invalid segment_id: {e}").into(),
         })?
         .map(SegmentId::from_uuid);
+    let review_item_id = row
+        .column::<Option<String>>("review_item_id")?
+        .map(|s| Uuid::parse_str(&s))
+        .transpose()
+        .map_err(|e| DbError::InvalidRow {
+            entity: "face_match",
+            source: format!("invalid review_item_id: {e}").into(),
+        })?
+        .map(ReviewItemId::from_uuid);
     Ok(FaceMatchRow {
         id: EventId::from_uuid(id),
         camera_id: CameraId::from_uuid(cid),
         recording_id: rid,
+        review_item_id,
         segment_id: sid,
         identity_id: FaceIdentityId::from_uuid(iid),
         enrollment_id: FaceEnrollmentId::from_uuid(eid),
@@ -456,6 +470,7 @@ mod tests {
             id: EventId::new(),
             camera_id: cid,
             recording_id: None,
+            review_item_id: None,
             segment_id: None,
             identity_id: iid,
             enrollment_id: eid,
@@ -619,15 +634,14 @@ mod tests {
         let enr = make_enrollment(id.id);
         repo.add_enrollment(&enr).await.unwrap();
         let cid = CameraId::new();
-        let m = make_match(cid, id.id, enr.id);
+        let m = FaceMatchRow {
+            review_item_id: Some(ReviewItemId::new()),
+            ..make_match(cid, id.id, enr.id)
+        };
         repo.record_match(&m).await.unwrap();
-        assert_eq!(
-            repo.list_matches_for_camera(cid, 10, 0)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        let listed = repo.list_matches_for_camera(cid, 10, 0).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].r#match.review_item_id, m.review_item_id);
         assert_eq!(
             repo.list_matches_for_identity(id.id, 10, 0)
                 .await

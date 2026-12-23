@@ -1,0 +1,61 @@
+amends "Adr.pkl"
+
+id = 69
+title = "Review search with reviewed state per user"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "Record 47 groups what a camera tracked into review items with marks every user shares; `GET /api/review` lists them by offset under a few filters."
+  "Finding an item by what was in it needs its labels, scores, zones and faces, but labels and zones are JSON text no query reaches, a score is kept only on detections, and a face match names no item."
+  "Offset pages repeat or skip items while new ones arrive, and a shared acknowledgement cannot say what one of several users has yet to look at."
+}
+decision {
+  "`GET /api/review/search` returns review items. A tracked object is found through the item that grouped it; there is no second result kind, since no per-object record is stored."
+  "It filters by camera, camera group, label, zone, face identity, minimum score, severity, start time, bookmarked, false positive and the caller's own reviewed state."
+  "A list filter is a repeated parameter that passes on any of its values; different filters must all pass, so a camera and a group together mean the group's cameras among those named."
+  "Label, zone and face are properties of the item. With labels named, the minimum score applies to those labels; it does not tie a label to a zone or a face."
+  "Each label of an item has a score, the best confidence a track of it had. An open item is written again when a score rises 0.1 above the one last written, and its closing row has the exact scores."
+  "A face match names the review item its camera had open. Deleting a face identity takes its matches along, so it no longer finds anything."
+  "Pages follow an opaque cursor over (`started_at`, `id`), newest first, neither of which changes once an item is stored."
+  "`GET /api/review/summary` takes the same filters and counts items per day and severity. A day is a calendar day at the `utc_offset_minutes` the caller sends, UTC by default."
+  "Reviewed is one user's own mark, stored per account and item, beside the shared acknowledged mark, which keeps its meaning. Setting it needs only `view`: it changes nothing another user sees."
+  "Every result is limited to the cameras the caller is granted. Naming another camera or group matches nothing rather than failing, as in the other lists."
+  "The migration fills labels, zones, scores and face links for stored items; a score comes from the detections reported under the item, and a label without one has no score and passes no minimum."
+  "A stored face match joins the camera's latest item begun by then, if that item is open or was last seen under 30 s before: the default review gap, since a migration cannot read the configured one."
+}
+consequences {
+  "The web app and the command line find footage by what was seen without reading every item."
+  "Labels and zones are stored twice, as the item's JSON and as rows; one transaction writes both."
+  "A search by score can miss an open item by less than 0.1 until it closes."
+  "A day of the summary that spans a daylight saving change is an hour off, since the offset is fixed for the request."
+  "Where the review gap was set to other than 30 s, a face match stored before the migration in the time between the two is left without an item, or joins one that had just closed."
+  "`GET /api/review` stays as it is for existing clients."
+}
+alternatives {
+  new {
+    option = "Make acknowledged per user"
+    rejectedBecause =
+      "It changes what a published operation means, and a household or guard room still needs one mark that says somebody dealt with it."
+  }
+  new {
+    option = "Search the JSON columns with each database's JSON functions"
+    rejectedBecause =
+      "SQLite and PostgreSQL spell them differently, so every filter would exist twice, and a score has nowhere to go."
+  }
+  new {
+    option = "Page by offset, as the other lists do"
+    rejectedBecause = "Items arrive at the head of the list, so every arrival shifts the next page."
+  }
+  new {
+    option = "Write the item on every rise of a score"
+    rejectedBecause =
+      "Every write is also an event to each subscriber, and an approaching person's score rises on most frames."
+  }
+  new {
+    option = "Summarise by IANA time zone"
+    rejectedBecause =
+      "It needs a time zone database in the binary or on the host, which record 66 already declined for schedules."
+  }
+}
+issues { 76 }
+tags { "api"; "events"; "storage" }

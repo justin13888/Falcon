@@ -19,6 +19,7 @@ fn seen(label: &str, zones: &[&str]) -> SeenObject {
     SeenObject {
         track_id: 1,
         label: label.into(),
+        score: 0.9,
         zones: zones.iter().map(|z| (*z).to_string()).collect(),
         active: true,
     }
@@ -79,6 +80,42 @@ fn objects_within_the_gap_are_one_item() {
     assert_eq!(closed[0].id, id);
     assert_eq!(closed[0].ended_at, Some(at(40)));
     assert!(g.current().is_none());
+}
+
+/// Each label carries its best score. A rise reaches the open item only once
+/// it is a step above what was written; the closing row has it exactly.
+#[test]
+fn an_item_keeps_each_labels_best_score() {
+    let mut g = grouper(true);
+    let mut observe = |secs, label: &str, score| {
+        let object = SeenObject {
+            score,
+            ..seen(label, &[])
+        };
+        g.observe(at(secs), &[object], ReviewFootage::default())
+    };
+    let scores = |rows: &[ReviewItemRow]| {
+        assert_eq!(rows.len(), 1);
+        rows[0]
+            .label_scores
+            .iter()
+            .map(|(label, score)| (label.clone(), *score))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scores(&observe(0, "person", 0.5)), [("person".into(), 0.5)]);
+    assert!(observe(1, "person", 0.55).is_empty(), "under a step");
+    assert!(observe(2, "person", 0.4).is_empty(), "a fall is no news");
+    assert_eq!(scores(&observe(3, "person", 0.7)), [("person".into(), 0.7)]);
+    assert!(observe(4, "person", 0.75).is_empty());
+    assert_eq!(
+        scores(&observe(5, "car", 0.6)),
+        [("car".into(), 0.6), ("person".into(), 0.75)]
+    );
+    assert!(observe(6, "car", 0.65).is_empty());
+    assert_eq!(
+        scores(&g.close()),
+        [("car".into(), 0.65), ("person".into(), 0.75)]
+    );
 }
 
 /// adr/0059: a still object is seen once per zone it comes to count in, and

@@ -414,6 +414,7 @@ impl CameraAnalyzer {
             .map(|(t, active)| SeenObject {
                 track_id: t.id,
                 label: t.label.clone(),
+                score: t.confidence,
                 zones: state.zones.evaluate(t, width, height, pts),
                 active,
             })
@@ -480,7 +481,7 @@ impl CameraAnalyzer {
                 if let Some((m, face_box)) = found
                     && let Err(e) = state
                         .emitter
-                        .face_matched(&self.outputs, &m, face_box)
+                        .face_matched(&self.outputs, &m, face_box, review_item_id)
                         .await
                 {
                     warn!(camera_id = %self.camera_id, error = %e, "face match not recorded");
