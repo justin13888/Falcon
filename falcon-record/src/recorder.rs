@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use falcon_core::{
-    BroadcastEventBus, CameraId, Event, EventBus, EventPayload, RecordingCursors, RecordingId,
-    SegmentId, SegmentWrittenEvent,
+    BroadcastEventBus, CameraId, CameraMeter, Event, EventBus, EventPayload, RecordingCursors,
+    RecordingId, SegmentId, SegmentWrittenEvent,
 };
 use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
 use falcon_storage::{ChunkStore, ContentType, StorageKey};
@@ -106,6 +106,9 @@ pub struct Recorder {
     /// ([stream/hls] `EXT-X-PART`). `None` — a recording-only deployment,
     /// and every recorder unit test — muxes and stores exactly as before.
     parts: Option<Arc<dyn LivePartSink>>,
+    /// Told of every segment indexed, so gaps between them are counted
+    /// (adr/0059).
+    meter: Option<Arc<CameraMeter>>,
 }
 
 /// The segment currently accumulating: the parts muxed into it so far, plus
@@ -159,6 +162,7 @@ impl Recorder {
             event_bus,
             cursors: None,
             parts: None,
+            meter: None,
         }
     }
 
@@ -182,6 +186,13 @@ impl Recorder {
     #[must_use]
     pub fn with_cursors(mut self, cursors: RecordingCursors) -> Self {
         self.cursors = Some(cursors);
+        self
+    }
+
+    /// Report the footage recorded to this camera's meter (adr/0059).
+    #[must_use]
+    pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
+        self.meter = Some(meter);
         self
     }
 
@@ -661,6 +672,9 @@ impl Recorder {
             is_keyframe_aligned: segment.starts_on_keyframe,
         };
         self.segments.insert(&row).await?;
+        if let Some(meter) = &self.meter {
+            meter.footage(segment.started_at, duration);
+        }
 
         self.event_bus
             .publish(Event::new(EventPayload::SegmentWritten(
@@ -2171,6 +2185,58 @@ mod tests {
             let got = read_segment(&storage, s).await;
             assert!(!got.is_empty());
         }
+    }
+
+    /// adr/0059: the hole a reconnect leaves between two recordings is one
+    /// gap, and consecutive segments of one recording leave none.
+    #[tokio::test]
+    async fn a_reconnect_is_one_gap_in_the_measured_footage() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let stats = falcon_core::CameraStats::new();
+        let recorder = Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(100),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            chunk_repo(&pool),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            Arc::new(BroadcastEventBus::new(32)),
+        )
+        .with_meter(stats.track(camera_id));
+        // Two sessions of 1 s each, the second starting a minute after the
+        // first did and ending now.
+        let start = Timestamp::now() - jiff::SignedDuration::from_secs(61);
+        for session in [0i64, 60_000] {
+            let frames = (0..20i64).map(move |i| {
+                let pts = Duration::from_millis(i.unsigned_abs() * 50);
+                Ok(MediaFrame {
+                    payload: Bytes::from_static(b"x"),
+                    kind: FrameKind::Video(VideoCodec::H264),
+                    pts,
+                    dts: pts,
+                    is_keyframe: i % 2 == 0,
+                    received_at: start + jiff::SignedDuration::from_millis(session + i * 50),
+                })
+            });
+            let stream: FrameStream = Box::pin(futures::stream::iter(frames));
+            recorder
+                .run(
+                    StreamParameters::default(),
+                    stream,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+        }
+        let gaps = stats.snapshot(camera_id).unwrap().gaps;
+        assert_eq!((gaps.count, gaps.open), (1, false));
+        let length = gaps.total.as_secs_f64();
+        assert!((length - 59.0).abs() < 0.2, "{length}");
     }
 
     /// S47: a mid-stream SPS change rolls over to a fresh recording — two

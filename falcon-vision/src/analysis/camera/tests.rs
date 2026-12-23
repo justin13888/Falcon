@@ -3,9 +3,10 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AudioEventRow, BroadcastEventBus, DetectionEventRow, DetectionSink, EventBus, EventPayload,
-    FaceEnrollment, FaceEnrollmentId, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow,
-    PortError, ReviewItemId, ReviewSeverity, ReviewSink, WallClock,
+    AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats, DetectionEventRow,
+    DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId, FaceGallery,
+    FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId, ReviewSeverity,
+    ReviewSink, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
@@ -187,6 +188,7 @@ struct Rig {
     bus: Arc<dyn EventBus>,
     matcher: Arc<AlwaysMatcher>,
     detector: Arc<CountingDetector>,
+    measured: CameraSnapshot,
 }
 
 /// Run one analyzer over `units` to completion.
@@ -315,7 +317,9 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         review_gap,
     };
     let health = HealthRegistry::new(bus.clone());
-    let analyzer = CameraAnalyzer::new(camera, config, scheduler, outputs, &health);
+    let stats = CameraStats::new();
+    let analyzer = CameraAnalyzer::new(camera, config, scheduler, outputs, &health)
+        .with_meter(stats.track(camera));
     let (tx, mut rx) = mpsc::channel(units.len().max(1));
     let task = tokio::spawn(async move { analyzer.run(&mut rx, CancellationToken::new()).await });
     // Pace the feed so every inference completes before the next frame.
@@ -335,6 +339,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         bus,
         matcher,
         detector,
+        measured: stats.snapshot(camera).unwrap(),
     }
 }
 
@@ -350,6 +355,32 @@ fn units(stream: Vec<Vec<u8>>) -> Vec<AnalysisAccessUnit> {
             received_at: Timestamp::now(),
         })
         .collect()
+}
+
+/// The meter hears of every decode, measured from the access unit's
+/// arrival, and of inference only when some ran (adr/0059).
+#[tokio::test]
+async fn the_meter_reads_decoder_lag_and_inference_latency() {
+    let behind = Duration::from_secs(5);
+    let arrived_earlier = |stream| {
+        let mut units = units(stream);
+        for unit in &mut units {
+            unit.received_at = unit.received_at.checked_sub(behind).unwrap();
+        }
+        units
+    };
+    let walking = moving_square_stream(320, 192, 6, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
+    let measured = analyse(arrived_earlier(walking), false).await.measured;
+    let lag = measured.decoder_lag.unwrap();
+    assert!(lag.mean >= behind, "{lag:?}");
+    assert!(lag.p95 >= lag.mean, "{lag:?}");
+    let inference = measured.inference_latency.unwrap();
+    assert!(inference.p95 > Duration::ZERO && inference.p95 < behind);
+
+    let still = moving_square_stream(320, 192, 6, 24, |_| None);
+    let measured = analyse(arrived_earlier(still), false).await.measured;
+    assert!(measured.decoder_lag.is_some());
+    assert_eq!(measured.inference_latency, None, "nothing was inferred");
 }
 
 /// A person walking across the frame is one detection event, located where

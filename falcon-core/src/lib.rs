@@ -10,6 +10,7 @@
 
 mod alerts;
 mod build_info;
+mod camera_stats;
 mod clock;
 mod config;
 mod error;
@@ -31,6 +32,9 @@ pub use alerts::{
     DueDelivery, MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY, QuietHours, Weekday,
 };
 pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
+pub use camera_stats::{
+    CameraMeter, CameraSnapshot, CameraStats, GapSummary, LatencySummary, StreamRate,
+};
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,

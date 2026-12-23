@@ -25,7 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{CameraId, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow, ZoneConfig};
+use falcon_core::{
+    CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow, ZoneConfig,
+};
 use jiff::Timestamp;
 use metrics::{counter, histogram};
 use tokio::sync::{mpsc, oneshot};
@@ -97,6 +99,7 @@ pub struct CameraAnalyzer {
     scheduler: Arc<InferenceScheduler>,
     outputs: AnalysisOutputs,
     health: Arc<HealthSignal>,
+    meter: Option<Arc<CameraMeter>>,
 }
 
 impl std::fmt::Debug for CameraAnalyzer {
@@ -122,7 +125,22 @@ impl CameraAnalyzer {
             scheduler,
             outputs,
             health: health.component(format!("cv:camera:{camera_id}")),
+            meter: None,
         }
+    }
+
+    /// Report decoder lag and inference latency to the camera's meter
+    /// (adr/0059).
+    #[must_use]
+    pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
+        self.meter = Some(meter);
+        self
+    }
+
+    /// How long ago ingest received something, by the pipeline's clock.
+    fn lag_since(&self, received_at: Timestamp) -> Duration {
+        let lag = self.outputs.clock.now().duration_since(received_at);
+        Duration::try_from(lag).unwrap_or(Duration::ZERO)
     }
 
     /// Analyse until `cancel` fires or the feed closes. `input` is borrowed
@@ -214,6 +232,9 @@ impl CameraAnalyzer {
         match frame {
             Ok(frame) => {
                 self.note_decode_success(state);
+                if let Some(meter) = &self.meter {
+                    meter.decoded(self.lag_since(unit.received_at));
+                }
                 if let Some(frame) = frame {
                     self.on_frame(state, frame, unit.received_at, plan);
                 }
@@ -292,12 +313,11 @@ impl CameraAnalyzer {
             }
             Err(_) => return,
         };
-        let lag = self
-            .outputs
-            .clock
-            .now()
-            .duration_since(inflight.received_at);
-        histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64().max(0.0));
+        if let Some(meter) = &self.meter {
+            meter.inferred(outcome.latency);
+        }
+        let lag = self.lag_since(inflight.received_at);
+        histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64());
         let pts = inflight.frame.pts();
         let events = state
             .tracker

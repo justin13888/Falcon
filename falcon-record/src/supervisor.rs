@@ -9,15 +9,15 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{Backoff, CameraId, Clock, Event};
+use falcon_core::{Backoff, CameraId, CameraMeter, Clock, Event};
 use falcon_core::{CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal};
 use falcon_db::CameraRepo;
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
-use falcon_media::StreamError;
+use falcon_media::{FrameKind, StreamError};
 
 use crate::error::RecordError;
 use crate::recorder::Recorder;
@@ -92,6 +92,8 @@ pub struct CameraSupervisor {
     /// classification consumer — non-blocking `try_send`, so the analyzer
     /// can never backpressure recording (cv/audio.md D3).
     audio_tee: Option<tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
+    /// Told of every session and frame the camera delivers (adr/0059).
+    meter: Option<Arc<CameraMeter>>,
 }
 
 impl std::fmt::Debug for CameraSupervisor {
@@ -120,7 +122,16 @@ impl CameraSupervisor {
             clock,
             keyframe_broadcaster: None,
             audio_tee: None,
+            meter: None,
         }
+    }
+
+    /// Report what the camera delivers to its meter (adr/0059): every frame
+    /// as it is pulled, before the write queue can drop it.
+    #[must_use]
+    pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
+        self.meter = Some(meter);
+        self
     }
 
     /// Install the keyframe tee: every ingest frame stream is wrapped with
@@ -191,6 +202,18 @@ impl CameraSupervisor {
                     ));
                     consecutive_failures = 0;
                     backoff.reset();
+                    let stream: FrameStream = match self.meter.clone() {
+                        Some(meter) => {
+                            meter.session_started();
+                            Box::pin(stream.inspect(move |frame| {
+                                if let Ok(frame) = frame {
+                                    let video = matches!(frame.kind, FrameKind::Video(_));
+                                    meter.frame(frame.payload.len(), video);
+                                }
+                            }))
+                        }
+                        None => stream,
+                    };
                     // Install the keyframe tee inside the supervised chain:
                     // ingest -> tee_keyframes -> recorder. The tee publishes
                     // every keyframe on the shared broadcaster (feeding the CV
@@ -239,6 +262,9 @@ impl CameraSupervisor {
                             .await;
                     pull_cancel.cancel();
                     let pulled = pull.await;
+                    if let Some(meter) = &self.meter {
+                        meter.session_ended();
+                    }
                     // The session is over, so nothing is being dropped; the
                     // next session's queue starts empty.
                     health.recover_cause(

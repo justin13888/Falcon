@@ -118,7 +118,15 @@ async fn a_dead_camera_analyzer_is_made_again_and_degrades_the_camera() {
     // analysis channel, open.
     let broadcaster = falcon_ingest::KeyframeBroadcaster::new(8);
     let cancel = CancellationToken::new();
-    let mut tasks = rig.camera_tasks(&cfg, None, Some(broadcaster.subscribe()), None, &cancel);
+    let meter = falcon_core::CameraStats::new().track(cfg.id);
+    let mut tasks = rig.camera_tasks(
+        &cfg,
+        None,
+        Some(broadcaster.subscribe()),
+        None,
+        &meter,
+        &cancel,
+    );
     let (feed_name, mut feed) = tasks.pop().unwrap();
     let (analyzer_name, mut analyzer) = tasks.pop().unwrap();
     assert_eq!(

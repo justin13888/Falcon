@@ -158,6 +158,7 @@ impl Generation {
         // one recording-cursor map (see the scheduler and analyzer).
         let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
         let recording_cursors = falcon_core::RecordingCursors::new();
+        let camera_stats = falcon_core::CameraStats::new();
         let cv_persistence_health = cv_health.component("cv:persistence");
         let analysis = match object_detector {
             Some(detector) => Some(Arc::new(wire_analysis::AnalysisRig::new(
@@ -192,6 +193,7 @@ impl Generation {
             audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
             cv_cleanup: cv_cleanup.clone(),
             recording_cursors: recording_cursors.clone(),
+            stats: camera_stats.clone(),
         });
 
         let cv_shared = wire_vision::CvShared {
