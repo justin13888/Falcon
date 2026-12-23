@@ -37,13 +37,13 @@ pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDi
 pub use error::{ApiError, PROBLEM_BASE};
 pub use host::{
     ApiMetrics, CameraOwnership, CheckStatus, ClientIp, HEARTBEAT_INTERVAL, Heartbeat,
-    LIVENESS_STALL, MAX_API_BODY, OpsState, OwnershipProbe, ProbeFuture, Probes, ReadinessProbe,
-    ReadinessReport, Startup, StartupStep, client_ip, cors_layer, ops_router, readiness_probe,
-    resolve_client_ip, track_http_metrics, with_api,
+    LIVENESS_STALL, MAX_API_BODY, MAX_ENROLLMENT_BODY, OpsState, OwnershipProbe, ProbeFuture,
+    Probes, ReadinessProbe, ReadinessReport, Startup, StartupStep, client_ip, cors_layer,
+    ops_router, readiness_probe, resolve_client_ip, track_http_metrics, with_api,
 };
 pub use journal::{FEED_CAPACITY, JOURNAL_RETENTION, JournalFeed, run_journal_writer};
 pub use request::RequestMeta;
-pub use routes::{DEFAULT_LIMIT, MAX_LIMIT};
+pub use routes::{ApiRouter, DEFAULT_LIMIT, MAX_LIMIT};
 pub use security::{
     Admin, BearerAuth, CSRF_HEADER, Caller, Operate, SESSION_COOKIE, SessionCookie, View,
 };
@@ -56,11 +56,11 @@ pub use types::*;
 /// the build: bump it when `openapi.json` changes, by semver on the
 /// contract. A release that leaves the API untouched leaves it alone, and the
 /// committed document stays byte-identical.
-pub const API_VERSION: &str = "0.10.0";
+pub const API_VERSION: &str = "0.11.0";
 
 /// Every operation, with the document's metadata.
 #[must_use]
-pub fn router() -> kynos::router::Router<Api> {
+pub fn router() -> ApiRouter {
     routes::router().info(Info {
         summary: Some("Self-hosted network video recorder".to_owned()),
         license: Some(License::spdx("AGPL-3.0-only", "AGPL-3.0-only")),

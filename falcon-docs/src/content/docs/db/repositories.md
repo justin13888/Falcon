@@ -246,6 +246,7 @@ and 0025, adr/0038).
 | `rename_identity` | Conflict on name collision *and* `NotFound` on 0 rows; server-side `updated_at` (`face.rs:92-108`). |
 | `delete_identity` | Idempotent; cascades enrollments and matches. |
 | `get_identity` / `list_identities` | `Option` / `ORDER BY name ASC` (`face.rs:135`). |
+| `enroll` | Inserts enrollments, and optionally the identity they belong to, in one transaction. Duplicate name → `Conflict("face_identity")`; an identity that does not exist → `NotFound("face_identity")`. |
 | `add_enrollment` | Encodes the embedding via `encode_embedding` ([schema.md](schema.md) codec). |
 | `delete_enrollment` | Idempotent; cascades that enrollment's matches. |
 | `list_enrollments`, `list_enrollments_for_identity` | `ORDER BY created_at ASC` (`face.rs:173`, `face.rs:187`). |

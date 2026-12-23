@@ -1,13 +1,11 @@
 <script lang="ts">
   // Face management (ops-ui.md "Face management", S73): identity list with
-  // deletion, enrollment through `enrollFace`, and live match review over
-  // the `faceMatches` subscription. The schema's enrollment input takes a
-  // raw embedding vector (api/graphql.md `EnrollFaceInput`), so enrollment
-  // here is a validated JSON-paste of that vector — the UI does not invent a
-  // server-side image-upload route that does not exist. Both mutations are
-  // admin-gated and audited server-side.
+  // deletion, enrollment from uploaded photos through the REST API
+  // (adr/0073), and live match review over the `faceMatches` subscription.
+  // Every write is admin-gated and audited server-side.
   import { onMount } from "svelte";
 
+  import { emptyForm, submitEnrollment } from "../lib/enroll";
   import { describeError, gql, subscribe, type SubscriptionStatus } from "../lib/graphql";
   import { isAdmin } from "../lib/me";
   import { link } from "../lib/router";
@@ -54,9 +52,7 @@
   let renameError = $state<string | null>(null);
 
   // Enrollment form.
-  let enrollName = $state("");
-  let enrollIdentityId = $state("");
-  let embeddingJson = $state("");
+  let enrollForm = $state(emptyForm());
   let enrollError = $state<string | null>(null);
   let enrollBusy = $state(false);
   let enrolled = $state(false);
@@ -141,54 +137,16 @@
     return `/ui/playback/${m.cameraId}?at=${encodeURIComponent(m.occurredAt)}`;
   }
 
-  /** Parse and validate the pasted embedding: a JSON array of finite numbers. */
-  function parseEmbedding(raw: string): number[] | string {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return "embedding must be valid JSON (e.g. [0.031, -0.114, …])";
-    }
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return "embedding must be a non-empty JSON array of numbers";
-    }
-    if (!parsed.every((v): v is number => typeof v === "number" && Number.isFinite(v))) {
-      return "embedding must contain only finite numbers";
-    }
-    return parsed;
-  }
-
   async function enroll(e: SubmitEvent) {
     e.preventDefault();
-    enrollError = null;
     enrolled = false;
-    const embedding = parseEmbedding(embeddingJson);
-    if (typeof embedding === "string") {
-      enrollError = embedding;
-      return;
-    }
     enrollBusy = true;
-    try {
-      await gql<{ enrollFace: { id: string } }>(
-        `mutation ($input: EnrollFaceInput!) { enrollFace(input: $input) { id } }`,
-        {
-          input: {
-            name: enrollName,
-            embedding,
-            ...(enrollIdentityId === "" ? {} : { identityId: enrollIdentityId }),
-          },
-        },
-      );
-      enrollName = "";
-      enrollIdentityId = "";
-      embeddingJson = "";
-      enrolled = true;
-      await load();
-    } catch (err) {
-      enrollError = describeError(err);
-    } finally {
-      enrollBusy = false;
-    }
+    enrollError = await submitEnrollment(enrollForm);
+    enrollBusy = false;
+    if (enrollError !== null) return;
+    enrollForm = emptyForm();
+    enrolled = true;
+    await load();
   }
 
   async function remove(identity: Identity) {
@@ -253,29 +211,37 @@
   {#if $isAdmin}
     <form class="enroll" onsubmit={enroll}>
       <h3>Enroll a face</h3>
-      <label>name <input type="text" bind:value={enrollName} required /></label>
+      <label>
+        name
+        <input
+          type="text"
+          bind:value={enrollForm.name}
+          disabled={enrollForm.identityId !== ""}
+          required
+        />
+      </label>
       <label>
         identity
-        <select bind:value={enrollIdentityId}>
+        <select bind:value={enrollForm.identityId}>
           <option value="">new identity</option>
           {#each identities ?? [] as identity (identity.id)}
             <option value={identity.id}>add to: {identity.name}</option>
           {/each}
         </select>
       </label>
-      <label class="embedding">
-        embedding (JSON array)
-        <textarea
-          bind:value={embeddingJson}
-          rows="4"
-          placeholder="[0.031, -0.114, …]"
+      <label>
+        photos
+        <input
+          type="file"
+          accept="image/jpeg,image/png"
+          multiple
+          bind:files={enrollForm.files}
           required
-        ></textarea>
+        />
       </label>
       <p class="dim note">
-        The API enrolls a raw face embedding vector (for the ArcFace pipeline: 512 floats,
-        api/graphql.md). Paste the JSON array produced by your enrollment tooling — the UI
-        validates the shape but does not compute embeddings from images.
+        1 to 10 JPEG or PNG photos, 12 MB in all, each showing this person and nobody else. The
+        photos are not kept, only what is needed to recognise the face.
       </p>
       <div class="submit">
         <button type="submit" disabled={enrollBusy}>enroll</button>
@@ -394,25 +360,14 @@
     align-items: center;
     color: var(--dim);
   }
-  label.embedding {
-    align-items: start;
-    flex-direction: column;
-  }
   input,
-  select,
-  textarea {
+  select {
     background: var(--panel);
     color: var(--text);
     border: 1px solid var(--dim);
     border-radius: 4px;
     padding: 0.2rem 0.4rem;
     font: inherit;
-  }
-  textarea {
-    width: 100%;
-    resize: vertical;
-    font-family: ui-monospace, monospace;
-    font-size: 0.85em;
   }
   .note {
     margin: 0;

@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use falcon_api::{
-    AuthSettings, CameraOwnership, MAX_API_BODY, OpsState, OwnershipProbe, Probes, ReadinessProbe,
-    StartupStep, cors_layer, ops_router, readiness_probe, resolve_client_ip, with_api,
+    AuthSettings, CameraOwnership, MAX_API_BODY, MAX_ENROLLMENT_BODY, OpsState, OwnershipProbe,
+    Probes, ReadinessProbe, StartupStep, cors_layer, ops_router, readiness_probe,
+    resolve_client_ip, with_api,
 };
 use falcon_storage::{
     MemoryStoreLedger, MockStorage, OpendalStorage, Storage, StorageError, StoreIdentities,
@@ -20,6 +21,7 @@ use falcon_storage::{
 };
 use ipnet::IpNet;
 use support::{ADMIN, Harness, Options, PASSWORD};
+use tower::ServiceExt as _;
 use url::Url;
 
 /// The server's composition, minus the HLS and UI routes: the probes on
@@ -367,7 +369,7 @@ async fn an_oversized_body_is_refused_before_the_api() {
     let h = Harness::new().await;
     let base = serve(host(&h, None, &[])).await;
     let resp = reqwest::Client::new()
-        .post(format!("{base}/api/faces/enrollments"))
+        .post(format!("{base}/api/cameras"))
         .bearer_auth(ADMIN)
         .header("content-type", "application/json")
         .body(vec![b' '; MAX_API_BODY + 1])
@@ -379,4 +381,69 @@ async fn an_oversized_body_is_refused_before_the_api() {
         header(&resp, "content-type"),
         Some("application/problem+json")
     );
+}
+
+/// Photos are larger than any other body: one past what other routes and
+/// Kynos's own default take reaches the operation, one past the
+/// enrollment's limit does not.
+#[tokio::test]
+async fn an_enrollment_takes_photos_and_no_more() {
+    let h = Harness::new().await;
+    let base = serve(host(&h, None, &[])).await;
+    let post = |body: Vec<u8>| {
+        reqwest::Client::new()
+            .post(format!("{base}/api/faces/enrollments"))
+            .bearer_auth(ADMIN)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    // Base64 of zeros: read whole, then refused for not being a photo.
+    let photo = "A".repeat(3 * 1024 * 1024);
+    let body = serde_json::json!({ "name": "carol", "photos": [photo] });
+    let resp = post(body.to_string().into_bytes()).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 422);
+    let problem: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        problem["detail"],
+        "photo 1: not a readable JPEG or PNG image"
+    );
+
+    let resp = post(vec![b' '; MAX_ENROLLMENT_BODY + 1]).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 413);
+}
+
+/// An enrollment whose body never arrives.
+fn stalled_upload() -> axum::http::Request<axum::body::Body> {
+    let never = futures::stream::pending::<Result<bytes::Bytes, std::io::Error>>();
+    axum::http::Request::post("/api/faces/enrollments")
+        .body(axum::body::Body::from_stream(never))
+        .unwrap()
+}
+
+/// Bodies are buffered before the caller is known, so only a few large ones
+/// are taken at a time, and one that stalls gives its place back.
+#[tokio::test]
+async fn enrollment_uploads_are_few_and_do_not_stall_for_good() {
+    let h = Harness::new().await;
+    let app = with_api(Router::new(), falcon_api::service(h.api.clone()).unwrap());
+    let mut uploads: Vec<_> = (0..4)
+        .map(|_| Box::pin(app.clone().oneshot(stalled_upload())))
+        .collect();
+    for upload in &mut uploads {
+        assert!(futures::poll!(upload).is_pending());
+    }
+    let refused = app.clone().oneshot(stalled_upload()).await.unwrap();
+    assert_eq!(refused.status().as_u16(), 503);
+    assert_eq!(refused.headers()["retry-after"], "5");
+
+    // The clock jumps to the timeout, since nothing else can happen.
+    tokio::time::pause();
+    let timed_out = uploads.remove(0).await.unwrap();
+    assert_eq!(timed_out.status().as_u16(), 408);
+    let empty = axum::http::Request::post("/api/faces/enrollments")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let admitted = app.oneshot(empty).await.unwrap();
+    assert_eq!(admitted.status().as_u16(), 401);
 }

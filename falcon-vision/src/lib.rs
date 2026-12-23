@@ -11,8 +11,10 @@ mod coco;
 mod decoder;
 mod deferred;
 mod detector;
+mod enroll;
 mod error;
 mod face;
+mod face_align;
 mod image_ops;
 mod matcher;
 mod model_store;
@@ -44,11 +46,13 @@ pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
+pub use enroll::{EnrollError, FaceEnroller};
 pub use error::CvError;
 pub use face::{
     FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher,
     StubFaceDetector, StubFaceEmbedder, cosine_similarity,
 };
+pub use face_align::align_face;
 pub use matcher::CosineFaceMatcher;
 pub use model_store::{ModelHandle, ModelStore};
 pub use motion::onvif::{

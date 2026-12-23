@@ -14,7 +14,7 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_storage::{CredentialSealer, DiskMonitor};
-use falcon_vision::FaceMatcher;
+use falcon_vision::{FaceEnroller, FaceMatcher};
 use jiff::Timestamp;
 use kynos::di::Provides;
 use kynos::security::Authenticates;
@@ -143,6 +143,9 @@ pub struct ApiContext {
     /// [`FaceMatcher::refresh`] after committing, so the change is visible to
     /// matching without a restart (cv/face.md freshness contract).
     pub matcher: Arc<dyn FaceMatcher>,
+    /// Embeds the faces in enrolled photos (adr/0073). `None` while face
+    /// recognition is off or one of its models is missing.
+    pub enroller: Option<Arc<FaceEnroller>>,
     /// The server's reconciler, driven after each camera write commits.
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
     /// Rebuilds the runtime after a settings write commits.

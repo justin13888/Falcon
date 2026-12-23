@@ -10,6 +10,7 @@ use tracing::debug;
 use super::frame::{PixelRect, YuvFrame};
 use crate::detector::BoundingBox;
 use crate::face::{FaceDetector, FaceEmbedder, FaceMatch, FaceMatcher};
+use crate::face_align::align_face;
 
 /// The face stack run on tracked people.
 #[derive(Clone)]
@@ -40,9 +41,10 @@ fn rect_of(b: &BoundingBox) -> PixelRect {
 
 impl FaceStack {
     /// Detect the most confident face inside `person` (a box in `frame`),
-    /// embed it and match it against the gallery. Returns the match and the
-    /// face's box in frame coordinates. Failures are logged and count as no
-    /// match: the caller retries on a later frame.
+    /// align and embed it, and match it against the gallery. Returns the
+    /// match and the face's box in frame coordinates. Failures, a face that
+    /// cannot be aligned among them, are logged and count as no match: the
+    /// caller retries on a later frame.
     pub(crate) async fn match_person(
         &self,
         frame: &YuvFrame,
@@ -60,9 +62,11 @@ impl FaceStack {
         let face = found
             .into_iter()
             .max_by(|a, b| a.confidence.total_cmp(&b.confidence))?;
-        let f = rect_of(&face.bbox);
-        let face_crop = crop.crop_imm(f.x, f.y, f.width, f.height);
-        let matched = match self.embedder.embed(face_crop).await {
+        let Some(aligned) = face.landmarks.and_then(|l| align_face(&crop, &l)) else {
+            debug!("a face has no landmarks to align it by; not matched");
+            return None;
+        };
+        let matched = match self.embedder.embed(aligned).await {
             Ok(embedding) => self.matcher.match_face(&embedding).await,
             Err(e) => Err(e),
         };
@@ -82,5 +86,101 @@ impl FaceStack {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::face::{
+        FaceDetection, MockFaceEmbedder, MockFaceMatcher, StubFaceDetector, StubFaceEmbedder,
+    };
+
+    const LANDMARKS: [[f32; 2]; 5] = [
+        [20.0, 20.0],
+        [40.0, 22.0],
+        [30.0, 32.0],
+        [22.0, 44.0],
+        [38.0, 45.0],
+    ];
+
+    /// A 160x120 frame brightening to the right, and a person in it.
+    fn scene() -> (YuvFrame, BoundingBox) {
+        let luma = (0..120)
+            .flat_map(|_| (0..160).map(|x| 40 + x as u8))
+            .collect();
+        let chroma = vec![128; 80 * 60];
+        let frame =
+            YuvFrame::from_planes(160, 120, luma, chroma.clone(), chroma, Duration::ZERO).unwrap();
+        let person = BoundingBox {
+            xmin: 60.0,
+            ymin: 30.0,
+            xmax: 130.0,
+            ymax: 110.0,
+        };
+        (frame, person)
+    }
+
+    fn detector(landmarks: Option<[[f32; 2]; 5]>) -> Arc<dyn FaceDetector> {
+        Arc::new(StubFaceDetector {
+            faces: vec![FaceDetection {
+                bbox: BoundingBox {
+                    xmin: 10.0,
+                    ymin: 10.0,
+                    xmax: 50.0,
+                    ymax: 55.0,
+                },
+                confidence: 0.9,
+                landmarks,
+            }],
+        })
+    }
+
+    /// The crop embedded is the one enrollment cuts for the same face, so
+    /// the two embeddings may be compared.
+    #[tokio::test]
+    async fn a_live_face_is_embedded_from_its_aligned_crop() {
+        let (frame, person) = scene();
+        let crop = DynamicImage::ImageRgb8(frame.crop_rgb(rect_of(&person)));
+        let aligned = align_face(&crop, &LANDMARKS).unwrap();
+        let mut embedder = MockFaceEmbedder::new();
+        embedder
+            .expect_embed()
+            .withf(move |given| *given == aligned)
+            .once()
+            .returning(|_| Ok(vec![1.0]));
+        let mut matcher = MockFaceMatcher::new();
+        matcher.expect_match_face().once().returning(|_| {
+            Ok(Some(FaceMatch {
+                identity_id: falcon_core::FaceIdentityId::new(),
+                enrollment_id: falcon_core::FaceEnrollmentId::new(),
+                similarity: 0.9,
+            }))
+        });
+        let stack = FaceStack {
+            detector: detector(Some(LANDMARKS)),
+            embedder: Arc::new(embedder),
+            matcher: Arc::new(matcher),
+        };
+        let (_, bbox) = stack.match_person(&frame, &person).await.unwrap();
+        assert_eq!(bbox.as_array(), [70.0, 40.0, 110.0, 85.0]);
+    }
+
+    /// The gallery holds aligned embeddings only: a face that cannot be
+    /// aligned is not compared with it.
+    #[tokio::test]
+    async fn a_face_without_landmarks_is_never_matched() {
+        let (frame, person) = scene();
+        let mut matcher = MockFaceMatcher::new();
+        matcher.expect_match_face().never();
+        let stack = FaceStack {
+            detector: detector(None),
+            embedder: Arc::new(StubFaceEmbedder::one_hot(4, 0)),
+            matcher: Arc::new(matcher),
+        };
+        assert!(stack.match_person(&frame, &person).await.is_none());
     }
 }

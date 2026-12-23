@@ -13,6 +13,7 @@ use falcon_ingest::{CameraIngest, SyntheticCameraIngest};
 use falcon_media::{AlwaysRecord, ConcatSegmentMuxer, MotionGate, SegmentMuxer};
 use falcon_record::{Recorder, RecorderConfig};
 use serde_json::{Value, json};
+use support::photos::{PHOTO, embedding};
 use support::{ADMIN, Harness, OPERATOR, VIEWER};
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
@@ -116,8 +117,7 @@ async fn an_enrolled_face_is_matchable_without_restart() {
     let h = Harness::new().await;
     let matcher = h.api.context().matcher.clone();
 
-    let mut embedding = vec![0.0f32; 512];
-    embedding[0] = 1.0;
+    let embedding = embedding();
     assert!(
         matcher.match_face(&embedding).await.unwrap().is_none(),
         "empty index must not match"
@@ -127,7 +127,7 @@ async fn an_enrolled_face_is_matchable_without_restart() {
         .client
         .post("/api/faces/enrollments")
         .bearer(ADMIN)
-        .json(&json!({ "name": "Alice", "embedding": embedding }))
+        .json(&json!({ "name": "Alice", "photos": [PHOTO] }))
         .send()
         .await;
     res.assert_status(200);

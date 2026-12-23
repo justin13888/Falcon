@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.10.0"
+    "version": "0.11.0"
   },
   "paths": {
     "/api/cameras": {
@@ -12550,7 +12550,8 @@
     },
     "/api/faces/enrollments": {
       "post": {
-        "summary": "Enrolls a face embedding, into an existing identity or a new one, and answers the identity it joined.",
+        "summary": "Enrolls a person from photos, into an existing identity or a new one, and answers the identity they joined.",
+        "description": "Each photo must show exactly one face. One that does not\nanswers 422 and nothing is enrolled. Only the faces' embeddings are\nstored, never the photos. Answers 503 while face recognition is off or\nits models are missing.",
         "operationId": "enroll_face",
         "requestBody": {
           "content": {
@@ -12705,7 +12706,7 @@
             }
           },
           "413": {
-            "description": "Payload Too Large",
+            "description": "Payload Too Large; the request body exceeds the configured limit",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -34103,25 +34104,26 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The identity to add the embedding to. Absent creates a new identity\nnamed `name`."
+            "description": "The identity to add the photos to. Absent creates a new identity\nnamed `name`."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The new identity's name; ignored with `identity_id`."
           },
-          "embedding": {
+          "photos": {
             "items": {
-              "type": "number",
-              "format": "float"
+              "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "1 to 10 JPEG or PNG files, each as standard base64 with padding, each\nshowing the person's face and no other."
           }
         },
         "type": "object",
         "required": [
           "name",
-          "embedding"
+          "photos"
         ],
-        "description": "An embedding to enroll, for an existing identity or a new one."
+        "description": "Photos of one person to enroll, for an existing identity or a new one."
       },
       "RenameFaceIdentity": {
         "properties": {

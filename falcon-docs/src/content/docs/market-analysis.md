@@ -80,7 +80,7 @@ Sources: [Frigate introduction](https://docs.frigate.video/), [Frigate restreami
 | General object detection | Local YOLOv8-style ONNX; COCO-80 | Local object detection/tracking with configurable models and labels | Version 6 built-in AI; external CodeProject.AI/Blue Onyx options remain | TensorFlow, Coral, YOLO, DeepStack and custom detector plugins |
 | Object tracking and zones | Polygon zones gate *motion/recording*; no object tracking, and detections themselves are not zone-filtered | Mature tracking, zones, masks, object filters, alerts vs detections | AI objects feed alerts and action rules; camera zones/masks available | Detection regions, event filters and monitor triggers |
 | Face recognition | RetinaFace + ArcFace + cosine identity matching | Local face recognition enrichment | Built-in/external face identification and known/unknown face workflow | TensorFlow facial-recognition plugin |
-| Face alignment | Crop/resize; five-point alignment planned | Packaged enrichment workflow | Provider-managed | Plugin-dependent |
+| Face alignment | Five-point landmark alignment | Packaged enrichment workflow | Provider-managed | Plugin-dependent |
 | License-plate recognition | None | Local YOLO plate detection plus PaddleOCR | Built-in/external ALPR with known/bad/custom plate lists | Plugin/custom-detector dependent; not a comparable core workflow in cited docs |
 | Semantic search | None | Local Jina AI embeddings; text/image search and similarity triggers | None documented as a core feature | None documented as a core feature |
 | Generative AI | None | Object descriptions and review summaries through local/remote providers | None documented as a core feature | None documented as a core feature |

@@ -527,7 +527,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Enrolls a face embedding, into an existing identity or a new one, and answers the identity it joined. */
+        /**
+         * Enrolls a person from photos, into an existing identity or a new one, and answers the identity they joined.
+         * @description Each photo must show exactly one face. One that does not
+         *     answers 422 and nothing is enrolled. Only the faces' embeddings are
+         *     stored, never the photos. Answers 503 while face recognition is off or
+         *     its models are missing.
+         */
         post: operations["enroll_face"];
         delete?: never;
         options?: never;
@@ -2173,16 +2179,21 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
-        /** @description An embedding to enroll, for an existing identity or a new one. */
+        /** @description Photos of one person to enroll, for an existing identity or a new one. */
         EnrollFace: {
             /**
              * Format: uuid
-             * @description The identity to add the embedding to. Absent creates a new identity
+             * @description The identity to add the photos to. Absent creates a new identity
              *     named `name`.
              */
             identity_id?: string | null;
+            /** @description The new identity's name; ignored with `identity_id`. */
             name: string;
-            embedding: number[];
+            /**
+             * @description 1 to 10 JPEG or PNG files, each as standard base64 with padding, each
+             *     showing the person's face and no other.
+             */
+            photos: string[];
         };
         /**
          * @description A face identity's new name, and its description in full: absent clears
@@ -9228,7 +9239,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Payload Too Large */
+            /** @description Payload Too Large; the request body exceeds the configured limit */
             413: {
                 headers: {
                     [name: string]: unknown;

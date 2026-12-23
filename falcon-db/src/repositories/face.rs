@@ -33,6 +33,14 @@ pub trait FaceRepo: Send + Sync + 'static {
     async fn list_identities(&self, limit: u32, offset: u32) -> Result<Vec<FaceIdentity>, DbError>;
 
     // Enrollments
+    /// Insert `enrollments`, and with `create` the identity they belong to,
+    /// atomically. A taken name is `Conflict`; an identity that does not
+    /// exist is `NotFound("face_identity")`.
+    async fn enroll<'a>(
+        &self,
+        create: Option<&'a FaceIdentity>,
+        enrollments: &[FaceEnrollment],
+    ) -> Result<(), DbError>;
     async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError>;
     async fn delete_enrollment(&self, id: FaceEnrollmentId) -> Result<(), DbError>;
     async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, DbError>;
@@ -69,22 +77,39 @@ impl SqlxFaceRepo {
     }
 }
 
+const INSERT_IDENTITY: &str =
+    "INSERT INTO face_identities (id, name, description, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5)";
+
+const INSERT_ENROLLMENT: &str =
+    "INSERT INTO face_enrollments (id, identity_id, embedding, source_storage_key, created_at)
+     VALUES ($1, $2, $3, $4, $5)";
+
+/// An enrollment write's failure: a foreign key violation is the identity,
+/// deleted or never there.
+fn enrollment_error(enrollment: &FaceEnrollment, e: sqlx::Error) -> DbError {
+    match &e {
+        sqlx::Error::Database(db) if db.is_foreign_key_violation() => DbError::NotFound {
+            entity: "face_identity",
+            id: enrollment.identity_id.to_string(),
+        },
+        _ => DbError::Sqlx(e),
+    }
+}
+
 #[async_trait]
 impl FaceRepo for SqlxFaceRepo {
     #[instrument(skip(self), fields(identity_id = %identity.id))]
     async fn create_identity(&self, identity: &FaceIdentity) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
-            "INSERT INTO face_identities (id, name, description, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(identity.id.to_string())
-        .bind(&identity.name)
-        .bind(identity.description.as_deref())
-        .bind(SqlTimestamp(identity.created_at))
-        .bind(SqlTimestamp(identity.updated_at))
-        .execute(p)
-        .await
-        .map(|_| ()))
+        on_pool!(self.pool, |p| sqlx::query(INSERT_IDENTITY)
+            .bind(identity.id.to_string())
+            .bind(&identity.name)
+            .bind(identity.description.as_deref())
+            .bind(SqlTimestamp(identity.created_at))
+            .bind(SqlTimestamp(identity.updated_at))
+            .execute(p)
+            .await
+            .map(|_| ()))
         .map_err(|e| DbError::from_sqlx("face_identity", identity.name.clone(), e))
     }
 
@@ -159,22 +184,54 @@ impl FaceRepo for SqlxFaceRepo {
         .collect())
     }
 
+    #[instrument(skip_all, fields(enrollments = enrollments.len()))]
+    async fn enroll<'a>(
+        &self,
+        create: Option<&'a FaceIdentity>,
+        enrollments: &[FaceEnrollment],
+    ) -> Result<(), DbError> {
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            if let Some(identity) = create {
+                sqlx::query(INSERT_IDENTITY)
+                    .bind(identity.id.to_string())
+                    .bind(&identity.name)
+                    .bind(identity.description.as_deref())
+                    .bind(SqlTimestamp(identity.created_at))
+                    .bind(SqlTimestamp(identity.updated_at))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| DbError::from_sqlx("face_identity", &identity.name, e))?;
+            }
+            for enrollment in enrollments {
+                sqlx::query(INSERT_ENROLLMENT)
+                    .bind(enrollment.id.to_string())
+                    .bind(enrollment.identity_id.to_string())
+                    .bind(encode_embedding(&enrollment.embedding))
+                    .bind(enrollment.source_storage_key.as_deref())
+                    .bind(SqlTimestamp(enrollment.created_at))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| enrollment_error(enrollment, e))?;
+            }
+            tx.commit().await?;
+        });
+        Ok(())
+    }
+
     #[instrument(skip(self, enrollment), fields(enrollment_id = %enrollment.id, identity_id = %enrollment.identity_id))]
     async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError> {
         let blob = encode_embedding(&enrollment.embedding);
         on_pool!(self.pool, |p| {
-            sqlx::query(
-            "INSERT INTO face_enrollments (id, identity_id, embedding, source_storage_key, created_at)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(enrollment.id.to_string())
-        .bind(enrollment.identity_id.to_string())
-        .bind(blob)
-        .bind(enrollment.source_storage_key.as_deref())
-        .bind(SqlTimestamp(enrollment.created_at))
-        .execute(p)
-        .await?
-        .rows_affected()
+            sqlx::query(INSERT_ENROLLMENT)
+                .bind(enrollment.id.to_string())
+                .bind(enrollment.identity_id.to_string())
+                .bind(blob)
+                .bind(enrollment.source_storage_key.as_deref())
+                .bind(SqlTimestamp(enrollment.created_at))
+                .execute(p)
+                .await?
+                .rows_affected()
         });
         Ok(())
     }
@@ -440,8 +497,10 @@ mod tests {
         list_identities_paginates_ordered_by_name,
         duplicate_name_is_a_conflict,
         enrollments_round_trip_embedding,
+        enrolling_writes_the_person_and_every_photo_or_nothing,
         list_enrollments_spans_every_identity_oldest_first,
         matches_round_trip,
+        migration_0028_drops_enrollments_and_nothing_else,
     );
 
     fn make_identity(name: &str) -> FaceIdentity {
@@ -594,6 +653,53 @@ mod tests {
         assert_eq!(list[0].embedding, enr.embedding);
     }
 
+    async fn enrolling_writes_the_person_and_every_photo_or_nothing(pool: Pool) {
+        let repo = SqlxFaceRepo::new(pool);
+        let gail = make_identity("Gail");
+        let first = make_enrollment(gail.id);
+        let second = make_enrollment(gail.id);
+
+        // The second row fails on its duplicate id, after the person and the
+        // first were written.
+        let twice = [first.clone(), first.clone()];
+        repo.enroll(Some(&gail), &twice).await.unwrap_err();
+        assert!(repo.get_identity(gail.id).await.unwrap().is_none());
+        assert!(repo.list_enrollments().await.unwrap().is_empty());
+
+        // The name is still free, so a retry succeeds.
+        repo.enroll(Some(&gail), &[first, second]).await.unwrap();
+        assert!(repo.get_identity(gail.id).await.unwrap().is_some());
+        let enrolled = repo.list_enrollments_for_identity(gail.id).await.unwrap();
+        assert_eq!(enrolled.len(), 2);
+
+        // An existing person gains to their enrollments.
+        repo.enroll(None, &[make_enrollment(gail.id)])
+            .await
+            .unwrap();
+        let enrolled = repo.list_enrollments_for_identity(gail.id).await.unwrap();
+        assert_eq!(enrolled.len(), 3);
+
+        let namesake = make_identity("Gail");
+        let err = repo
+            .enroll(Some(&namesake), &[make_enrollment(namesake.id)])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DbError::Conflict { .. }), "{err}");
+        let gone = make_enrollment(FaceIdentityId::new());
+        let err = repo.enroll(None, &[gone]).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DbError::NotFound {
+                    entity: "face_identity",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(repo.list_enrollments().await.unwrap().len(), 3);
+    }
+
     /// The matcher loads every enrollment at once: all identities, oldest
     /// first, with the embedding intact, whatever order they were added in.
     async fn list_enrollments_spans_every_identity_oldest_first(pool: Pool) {
@@ -649,5 +755,35 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// The migration ran on the empty database already; it is run again over
+    /// a person enrolled before faces were aligned.
+    async fn migration_0028_drops_enrollments_and_nothing_else(pool: Pool) {
+        let repo = SqlxFaceRepo::new(pool.clone());
+        let identity = make_identity("Erin");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        repo.record_match(&make_match(CameraId::new(), identity.id, enrollment.id))
+            .await
+            .unwrap();
+        match pool.inner() {
+            crate::pool::Inner::Sqlite(p) => {
+                let sql = include_str!("../../migrations/sqlite/0028_face_enrollment_reset.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+            crate::pool::Inner::Postgres(p) => {
+                let sql = include_str!("../../migrations/postgres/0028_face_enrollment_reset.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+        }
+        assert!(repo.list_enrollments().await.unwrap().is_empty());
+        assert!(repo.get_identity(identity.id).await.unwrap().is_some());
+        let matches = repo
+            .list_matches_for_identity(identity.id, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 1);
     }
 }

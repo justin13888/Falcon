@@ -21,7 +21,7 @@ use falcon_core::{
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
 use falcon_storage::{ChunkStore, CredentialSealer, Storage, StoreIdentities};
-use falcon_vision::FaceMatcher;
+use falcon_vision::{FaceEnroller, FaceMatcher};
 use tokio::task::JoinHandle;
 use tower_http::classify::{ServerErrorsAsFailures, SharedClassifier};
 use tower_http::trace::TraceLayer;
@@ -181,6 +181,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) stores: StoreIdentities,
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
+    pub(super) face_enroller: Option<Arc<FaceEnroller>>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
     pub(super) camera_lifecycle: Arc<dyn CameraLifecycle>,
     pub(super) settings_lifecycle: Arc<dyn SettingsLifecycle>,
@@ -234,6 +235,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         stores,
         hls_registry,
         face_matcher,
+        face_enroller,
         camera_registry,
         camera_lifecycle,
         settings_lifecycle,
@@ -263,6 +265,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         repositories: repos,
         public_origin,
         matcher: face_matcher,
+        enroller: face_enroller,
         // Camera writes reconcile the camera after they commit, settings
         // writes rebuild the generation (adr/0046).
         camera_lifecycle,

@@ -46,8 +46,8 @@ pub enum ApiError {
     Conflict(String),
 
     /// The request is valid, but the server could not run what it asks
-    /// for, such as settings naming a model that does not load. Nothing it
-    /// asked for stays in effect.
+    /// for, such as settings naming a model that does not load or a photo
+    /// without a face. Nothing it asked for stays in effect.
     #[error("{0}")]
     #[problem(status = 422, title = "Unprocessable")]
     Unprocessable(String),

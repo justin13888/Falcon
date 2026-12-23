@@ -3,13 +3,13 @@ title: "Face recognition"
 status: draft
 ---
 
-**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`, `falcon-cv/tests/ort_retinaface_arcface.rs`
+**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/face_align.rs`, `falcon-cv/src/enroll.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`, `falcon-cv/tests/ort_retinaface_arcface.rs`
 **Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [../server/wiring.md](../server/wiring.md), [../api/graphql.md](../api/graphql.md), [../db/schema.md](../db/schema.md), [../configuration.md](../configuration.md)
 
 ## Purpose
 
-The face stage of the analysis pipeline: find faces in a keyframe, embed each
-face into a vector, and match it against enrolled identities. Three
+The face stage of the analysis pipeline: find faces on a tracked person, align and
+embed each into a vector, and match it against enrolled identities. Three
 independently mockable traits (`FaceDetector`, `FaceEmbedder`, `FaceMatcher`)
 let the [scheduler](pipeline.md) be tested end-to-end with stubs and let each
 model be swapped in the composition root.
@@ -21,9 +21,9 @@ model be swapped in the composition root.
 - **`FaceDetection`** (`face.rs:16`): `bbox: BoundingBox` (source-image px,
   [detection.md](detection.md) semantics), `confidence: f32`, and
   `landmarks: Option<[[f32; 2]; 5]>` — the standard 5-point set (eyes, nose
-  tip, mouth corners) in source-image px, populated by the RetinaFace detector
-  below (`None` for detectors without a landmark head, e.g. the stub) and
-  consumed by alignment (D4, future work).
+  tip, mouth corners) in source-image px, populated by both
+  detectors below (`None` from a model without a landmark head) and consumed
+  by alignment (D4).
 - **`FaceEmbedding`** (`face.rs:22`): `type FaceEmbedding = Vec<f32>`,
   512-dimensional in production (ArcFace convention).
 - **`FaceMatch`** (`face.rs:43`): `identity_id`, `enrollment_id`,
@@ -34,7 +34,7 @@ model be swapped in the composition root.
 | Trait | Contract |
 |---|---|
 | `FaceDetector::detect_faces(image)` (`face.rs:26`) | all faces above the impl's confidence threshold, bboxes in source px |
-| `FaceEmbedder::embed(face_crop)` (`face.rs:33`) | embedding for an already cropped (target: aligned) face; `dimension()` pins the vector length |
+| `FaceEmbedder::embed(face_crop)` (`face.rs:33`) | embedding for an aligned face crop (D4); `dimension()` pins the vector length |
 | `FaceMatcher::match_face(&[f32])` (`face.rs:51`) | best enrolled match above threshold, else `None`; `refresh()` reloads the index from the DB |
 
 Mocks are generated for all three under the `mocks` feature.
@@ -64,17 +64,49 @@ An in-memory index mirroring the `face_enrollments` table
   with matching — readers keep their snapshot until the swap.
 
 **Freshness contract:** `refresh()` runs (1) once at startup, (2) on a
-periodic timer — **pinned at 60s** — and (3) immediately after any enrollment
-mutation. The GraphQL `enrollFace` / `deleteFaceIdentity` mutations
-(`falcon-api/src/schema.rs`) call `refresh()` on the `FaceMatcher` handle
-carried in `GraphQLContext` right after they commit, so a just-enrolled face
-is matchable — and a just-deleted one un-matchable — without a restart. The
-60s periodic timer is a safety net for out-of-band DB edits (direct SQL,
-backup restores) that bypass the mutations; the trigger wiring and the
-supervised timer live in [server/wiring.md](../server/wiring.md) (matcher
-handle into the context, `FACE_MATCHER_REFRESH_INTERVAL`). This side
-guarantees only that `refresh()` may be called from anywhere, at any
-frequency, without locking out matchers.
+periodic timer, **pinned at 60s**, and (3) after any enrollment change. The
+API's enroll and delete operations call it on the matcher in `ApiContext`
+right after they commit, so a just-enrolled face is matchable, and a
+just-deleted one is not, without a restart. The timer is a safety net for
+database edits that bypass the API; [server/wiring.md](../server/wiring.md)
+runs it.
+
+### Alignment (`face_align.rs`)
+
+`align_face(image, landmarks)` cuts the 112x112 crop every embedding is made
+from. It takes the least-squares similarity (rotation, scale, shift; never a
+reflection) from the five landmarks to the InsightFace ArcFace template, and
+samples the image through its inverse, bilinearly. A face larger than the
+crop is averaged down instead of point-sampled. What lies outside the image
+is black. Landmarks that coincide or are not finite give no crop.
+
+### Enrollment (`enroll.rs`, adr/0073)
+
+`FaceEnroller::embed_photo` turns an uploaded photo into an embedding with
+the detector and embedder live matching uses:
+
+1. Decode the JPEG or PNG, at most 10000 pixels a side and 192 MiB decoded,
+   one photo at a time; shrink it to 2048 pixels and turn it upright by its
+   Exif orientation.
+2. Detect faces. Anything but exactly one is refused.
+3. Align the face and embed it.
+
+`POST /api/faces/enrollments` (admin) takes 1 to 10 photos as base64 in JSON,
+for a new identity or an existing one:
+
+```bash
+base64 -w0 alice.jpg | jq -R '{name: "Alice", photos: [.]}' |
+  curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @- https://nvr.example/api/faces/enrollments
+```
+
+A refused photo answers 422 naming it (`photo 2: no face was found`), and
+then nothing is stored. Only embeddings are stored, never the photos. With
+`face.enabled` off or a face model missing it answers 503.
+
+Pick sharp, frontal photos of the person alone, a few of them in different
+light. Upgrading past migration 0028 drops every earlier enrollment:
+identities remain, but each person must be enrolled again to be recognised.
 
 ### `OrtArcFaceEmbedder` (`ort_arcface.rs:38`)
 
@@ -87,8 +119,7 @@ Loaded via `OrtArcFaceEmbedder::load(&ModelHandle, ArcFaceConfig)`
 
 Pinned pipeline:
 
-1. `resize_exact` the crop to `112×112` with the `Triangle` filter
-   (`ort_arcface.rs:66`) — no aspect preservation; alignment is D4.
+1. Take the aligned `112×112` crop (D4); any other size is resized to it.
 2. Tensorize to `(1, 3, 112, 112)` f32 RGB CHW via `rgb_to_tensor_arcface`
    (`image_ops.rs`). **Normalization is the standard ArcFace `(x/255 − 0.5)/0.5`,
    i.e. values in `[−1, 1]`** (see D1).
@@ -186,15 +217,10 @@ config — same posture as the YOLO detector, [detection.md](detection.md) A1).
   (`matcher.rs:19`, `matcher.rs:90`). At home/SMB enrollment counts (A1) a
   linear scan of 512-dim vectors is microseconds; an ANN index (e.g. HNSW)
   was rejected as premature complexity.
-- **D4 — 5-point landmark alignment is declared future work.** Target
-  quality design: estimate a similarity transform from the detector's five
-  landmarks to the canonical ArcFace 112×112 template and warp before
-  embedding. `OrtRetinaFaceDetector` now populates `FaceDetection.landmarks`,
-  so the alignment inputs exist; the warp itself is still *not* implemented.
-  Until it lands the embedder receives a plain clamped crop + `resize_exact`,
-  which is a known accuracy gap, and `FaceEmbedder::embed`'s "already cropped +
-  aligned" doc comment (`face.rs:34`) is aspirational. The D1 normalization
-  fix, by contrast, shipped in this slice — it needed no new models.
+- **D4 — Every embedded face is aligned (adr/0073).** Live faces and enrolled
+  ones go through the same `align_face`, because embeddings of aligned and
+  plain crops are not comparable. A face without landmarks is neither
+  enrolled nor matched.
 - **D5 — Zero means no match.** `cosine_similarity` returning `0.0` for
   zero/mismatched vectors (`face.rs:126`) makes degenerate embeddings
   un-matchable rather than an error path through the scheduler.
@@ -206,9 +232,9 @@ config — same posture as the YOLO detector, [detection.md](detection.md) A1).
   scans per face are cheap — cheap enough that every enrollment mutation can
   refresh synchronously and a 60s timer can rebuild unconditionally.
 - **A2** — All stored enrollments were produced by the same embedder and
-  normalization as live traffic. Changing the embedder model or its
-  normalization (as the S24 [0,1]-normalization fix once did)
-  invalidates stored embeddings; existing identities must be re-enrolled.
+  normalization as live traffic. Changing the embedder model, its
+  normalization or the alignment invalidates stored embeddings; no photo is
+  kept, so everyone must be enrolled again.
 - **A3** — The matcher's DB mirror may lag mutations by at most one refresh
   interval; a just-enrolled face missing for seconds is acceptable, missing
   until restart is not (hence the freshness contract). The mutation-triggered

@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use falcon_core::{FaceEnrollmentId, FaceIdentityId};
+use falcon_vision::EnrollError;
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -18,6 +21,9 @@ use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
 use crate::types::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
+
+/// Most photos one request enrolls.
+const MAX_PHOTOS: usize = 10;
 
 /// What `/faces/identities/{identity_id}` captures.
 #[derive(Debug, Schema, PathParams)]
@@ -74,8 +80,37 @@ pub(crate) async fn list_face_identities(
     Ok(Json(rows.into_iter().map(FaceIdentity::from).collect()))
 }
 
-/// Enrolls a face embedding, into an existing identity or a new one, and
-/// answers the identity it joined.
+/// The embedding of the one face in each photo (adr/0073).
+async fn embed_photos(api: &ApiContext, photos: &[String]) -> Result<Vec<Vec<f32>>, ApiError> {
+    let Some(enroller) = &api.enroller else {
+        return Err(ApiError::Unavailable(
+            "face recognition is off or its models are not installed".into(),
+        ));
+    };
+    let mut embeddings = Vec::with_capacity(photos.len());
+    for (photo, number) in photos.iter().zip(1..) {
+        let file = STANDARD
+            .decode(photo)
+            .map_err(|_| ApiError::BadRequest(format!("photo {number}: not base64")))?;
+        let embedding = enroller
+            .embed_photo(file.into())
+            .await
+            .map_err(|e| match e {
+                EnrollError::Model(e) => ApiError::internal("embed an enrollment photo", &e),
+                e => ApiError::Unprocessable(format!("photo {number}: {e}")),
+            })?;
+        embeddings.push(embedding);
+    }
+    Ok(embeddings)
+}
+
+/// Enrolls a person from photos, into an existing identity or a new one, and
+/// answers the identity they joined.
+///
+/// Each photo must show exactly one face. One that does not
+/// answers 422 and nothing is enrolled. Only the faces' embeddings are
+/// stored, never the photos. Answers 503 while face recognition is off or
+/// its models are missing.
 #[kynos::post("/faces/enrollments")]
 pub(crate) async fn enroll_face(
     caller: Scoped<Caller, Admin>,
@@ -83,34 +118,47 @@ pub(crate) async fn enroll_face(
     Json(input): Json<EnrollFace>,
 ) -> Result<Json<FaceIdentity>, ApiError> {
     let user = principal(caller.into_inner());
-    let now = Timestamp::now();
-    let identity_id = match input.identity_id {
+    if input.photos.is_empty() || input.photos.len() > MAX_PHOTOS {
+        return Err(ApiError::BadRequest(format!(
+            "photos must hold 1 to {MAX_PHOTOS} photos"
+        )));
+    }
+    let name = input.name.trim().to_owned();
+    let existing = input.identity_id.map(FaceIdentityId::from);
+    match existing {
         Some(id) => {
-            let id = FaceIdentityId::from(id);
             identity(&api, id).await?;
-            id
         }
-        None => {
-            let row = falcon_db::FaceIdentity {
-                id: FaceIdentityId::new(),
-                name: input.name,
-                description: None,
-                created_at: now,
-                updated_at: now,
-            };
-            api.repositories.faces.create_identity(&row).await?;
-            row.id
+        None if name.is_empty() => {
+            return Err(ApiError::BadRequest("name must not be empty".into()));
         }
-    };
-    api.repositories
-        .faces
-        .add_enrollment(&falcon_db::FaceEnrollment {
+        None => {}
+    }
+    // Every photo is judged before anything is written.
+    let embeddings = embed_photos(&api, &input.photos).await?;
+    let now = Timestamp::now();
+    // The default is a fresh id.
+    let identity_id = existing.unwrap_or_default();
+    let created = existing.is_none().then_some(falcon_db::FaceIdentity {
+        id: identity_id,
+        name,
+        description: None,
+        created_at: now,
+        updated_at: now,
+    });
+    let enrollments: Vec<_> = embeddings
+        .into_iter()
+        .map(|embedding| falcon_db::FaceEnrollment {
             id: FaceEnrollmentId::new(),
             identity_id,
-            embedding: input.embedding,
+            embedding,
             source_storage_key: None,
             created_at: now,
         })
+        .collect();
+    api.repositories
+        .faces
+        .enroll(created.as_ref(), &enrollments)
         .await?;
     refresh_matcher(&api, "enroll_face").await;
     record_audit(

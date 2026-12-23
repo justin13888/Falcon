@@ -9,6 +9,7 @@ mod client_ip;
 mod probes;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request};
@@ -16,6 +17,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use kynos::router::service::Service;
+use tokio::sync::Semaphore;
 use tower_http::cors::CorsLayer;
 use url::Url;
 
@@ -29,33 +31,76 @@ pub use probes::{
 use crate::context::Api;
 use crate::request::RequestMeta;
 
-/// The largest request body forwarded to the API. Its bodies are small JSON
-/// documents; a face embedding, the largest, is a few kilobytes.
+/// The largest request body forwarded to the API, enrollment photos aside.
+/// Its bodies are small JSON documents.
 pub const MAX_API_BODY: usize = 1024 * 1024;
+
+/// The largest body of a face enrollment: about 12 MB of photos in base64.
+pub const MAX_ENROLLMENT_BODY: usize = 16 * 1024 * 1024;
+
+const ENROLLMENT_PATH: &str = "/api/faces/enrollments";
+
+/// Enrollment bodies held at once. A body is buffered before its credential
+/// is checked, so this bounds the memory anyone can make the recorder take.
+const ENROLLMENT_UPLOADS: usize = 4;
+
+/// How long an enrollment body may take to arrive, so that stalled uploads
+/// do not hold their places for good.
+const ENROLLMENT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Hand every request no axum route matched to the Kynos `service`.
 ///
-/// The body is buffered (up to [`MAX_API_BODY`], else 413) because a Kynos
-/// request body is built from bytes; responses stream, so the event stream
-/// is not buffered. The resolved [`ClientIp`] and the path are made
-/// available to the service through [`RequestMeta`].
+/// The body is buffered (up to [`MAX_API_BODY`], or [`MAX_ENROLLMENT_BODY`]
+/// for a face enrollment, else 413) because a Kynos request body is built
+/// from bytes; responses stream, so the event stream is not buffered. The
+/// resolved [`ClientIp`] and the path are made available to the service
+/// through [`RequestMeta`].
 pub fn with_api(router: Router, service: Service<Api>) -> Router {
     let service = Arc::new(service);
+    let uploads = Arc::new(Semaphore::new(ENROLLMENT_UPLOADS));
     router.fallback(move |req: Request| {
-        let service = Arc::clone(&service);
-        async move { forward(&service, req).await }
+        let (service, uploads) = (Arc::clone(&service), Arc::clone(&uploads));
+        async move { forward(&service, &uploads, req).await }
     })
 }
 
-async fn forward(service: &Service<Api>, req: Request) -> Response {
+/// A request refused before it reached the API.
+fn refused(status: StatusCode) -> Response {
+    let title = status.canonical_reason().unwrap_or_default();
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        format!(
+            r#"{{"type":"about:blank","title":"{title}","status":{}}}"#,
+            status.as_u16()
+        ),
+    )
+        .into_response()
+}
+
+async fn forward(service: &Service<Api>, uploads: &Semaphore, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_API_BODY).await else {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            [(header::CONTENT_TYPE, "application/problem+json")],
-            r#"{"type":"about:blank","title":"Payload Too Large","status":413}"#,
-        )
-            .into_response();
+    // Held until the response, as the body is.
+    let mut _upload = None;
+    let bytes = if parts.method == Method::POST && parts.uri.path() == ENROLLMENT_PATH {
+        let Ok(permit) = uploads.try_acquire() else {
+            let mut response = refused(StatusCode::SERVICE_UNAVAILABLE);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return response;
+        };
+        _upload = Some(permit);
+        let read = axum::body::to_bytes(body, MAX_ENROLLMENT_BODY);
+        match tokio::time::timeout(ENROLLMENT_UPLOAD_TIMEOUT, read).await {
+            Ok(read) => read,
+            Err(_) => return refused(StatusCode::REQUEST_TIMEOUT),
+        }
+    } else {
+        axum::body::to_bytes(body, MAX_API_BODY).await
+    };
+    let Ok(bytes) = bytes else {
+        return refused(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let meta = RequestMeta {
         client_ip: parts.extensions.get::<ClientIp>().map(|ip| ip.0),

@@ -169,7 +169,7 @@ detections
    │
    ▼ (if face_enabled)
    9. FaceDetector::detect_faces → take(max_faces_per_frame)
-      → crop (clamped to image bounds) → FaceEmbedder::embed
+      → align_face (warp by the five landmarks) → FaceEmbedder::embed
       → FaceMatcher::match_face
       → FaceRepo::record_match THEN publish FaceMatchEvent ── falcon_cv_face_matches_total
 ```
@@ -230,9 +230,9 @@ Details:
   not currently correlated to segments).
 - **Face pipeline (step 9).** Runs only when `face_enabled` and all three of
   detector/embedder/matcher were supplied (`scheduler.rs:404`). At most
-  `max_faces_per_frame` faces are processed (`scheduler.rs:411`). The face
-  crop clamps the bbox to image bounds and falls back to the whole image if
-  the clamped box is empty (`scheduler.rs:465`). Each successful match is
+  `max_faces_per_frame` faces are processed (`scheduler.rs:411`). Each
+  face is warped to the embedder's template by its landmarks
+  ([face.md](face.md) D4); one that cannot be aligned is skipped. Each successful match is
   written via `FaceRepo::record_match` (`scheduler.rs:432`) and then published
   as `FaceMatchEvent` (`scheduler.rs:444`) with the identity name resolved
   from the DB (`"unknown"` if the identity row is missing, `scheduler.rs:418-420`).
