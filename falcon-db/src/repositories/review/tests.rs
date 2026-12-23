@@ -124,7 +124,8 @@ async fn upsert_inserts_then_updates_what_analysis_owns(pool: Pool) {
 
 /// Migration 0024 fills what search reads for rows stored before it: a
 /// label's best reported detection, each zone, and the item a face
-/// match's camera had open at the time.
+/// match's camera had open at the time. A closed item ends at its last
+/// sighting but stayed open for the review gap after it.
 async fn migrating_links_items_stored_before_search(pool: Pool) {
     let repo = SqlxReviewRepo::new(pool.clone());
     let cam = CameraId::new();
@@ -136,14 +137,26 @@ async fn migrating_links_items_stored_before_search(pool: Pool) {
         zones: vec!["porch".into(), "yard".into()],
         ..item(cam, start, ReviewSeverity::Alert)
     };
+    // Its last sighting is as close to the next second as is stored.
+    let nanosecond = SignedDuration::from_nanos(1);
+    let last_seen = sec(90) - nanosecond;
+    let second = ReviewItemRow {
+        ended_at: Some(last_seen),
+        ..item(cam, sec(60), ReviewSeverity::Detection)
+    };
     let open = item(cam, sec(100), ReviewSeverity::Detection);
-    for row in [&first, &open] {
+    for row in [&first, &second, &open] {
         repo.upsert(row).await.unwrap();
     }
     let face = |camera: CameraId, at: Timestamp| (falcon_core::EventId::new(), camera, at);
     let faces = [
         (face(cam, sec(10)), Some(first.id)),
+        (face(cam, sec(20) + nanosecond), Some(first.id)),
+        (face(cam, sec(50) - nanosecond), Some(first.id)),
         (face(cam, sec(50)), None),
+        (face(cam, last_seen + nanosecond), Some(second.id)),
+        // Within the gap after the second item, but the next had opened.
+        (face(cam, sec(110)), Some(open.id)),
         (face(cam, sec(130)), Some(open.id)),
         (face(CameraId::new(), sec(10)), None),
     ];
