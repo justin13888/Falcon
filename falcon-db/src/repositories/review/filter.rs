@@ -38,7 +38,7 @@ pub struct ReviewFilter {
     /// `Some(true)` only items `viewer` reviewed, `Some(false)` only the
     /// rest.
     pub reviewed: Option<bool>,
-    /// Whose reviewed marks `reviewed` and [`ReviewRepo::search`] read;
+    /// Whose reviewed marks `reviewed` and [`ReviewRepo::search`](super::ReviewRepo::search) read;
     /// `None` is a caller without an account, who has none.
     pub viewer: Option<UserId>,
     /// Only these cameras' rows: the cameras a caller is granted
