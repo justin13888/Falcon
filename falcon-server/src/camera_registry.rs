@@ -94,6 +94,9 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera measurements behind the health API (adr/0060): `start`
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
+    /// The `storage:writes` health component every recorder reports to
+    /// (adr/0071); `stop` clears the camera's cause.
+    pub storage_writes: Arc<HealthSignal>,
     /// Each running camera's latest main keyframe, for the snapshot
     /// endpoint (adr/0065).
     pub snapshots: Arc<Snapshots>,
@@ -204,7 +207,8 @@ impl CameraRegistry {
                 self.deps.event_bus.clone(),
             )
             .with_cursors(self.deps.recording_cursors.clone())
-            .with_meter(meter.clone()),
+            .with_meter(meter.clone())
+            .with_storage_health(self.deps.storage_writes.clone()),
         );
 
         let supervisor = CameraSupervisor::new(
@@ -401,6 +405,9 @@ impl CameraRegistry {
         self.deps.hls_registry.deregister(id);
         self.deps.motion_gates.remove(id);
         self.deps.stats.forget(id);
+        self.deps
+            .storage_writes
+            .recover_cause(id.to_string(), "the camera is no longer recorded");
         self.deps.snapshots.remove(id);
         // CV-side per-camera state (scheduler + audio analyzer maps, shared
         // `cv:camera:{id}` health entry) is forgotten with the chain
@@ -491,6 +498,7 @@ pub(crate) fn test_registry(
         cv_cleanup: Arc::default(),
         recording_cursors: RecordingCursors::new(),
         stats: CameraStats::new(),
+        storage_writes: Arc::new(HealthSignal::new("storage:writes", infra.bus.clone())),
         snapshots: Arc::new(Snapshots::new(falcon_core::WallClock::shared())),
     })
 }
