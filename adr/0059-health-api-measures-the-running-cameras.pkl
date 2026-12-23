@@ -25,6 +25,7 @@ consequences {
   "Measurements restart with the process and with a camera's settings; gaps from before are on the playback timeline."
   "With several replicas a request sees only the cameras its replica runs."
   "A forecast assumes tomorrow records like today and that only Falcon writes to the disk, and it never predicts footage shrinking."
+  "A camera held at its quota alternates between `full` and `fills` within minutes, as sweeps trim it and recording adds to it."
   "Adding a camera leaves the disk forecast unknown for about two hours."
   "The storage endpoint reads every chunk row, about 43,000 a camera at 30 days, so it is for a page view or a slow poll, not a live gauge."
 }

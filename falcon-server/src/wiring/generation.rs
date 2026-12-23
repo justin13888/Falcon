@@ -13,11 +13,11 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_live::HlsRegistry;
-use falcon_storage::{ChunkStore, CredentialSealer, Storage};
+use falcon_storage::{ChunkStore, CredentialSealer, DiskMonitor, Storage};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_vision};
+use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 
@@ -36,6 +36,7 @@ pub(super) struct Lasting<'a> {
     pub(super) journal_feed: &'a JournalFeed,
     pub(super) exports: &'a Arc<dyn ClipExporter>,
     pub(super) alerts: &'a Arc<dyn AlertNotifier>,
+    pub(super) disk_monitor: &'a Option<Arc<DiskMonitor>>,
     pub(super) reloads: &'a mpsc::Sender<Reload>,
     /// The process's root scope; each generation runs in a child of it.
     pub(super) shutdown: &'a GracefulShutdown,
@@ -130,6 +131,7 @@ impl Generation {
             journal_feed,
             exports,
             alerts,
+            disk_monitor,
             reloads,
             shutdown: _,
         } = *lasting;
@@ -257,6 +259,8 @@ impl Generation {
             journal_feed: journal_feed.clone(),
             exports: exports.clone(),
             alerts: alerts.clone(),
+            camera_stats,
+            disks: wire_storage::storage_disks(config, disk_monitor),
             shutdown: scope,
         })
         .await;

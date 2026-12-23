@@ -49,4 +49,7 @@ pub use settings::{
     AudioSettings, DetectionSettings, ExecutionProvider, FaceSettings, IngestSettings, Settings,
     UpdateSettings,
 };
-pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus};
+pub use system::{
+    AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth, DiscoveredCamera,
+    ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast, StorageHealth,
+};

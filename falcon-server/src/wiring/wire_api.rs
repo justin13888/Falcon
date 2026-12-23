@@ -10,12 +10,12 @@ use axum::response::{IntoResponse as _, Response};
 use eyre::Context as _;
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
-    OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, TokenVerifier, cors_layer,
-    ops_router, readiness_probe, require_stream_access, resolve_client_ip, run_journal_writer,
-    track_http_metrics, with_api,
+    OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, StorageDisks, TokenVerifier,
+    cors_layer, ops_router, readiness_probe, require_stream_access, resolve_client_ip,
+    run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    AlertNotifier, AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
+    AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
     MetricsHandle, ServerConfig, spawn_supervised,
 };
 use falcon_db::Repositories;
@@ -171,6 +171,8 @@ pub(super) struct RouterParts<'a> {
     pub(super) journal_feed: JournalFeed,
     pub(super) exports: Arc<dyn ClipExporter>,
     pub(super) alerts: Arc<dyn AlertNotifier>,
+    pub(super) camera_stats: CameraStats,
+    pub(super) disks: Option<StorageDisks>,
     /// The generation's scope: open event streams end when it does.
     pub(super) shutdown: &'a GracefulShutdown,
 }
@@ -219,6 +221,8 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         journal_feed,
         exports,
         alerts,
+        camera_stats,
+        disks,
         shutdown,
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
@@ -247,6 +251,8 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         exports,
         // Test notifications go through the running engine (adr/0043).
         alerts,
+        camera_stats,
+        disks,
         // Ends open event streams when the generation ends, so neither a
         // settings change nor the listener's graceful drain is held by a
         // connection that never finishes.
