@@ -233,6 +233,53 @@ fn a_rechecked_object_is_not_active() {
     assert_eq!(t.active(at(21), &[]).count(), 1);
 }
 
+/// adr/0047: an item opens with a confirmed object. One that stayed still
+/// while its median rose is stationary in the frame that confirms it, and is
+/// active there without motion; a later re-check of it is not.
+#[test]
+fn an_object_is_active_in_the_frame_that_confirms_it() {
+    let mut t = Tracker::new(TrackerConfig::default());
+    let mut frames = Vec::new();
+    for f in 0..14 {
+        let score = if (1..=6).contains(&f) { 0.3 } else { 0.9 };
+        let events = t.update(
+            at(f),
+            &whole_frame(),
+            &[det("person", score, bbox(10.0, 10.0, 50.0))],
+        );
+        frames.push((confirmed(&events), t.active(at(f), &[]).count()));
+    }
+    let mut expected = vec![(0, 0); 14];
+    expected[12] = (1, 1);
+    assert_eq!(frames, expected);
+}
+
+/// A still object whose scores never confirm it settles like any other, so
+/// it costs a re-check now and then rather than a look at every frame.
+#[test]
+fn a_still_unconfirmed_object_is_only_rechecked() {
+    let mut t = Tracker::new(TrackerConfig::default());
+    let mut looked = 0;
+    for f in 0..1000 {
+        let looks = t.looks(&[]);
+        let found = !looks.now.is_empty() || !looks.rechecks.is_empty();
+        if f > 0 && !found {
+            continue;
+        }
+        looked += 1;
+        let score = if f == 0 { 0.9 } else { 0.3 };
+        let events = t.update(
+            at(f),
+            &whole_frame(),
+            &[det("person", score, bbox(10.0, 10.0, 50.0))],
+        );
+        assert!(events.is_empty());
+    }
+    // Eleven frames to settle, then one look in every fifty.
+    assert_eq!(looked, 11 + 19);
+    assert_eq!(t.tracks().len(), 1, "still followed, so it may yet confirm");
+}
+
 /// Inference that does not cover a track cannot miss it: a stationary
 /// object outside every motion region stays tracked.
 #[test]

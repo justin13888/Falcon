@@ -687,6 +687,48 @@ async fn rechecking_a_stationary_person_does_not_hold_the_item_open() {
     assert_eq!(rig.sink.detections.lock().len(), 1);
 }
 
+/// adr/0047: someone who stays put in a loitering zone counts in it once the
+/// wait is over, with nothing moving. That reaches the open item, or opens
+/// one when the last has closed, once: re-checks do not hold it open.
+#[tokio::test]
+async fn a_still_person_who_loiters_raises_an_alert() {
+    use ReviewSeverity::{Alert, Detection};
+    let long = Duration::from_secs(30);
+    let short = Duration::from_millis(600);
+    for (gap, expected) in [(long, vec![Alert]), (short, vec![Detection, Alert])] {
+        let stream = moving_square_stream(320, 192, 100, 24, |i| {
+            (i > 0).then(|| (20 + i.min(8) * 8, 80))
+        });
+        let rig = analyse_full(
+            units(stream),
+            Setup {
+                review_gap: gap,
+                zones: vec![ZoneConfig {
+                    loitering_seconds: 5.0,
+                    ..zone("yard", &WHOLE_FRAME)
+                }],
+                tracker: TrackerConfig {
+                    stationary_hits: 3,
+                    recheck_frames: 4,
+                    ..TrackerConfig::default()
+                },
+                ..Setup::default()
+            },
+        )
+        .await;
+        let reviews = rig.sink.reviews.lock().clone();
+        let severities: Vec<_> = reviews.iter().map(|r| r.severity).collect();
+        assert_eq!(severities, expected, "gap {gap:?}: {reviews:?}");
+        let alert = reviews.last().unwrap();
+        assert_eq!(alert.zones, vec!["yard".to_string()]);
+        let last_look = rig.detector.last_call.lock().unwrap();
+        assert!(
+            last_look > alert.ended_at.unwrap() + Duration::from_millis(300),
+            "re-checked at {last_look}, after the alert's last sighting"
+        );
+    }
+}
+
 /// A one-frame detection never becomes an event: it is looked for again,
 /// with no motion needed, and dropped when it is not there.
 #[tokio::test]
