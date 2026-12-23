@@ -58,6 +58,23 @@ cascade). Counters: `falcon_retention_tiered_total{tier}`,
 `falcon_retention_deleted_total`,
 `falcon_retention_quota_deleted_total{camera}`.
 
+### Still frames
+
+After the footage, each sweep deletes the stills (adr/0065,
+[../cv/pipeline.md](../cv/pipeline.md)) nothing keeps any more, object
+first, then row:
+
+- **Snapshots and thumbnails** older than the camera's `event` window, at
+  most 200 per camera per sweep. Quota and eviction leave them, and a
+  [hold](#holds) keeps those of its review item or in its span.
+- **Previews** older than the decision delay whose camera has no chunk left
+  from their time, so a preview goes with the last of its footage however
+  that went: discarded, expired, over quota or evicted.
+- **Any still** of a camera that has been deleted.
+
+They do not count toward `quota_bytes`. Counter:
+`falcon_retention_stills_deleted_total{kind}`.
+
 The loop ticks with `MissedTickBehavior::Skip` in a `biased` select that
 honours cancellation first; a failed pass is logged and the loop goes on.
 

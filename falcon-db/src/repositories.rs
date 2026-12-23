@@ -32,6 +32,7 @@ mod review;
 mod segment;
 mod session;
 mod settings;
+mod still;
 mod store_identity;
 mod system_event;
 mod user;
@@ -64,6 +65,7 @@ pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
 pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
+pub use still::{SqlxStillRepo, StillFilter, StillRepo};
 pub use store_identity::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
@@ -114,6 +116,8 @@ pub use segment::MockSegmentRepo;
 pub use session::MockSessionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use settings::MockSettingsRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use still::MockStillRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use store_identity::MockStoreIdentityRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -175,6 +179,8 @@ pub struct Repositories {
     pub stores: Arc<dyn StoreIdentityRepo>,
     /// What each off-site target is still owed (adr/0063).
     pub replication: Arc<dyn ReplicationRepo>,
+    /// Still frames (adr/0065).
+    pub stills: Arc<dyn StillRepo>,
 }
 
 impl Repositories {
@@ -207,7 +213,8 @@ impl Repositories {
             settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
             data_keys: Arc::new(SqlxDataKeyRepo::new(pool.clone())),
             stores: Arc::new(SqlxStoreIdentityRepo::new(pool.clone())),
-            replication: Arc::new(SqlxReplicationRepo::new(pool)),
+            replication: Arc::new(SqlxReplicationRepo::new(pool.clone())),
+            stills: Arc::new(SqlxStillRepo::new(pool)),
         }
     }
 }

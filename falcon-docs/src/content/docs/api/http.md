@@ -56,6 +56,9 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0060) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
 | `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
+| `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
+| `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
+| `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0017) |
 | `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 | `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
@@ -194,6 +197,25 @@ alone exceeds the quota, the camera's `warnings` has `held_exceeds_quota`.
 The disk's limit is `storage.disk_min_free_bytes`, where eviction starts
 unless disabled, not zero. Retention skips a camera whose recording settings
 cannot be read, so all its footage is counted, as kept forever. The endpoint reads the whole footage index: poll it in minutes.
+
+### Still frames (adr/0065)
+
+**`/api/stills`** lists what [analysis stored](../cv/pipeline.md#still-frames):
+filter by `review_item_id` for an item's snapshot and thumbnail, or by
+`camera_id`, `kind=preview`, `since` and `until` for a timeline's sheets. An
+image answers 404 once retention has deleted it.
+
+**`/api/cameras/{id}/snapshot`** decodes the main stream's latest keyframe for
+the request, at full size with the camera's privacy masks, and stores nothing.
+It works without detection. `Falcon-Captured-At` says when the frame was
+received.
+
+| Status | Meaning |
+|---|---|
+| 422 | the main stream is H.265, which Falcon does not decode ([ADR 0013](/developer/decisions/0013-no-hardware-decode/)), or the keyframe is damaged. With an H.264 `substream_url` and detection on, `/api/stills` still has pictures |
+| 503 | the camera is not running, has sent no keyframe for a minute, or ten seconds passed waiting for other snapshots: one is decoded at a time |
+
+A keyframe is decoded once; requests before the next one share its JPEG.
 
 ### HTTP metrics middleware
 

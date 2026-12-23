@@ -101,8 +101,8 @@ One supervised `Replicator` task per replica
   shutdown, at once.
 - **Backfill.** A replica remembers which store
   ([identity.md](identity.md)) was backfilled into it. One that is new, or
-  whose disk was replaced, is sent every sealed chunk, init segment and
-  database snapshot stored before; objects already there at the same size
+  whose disk was replaced, is sent every sealed chunk, init segment,
+  still frame and database snapshot stored before; objects already there at the same size
   are skipped.
 - **Source.** Copies are read from the primary, then the fallbacks, as they
   are stored: sealed when encryption is on. An object is given up as

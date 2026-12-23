@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod stills;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats, DetectionEventRow,
     DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId, FaceGallery,
     FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId, ReviewSeverity,
-    ReviewSink, WallClock,
+    ReviewSink, StillStore, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
@@ -245,6 +247,7 @@ struct Setup {
     pace: Duration,
     /// A longer pause after the access unit at this index.
     pause_after: Option<(usize, Duration)>,
+    stills: Option<Arc<dyn StillStore>>,
 }
 
 impl Default for Setup {
@@ -267,6 +270,7 @@ impl Default for Setup {
             sink: Arc::new(MemorySink::default()),
             pace: Duration::from_millis(30),
             pause_after: None,
+            stills: None,
         }
     }
 }
@@ -285,6 +289,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         sink,
         pace,
         pause_after,
+        stills,
     } = setup;
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
@@ -300,6 +305,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         clock: WallClock::shared(),
         cursors: None,
         deferred: None,
+        stills,
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 100.0,
@@ -1005,6 +1011,7 @@ async fn detection_events_are_published_with_the_row_id() {
         clock: WallClock::shared(),
         cursors: None,
         deferred: None,
+        stills: None,
     };
     let mut emitter = Emitter::new(CameraId::new(), Duration::from_secs(10));
     let track = Track {
@@ -1311,6 +1318,7 @@ impl LiveCamera {
                 clock: WallClock::shared(),
                 cursors: None,
                 deferred: None,
+                stills: None,
             },
             &health,
         )

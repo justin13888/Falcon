@@ -39,7 +39,7 @@ impl BatchDetector for SlowDetector {
 #[tokio::test]
 async fn the_settings_reach_the_analyzer() {
     let infra = testkit::TestInfra::new().await.unwrap();
-    let mut rig = test_rig(Arc::new(SlowDetector), &infra.repos, &infra.bus);
+    let mut rig = test_rig(Arc::new(SlowDetector), &infra);
     let cfg = testkit::synthetic_camera_config(CameraId::new());
     // The settings' defaults are the analyzer's own.
     assert_eq!(
@@ -61,7 +61,7 @@ async fn the_settings_reach_the_analyzer() {
 async fn a_slow_detector_leaves_no_gap_in_the_recording() {
     let infra = testkit::TestInfra::with_capacity(1024).await.unwrap();
     let camera = infra.insert_camera("busy").await.unwrap();
-    let rig = test_rig(Arc::new(SlowDetector), &infra.repos, &infra.bus);
+    let rig = test_rig(Arc::new(SlowDetector), &infra);
     let mut cfg = testkit::synthetic_camera_config(camera);
     cfg.onvif_url = Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap());
     cfg.onvif_events = true;

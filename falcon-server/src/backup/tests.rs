@@ -7,7 +7,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use falcon_core::{
     BroadcastEventBus, CameraId, CameraState, Clock, EventBus, FalconConfig, GracefulShutdown,
-    HealthSignal, KeyVaultConfig, SegmentId, SnapshotConfig, StorageBackendConfig, WallClock,
+    HealthSignal, KeyVaultConfig, SegmentId, SnapshotConfig, StillId, StillKind, StillRow,
+    StillStore as _, StorageBackendConfig, WallClock,
 };
 use falcon_db::{Camera, Chunk, ChunkState, ChunkTier, Pool, Repositories, Segment};
 use falcon_storage::{
@@ -20,6 +21,9 @@ use jiff::{SignedDuration, Timestamp};
 use super::archive::Archive;
 use super::schedule::{Snapshotter, report};
 use super::*;
+use crate::stills::MediaStills;
+
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xD9];
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -166,6 +170,32 @@ impl Server {
             .await
             .unwrap();
         name
+    }
+
+    /// Store a still frame as analysis does.
+    async fn picture(&self) -> StillRow {
+        let id = StillId::new();
+        let row = StillRow {
+            id,
+            camera_id: self.camera,
+            kind: StillKind::Snapshot,
+            review_item_id: None,
+            label: None,
+            started_at: Timestamp::now(),
+            ended_at: Timestamp::now(),
+            width: 1,
+            height: 1,
+            tiles: None,
+            storage_key: StillRow::key(self.camera, id),
+            size_bytes: JPEG.len() as u64,
+        };
+        let jpeg = Bytes::from_static(JPEG);
+        self.stills().put(&row, jpeg).await.unwrap();
+        row
+    }
+
+    fn stills(&self) -> MediaStills {
+        MediaStills::new(self.media.clone(), self.repos.stills.clone())
     }
 
     /// Delete a chunk as retention does.
@@ -400,6 +430,8 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     let cfg = installation(dir.path());
     let server = Server::start(&cfg).await;
     let chunk = server.record().await;
+    let picture = server.picture().await;
+    let lost = server.picture().await;
     server.snapshot().await;
     let late = server.record().await;
     server.replicate_and_stop().await;
@@ -407,6 +439,8 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     assert!(before.complete, "{:#?}", before.lines);
 
     std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    // A picture the replica lost is no lost footage.
+    std::fs::remove_file(dir.path().join("replica").join(&lost.storage_key)).unwrap();
     let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
     assert!(report.complete, "{:#?}", report.lines);
     let restored = |root: &str, key: &str| dir.path().join(root).join("segments").join(key);
@@ -423,6 +457,9 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     for store in server.media.identities().iter() {
         store.check().await.unwrap();
     }
+    let opened = server.stills().open(&picture).await.unwrap();
+    assert_eq!(opened.as_deref(), Some(JPEG));
+    assert_eq!(server.stills().open(&lost).await.unwrap(), None);
     server.record().await;
     server.replicate_and_stop().await;
     assert!(verify(&cfg, true).await.complete);

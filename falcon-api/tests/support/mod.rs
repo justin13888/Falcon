@@ -11,14 +11,16 @@
 
 pub mod exports;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, DiscoveryBackend, JournalFeed,
-    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, StorageDisks, TokenVerifier,
-    secret_digest,
+    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, SnapshotSource, StorageDisks,
+    TokenVerifier, secret_digest,
 };
-use falcon_core::{CameraId, SessionId, UserId};
+use falcon_core::{CameraId, PortError, SessionId, StillRow, StillStore, UserId};
 use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
 use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
@@ -57,8 +59,25 @@ pub struct Options {
     /// acts when the API reaches the store; `infra.repos.cameras` stays the
     /// plain one, so a test inspects what was really stored.
     pub cameras: Option<CameraRepoWrapper>,
+    pub stills: Arc<dyn StillStore>,
+    pub snapshots: Arc<dyn SnapshotSource>,
     /// The disks footage is on; `None` is an object-storage deployment.
     pub disks: Option<StorageDisks>,
+}
+
+/// The JPEGs of stills, by storage key.
+#[derive(Default)]
+pub struct MemoryStills(parking_lot::Mutex<HashMap<String, Bytes>>);
+
+#[async_trait::async_trait]
+impl StillStore for MemoryStills {
+    async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError> {
+        self.0.lock().insert(still.storage_key.clone(), jpeg);
+        Ok(())
+    }
+    async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError> {
+        Ok(self.0.lock().get(&still.storage_key).cloned())
+    }
 }
 
 /// Builds the camera repository the API sees from the real one.
@@ -77,6 +96,8 @@ impl Default for Options {
             seed: true,
             exports: Arc::default(),
             cameras: None,
+            stills: Arc::new(MemoryStills::default()),
+            snapshots: Arc::new(NoopCameraLifecycle),
             disks: None,
         }
     }
@@ -137,6 +158,8 @@ impl Harness {
                 Arc::new(tokio::sync::Notify::new()),
             )),
             camera_stats: falcon_core::CameraStats::new(),
+            stills: options.stills,
+            snapshots: options.snapshots,
             disks: options.disks,
             shutdown: CancellationToken::new(),
             auth,

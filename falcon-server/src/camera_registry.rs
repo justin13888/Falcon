@@ -29,8 +29,9 @@ use tracing::{Instrument as _, info, warn};
 
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
+use crate::snapshots::Snapshots;
 use crate::wiring::{
-    AnalysisSource, MotionGateDirectory, WiringError, camera_motion, chain_analysis,
+    AnalysisSource, MotionGateDirectory, WiringError, analysis_source, camera_motion,
 };
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
@@ -95,6 +96,9 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera measurements behind the health API (adr/0060): `start`
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
+    /// Each running camera's latest main keyframe, for the snapshot
+    /// endpoint (adr/0065).
+    pub snapshots: Arc<Snapshots>,
 }
 
 /// A running camera's handles: its chain token (a child of the generation's
@@ -266,7 +270,8 @@ impl CameraRegistry {
         )
         .with_meter(meter.clone());
 
-        // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
+        // Per-camera keyframe tee ([server/wiring] keyframe-tee row): every
+        // camera holds its latest keyframe for snapshots (adr/0065); a
         // motion-mode camera's keyframes feed the decode pump, since
         // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
         // "Two consumers") and an unfed gate would mark no chunk as motion;
@@ -279,22 +284,33 @@ impl CameraRegistry {
             .cv_keyframes
             .as_ref()
             .filter(|_| cfg.recording.uses_motion());
-        let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
-        let broadcaster = plan.broadcaster.then(|| {
-            Arc::new(
-                KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
-                    HealthSignal::new(
-                        format!("cv:keyframes:{}", cfg.id),
-                        self.deps.event_bus.clone(),
-                    ),
+        let source = analysis_source(analysed, substream.is_some());
+        let broadcaster = Arc::new(
+            KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
+                HealthSignal::new(
+                    format!("cv:keyframes:{}", cfg.id),
+                    self.deps.event_bus.clone(),
                 ),
-            )
-        });
+            ),
+        );
+        {
+            let tap = self.deps.snapshots.tap(cfg.id, cfg.masks.clone());
+            let (broadcaster, cancel) = (broadcaster.clone(), token.clone());
+            tasks.push(spawn_chain("snapshot-tap", token.clone(), move || {
+                let (tap, cancel) = (tap.clone(), cancel.clone());
+                let mut keyframes = broadcaster.subscribe();
+                Some(async move {
+                    while let Some(Some(keyframe)) =
+                        cancel.run_until_cancelled(keyframes.next()).await
+                    {
+                        tap.hold(keyframe);
+                    }
+                })
+            }));
+        }
         if let Some(rig) = &self.deps.analysis {
-            let keyframes = broadcaster
-                .as_ref()
-                .filter(|_| plan.source == AnalysisSource::MainKeyframes)
-                .map(|b| b.subscribe());
+            let keyframes =
+                (source == AnalysisSource::MainKeyframes).then(|| broadcaster.subscribe());
             for (name, factory) in rig.camera_tasks(
                 cfg,
                 substream,
@@ -306,7 +322,7 @@ impl CameraRegistry {
                 tasks.push(spawn_chain(name, token.clone(), factory));
             }
         }
-        if let (Some(cv_tx), Some(broadcaster)) = (pump, &broadcaster) {
+        if let Some(cv_tx) = pump {
             {
                 let broadcaster = broadcaster.clone();
                 let mut first_sub = Some(broadcaster.subscribe());
@@ -358,10 +374,7 @@ impl CameraRegistry {
                 ));
             }
         }
-        let supervisor = match broadcaster {
-            Some(broadcaster) => supervisor.with_keyframe_broadcaster(broadcaster),
-            None => supervisor,
-        };
+        let supervisor = supervisor.with_keyframe_broadcaster(broadcaster);
 
         // Audio tee ([cv/audio], [stream/recording] "Audio track"): when the
         // audio subsystem is on, every chain's frame stream additionally
@@ -438,6 +451,7 @@ impl CameraRegistry {
         self.deps.hls_registry.deregister(id);
         self.deps.motion_gates.remove(id);
         self.deps.stats.forget(id);
+        self.deps.snapshots.remove(id);
         // CV-side per-camera state (scheduler + audio analyzer maps, shared
         // `cv:camera:{id}` health entry) is forgotten with the chain
         // ([cv/pipeline] camera removal). A rebuild re-creates it lazily
@@ -527,6 +541,7 @@ pub(crate) fn test_registry(
         cv_cleanup: Arc::default(),
         recording_cursors: RecordingCursors::new(),
         stats: CameraStats::new(),
+        snapshots: Arc::new(Snapshots::new(falcon_core::WallClock::shared())),
     })
 }
 
@@ -659,6 +674,34 @@ mod tests {
         }
         registry.stop(id).await;
         assert!(registry.deps.stats.snapshot(id).is_none());
+    }
+
+    /// adr/0065: every running camera's main keyframes reach the snapshot
+    /// source, whatever else reads them, until it stops.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_camera_answers_snapshots_until_it_stops() {
+        use falcon_api::{SnapshotError, SnapshotSource as _};
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let id = CameraId::new();
+        infra
+            .insert_camera_row(&testkit::camera_row(id, "shown"))
+            .await
+            .unwrap();
+        registry.start(&fast_camera(id, "shown"), 1).await.unwrap();
+        // The synthetic stream's access units are not pictures, so a held
+        // one is refused as undecodable rather than as missing.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while registry.deps.snapshots.snapshot(id).await != Err(SnapshotError::Undecodable) {
+            assert!(std::time::Instant::now() < deadline, "no keyframe was held");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        registry.stop(id).await;
+        assert_eq!(
+            registry.deps.snapshots.snapshot(id).await,
+            Err(SnapshotError::NoKeyframe)
+        );
     }
 
     /// S70: a removed camera stops cleanly — tasks join, the HLS assembler
@@ -823,11 +866,7 @@ mod tests {
     async fn analyzer_reports(cfg: &CameraConfig, within: Duration) -> bool {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let rig = Arc::new(crate::wiring::test_rig(
-            Arc::new(NoDetector),
-            &infra.repos,
-            &infra.bus,
-        ));
+        let rig = Arc::new(crate::wiring::test_rig(Arc::new(NoDetector), &infra));
         let registry = registry_with(&infra, &shutdown, Some(rig));
         infra
             .insert_camera_row(&testkit::camera_row(cfg.id, &cfg.name))

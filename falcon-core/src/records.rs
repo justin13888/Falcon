@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+    StillId,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +90,87 @@ pub struct ReviewItemRow {
     pub acknowledged_at: Option<Timestamp>,
     pub bookmarked_at: Option<Timestamp>,
     pub false_positive_at: Option<Timestamp>,
+}
+
+/// What a still frame shows (adr/0065).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StillKind {
+    /// The whole frame a review item opened on.
+    Snapshot,
+    /// The best view of an object a review item tracked.
+    Thumbnail,
+    /// A sheet of small frames for scrubbing the timeline.
+    Preview,
+}
+
+impl StillKind {
+    /// The stored and wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Thumbnail => "thumbnail",
+            Self::Preview => "preview",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "snapshot" => Some(Self::Snapshot),
+            "thumbnail" => Some(Self::Thumbnail),
+            "preview" => Some(Self::Preview),
+            _ => None,
+        }
+    }
+}
+
+/// How a preview sheet is cut up: tiles of one size, row by row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewTiles {
+    pub columns: u32,
+    /// One tile's size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Each tile's time in milliseconds after the sheet's `started_at`,
+    /// rising; as many entries as there are tiles.
+    pub offsets_ms: Vec<u32>,
+}
+
+/// One stored JPEG still (adr/0065), cut from a frame analysis decoded with
+/// the camera's masks applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StillRow {
+    pub id: StillId,
+    pub camera_id: CameraId,
+    pub kind: StillKind,
+    /// The item it shows; `None` for a preview.
+    pub review_item_id: Option<ReviewItemId>,
+    /// The thumbnail's object; `None` for the other kinds.
+    pub label: Option<String>,
+    /// When its frame was received, or a preview's first.
+    pub started_at: Timestamp,
+    /// When a preview's last frame was received; `started_at` otherwise.
+    pub ended_at: Timestamp,
+    /// The JPEG's size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// `Some` for a preview.
+    pub tiles: Option<PreviewTiles>,
+    pub storage_key: String,
+    /// The JPEG's length, before it is sealed.
+    pub size_bytes: u64,
+}
+
+impl StillRow {
+    /// Where a camera's still is stored. Outside `cameras/`, which holds
+    /// footage only: the orphan sweep deletes what it does not know there.
+    #[must_use]
+    pub fn key(camera_id: CameraId, id: StillId) -> String {
+        format!("stills/{camera_id}/{id}.jpg")
+    }
 }
 
 /// One classified sound event (db/schema.md migration 0005). Mirrors the

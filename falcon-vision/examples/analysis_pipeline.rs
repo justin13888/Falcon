@@ -19,6 +19,10 @@
 //! it stays a detection. A mask over the top-left corner blanks those
 //! pixels before motion detection and inference ever see them.
 //!
+//! The same decoded frames become **stills** (adr/0065): a snapshot of the
+//! frame the item opened on, a thumbnail of its best object and a preview
+//! sheet for the timeline, with no decode of their own.
+//!
 //! Here the "camera" is a person-sized white square crossing a still
 //! scene, encoded in-process, and the detector is a stand-in that reports a
 //! `person` wherever a crop has white pixels, so the example needs no
@@ -33,7 +37,8 @@ use bytes::Bytes;
 use falcon_core::{
     AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow, DetectionSink, EventBus,
     FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, HealthRegistry,
-    MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink, WallClock, ZoneConfig,
+    MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink, StillRow, StillStore,
+    WallClock, ZoneConfig,
 };
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
@@ -147,6 +152,25 @@ impl ReviewSink for PrintingSink {
     }
 }
 
+/// Stills are sealed and stored beside the footage in falcon (adr/0065).
+#[async_trait]
+impl StillStore for PrintingSink {
+    async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError> {
+        println!(
+            "{} still: {}x{}, {} bytes, {}",
+            still.kind.as_str(),
+            still.width,
+            still.height,
+            jpeg.len(),
+            still.label.as_deref().unwrap_or("no object")
+        );
+        Ok(())
+    }
+    async fn open(&self, _still: &StillRow) -> Result<Option<Bytes>, PortError> {
+        Ok(None)
+    }
+}
+
 /// No enrolled faces: faces are off in this example.
 struct NoFaces;
 
@@ -209,6 +233,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         clock: WallClock::shared(),
         cursors: None,
         deferred: None,
+        stills: Some(sink.clone()),
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 10.0,

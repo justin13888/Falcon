@@ -123,6 +123,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
 | `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
 | `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
+| `falcon_retention_stills_deleted_total` | counter | `kind` | `falcon-record/src/retention/stills.rs` (still frames nothing keeps any more, adr/0065) |
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
 | `falcon_orphan_sweep_failures_total` | counter | — | `falcon-stream/src/orphan.rs` (pass-level sweep failure; retried next interval) |
 | `falcon_storage_eviction_active` | gauge | — | `falcon-stream/src/retention.rs` (`evict_if_pressured` — 1 while emergency eviction is active, [stream/retention](../stream/retention.md)) |
@@ -138,6 +139,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_vision_motion_lightswitch_resets_total` | counter | `camera` | `falcon-vision/src/analysis/camera.rs` (a lighting change started the motion background over; the camera reports no motion until it is calibrated again, so a steady rate means the scene keeps blinding it, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_vision_analysis_fps` | gauge | `camera` | `falcon-vision/src/analysis/camera.rs` (`report_rate`: frames a second the camera's analysis stream is sampled at now, 0 once its analysis stopped, adr/0062) |
 | `falcon_vision_analysis_shed_steps` | gauge | `camera` | `falcon-vision/src/analysis/camera.rs` (`report_rate`: how many times that rate is halved because results come late; above 0 while shedding, [cv/pipeline](../cv/pipeline.md#rate-shedding)) |
+| `falcon_vision_stills_total` | counter | `kind` ∈ {`snapshot`, `thumbnail`, `preview`} | `falcon-vision/src/analysis/stills/writer.rs` (still frames stored, adr/0065) |
+| `falcon_vision_stills_dropped_total` | counter | `kind` | `falcon-vision/src/analysis/stills.rs` (`dropped`: still frames lost to a full queue or a failed store; a lost preview tile counts as `preview`, [cv/pipeline](../cv/pipeline.md#still-frames)) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |

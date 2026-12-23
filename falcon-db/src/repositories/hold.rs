@@ -18,23 +18,39 @@ use crate::time::SqlTimestamp;
 
 const E: &str = "hold";
 
-/// Whether an active hold pins the row of `chunks` in scope, as SQL; `$now`
-/// is the placeholder bound to the current time. A hold pins every chunk of
-/// its camera its span touches: the review item's as it stands now, an open
-/// one having no end yet, or the range given. A macro so queries stay
+/// Whether an active hold pins the row in scope as `$row`, which has a
+/// `camera_id`, `started_at` and `ended_at`, as SQL; `$now` is the
+/// placeholder bound to the current time. A hold pins every row of its
+/// camera its span touches: the review item's as it stands now, an open one
+/// having no end yet, or the range given. A macro so queries stay
 /// `&'static str`.
-macro_rules! held_chunk {
-    ($now:literal) => {
+macro_rules! held {
+    ($row:literal, $now:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM retention_holds h \
              LEFT JOIN review_items r ON r.id = h.review_item_id \
-             WHERE h.camera_id = chunks.camera_id \
-             AND (h.expires_at IS NULL OR h.expires_at > ",
+             WHERE h.camera_id = ",
+            $row,
+            ".camera_id AND (h.expires_at IS NULL OR h.expires_at > ",
             $now,
-            ") AND ((h.started_at <= chunks.ended_at AND h.ended_at >= chunks.started_at) \
-             OR (r.started_at <= chunks.ended_at \
-             AND (r.ended_at IS NULL OR r.ended_at >= chunks.started_at))))"
+            ") AND ((h.started_at <= ",
+            $row,
+            ".ended_at AND h.ended_at >= ",
+            $row,
+            ".started_at) OR (r.started_at <= ",
+            $row,
+            ".ended_at AND (r.ended_at IS NULL OR r.ended_at >= ",
+            $row,
+            ".started_at))))"
         )
+    };
+}
+pub(crate) use held;
+
+/// [`held`] of the row of `chunks` in scope.
+macro_rules! held_chunk {
+    ($now:literal) => {
+        $crate::repositories::hold::held!("chunks", $now)
     };
 }
 pub(crate) use held_chunk;

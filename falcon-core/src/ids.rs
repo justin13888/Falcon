@@ -118,6 +118,11 @@ define_id!(
     "ReviewItemId"
 );
 define_id!(
+    /// Identifier for a stored still frame (adr/0065).
+    StillId,
+    "StillId"
+);
+define_id!(
     /// Identifier for an enrolled face identity (a person).
     FaceIdentityId,
     "FaceIdentityId"

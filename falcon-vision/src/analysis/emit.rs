@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, DetectionEventRow, DetectionSink, Event, EventBus, EventId,
     EventPayload, FaceGallery, FaceMatchEvent, FaceMatchRow, RecordingCursors, RecordingId,
-    ReviewItemId, ReviewSink, SegmentId,
+    ReviewItemId, ReviewSink, SegmentId, StillStore,
 };
 use metrics::counter;
 use tracing::warn;
@@ -33,6 +33,8 @@ pub struct AnalysisOutputs {
     pub cursors: Option<RecordingCursors>,
     /// Rows whose insert failed wait here for a retry instead of being lost.
     pub deferred: Option<Arc<DeferredWriteQueue>>,
+    /// Where still frames are kept (adr/0065); `None` keeps none.
+    pub stills: Option<Arc<dyn StillStore>>,
 }
 
 impl std::fmt::Debug for AnalysisOutputs {
