@@ -178,13 +178,17 @@ recordings, their segments, and computed gaps:
   seek into a hole shows a **gap indicator** and jumps to the next footage
   — never an error.
 - **Range export** is a drag-selection on the bar that yields the VOD
-  playlist URL for the selected sub-range as a **plain same-origin link**
-  (open or copy) — the `start`/`end` parameters rewritten as Z-suffixed
+  playlist URL for the selected sub-range, to **open or copy** with a stream
+  token issued at that moment, so the link works for 10 minutes — the `start`/`end` parameters rewritten as Z-suffixed
   RFC 3339 (`src/lib/timeline.ts`). The UI enforces the route's
   `VOD_MAX_SPAN` (**6 hours**) client-side — on the window picker and the
   selection alike — by refusing a longer range, so the operator never
   discovers the limit as a server error mid-export; a longer export is
   performed as consecutive in-bound windows.
+
+- **A player that fails** starts again where it stopped, with a new token.
+  After 5 restarts in a row at about the same place it gives up and says so,
+  as footage retention deleted never loads; a seek tries again.
 
 The visible window is client-side view state (picker plus presets); every
 window change re-queries `playbackTimeline` rather than fetching all of

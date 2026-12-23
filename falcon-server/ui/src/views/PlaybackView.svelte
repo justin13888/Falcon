@@ -5,13 +5,14 @@
   // playlist (`vodPlaylistUrl` → /streams/{id}/vod.m3u8?start=&end=,
   // stream/hls.md) into the same hls.js player the live grid uses, a seek
   // into a hole shows a gap indicator — never an error — and range export is
-  // a plain same-origin link the operator can open or copy. The 6 h
+  // a URL the operator can open or copy, with a stream token issued as they
+  // do: the one the timeline came with lasts minutes. The 6 h
   // `VOD_MAX_SPAN` is enforced client-side so the limit never surfaces as a
   // server error mid-export.
   import { onMount, untrack } from "svelte";
 
   import { gql } from "../lib/graphql";
-  import { playRecorded } from "../lib/live";
+  import { freshVodUrl, playRecorded } from "../lib/live";
   import {
     computeGaps,
     instantForMediaOffset,
@@ -60,6 +61,9 @@
   let playheadMs = $state<number | null>(seedAtMs);
   let selection = $state<{ fromMs: number; toMs: number } | null>(null);
   let copied = $state(false);
+  let exportError = $state<string | null>(null);
+  /** The player gave up on the footage; a seek starts it again. */
+  let unplayable = $state(false);
 
   // Window picker (datetime-local works in local time).
   let fromInput = $state(toLocalInput(seedFrom));
@@ -154,11 +158,13 @@
   function attachPlayer() {
     if (!video || vodUrl === null) return;
     stopPlayer?.();
-    stopPlayer = playRecorded(video, cameraId, vodUrl);
+    unplayable = false;
+    stopPlayer = playRecorded(video, cameraId, vodUrl, () => (unplayable = true));
   }
 
   function seek(instantMs: number) {
     if (!video) return;
+    if (unplayable) attachPlayer();
     const { offsetSeconds, inGap } = mediaOffsetForInstant(segments, instantMs);
     gapNotice = inGap
       ? `no footage at ${new Date(instantMs).toLocaleTimeString()} — jumped to the next footage`
@@ -184,14 +190,38 @@
     selection !== null && selection.toMs - selection.fromMs > VOD_MAX_SPAN_MS,
   );
 
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+  async function openExport() {
+    if (exportUrl === null) return;
+    exportError = null;
+    // Opened before the token is asked for: browsers block a tab opened
+    // once the click is over.
+    const tab = window.open("", "_blank");
+    if (tab === null) {
+      exportError = "the browser blocked the new tab";
+      return;
+    }
+    tab.opener = null;
+    try {
+      const url = await freshVodUrl(cameraId, exportUrl);
+      tab.location.replace(new URL(url, location.origin).toString());
+    } catch (e) {
+      tab.close();
+      exportError = message(e);
+    }
+  }
+
   async function copyExportUrl() {
     if (exportUrl === null) return;
+    exportError = null;
     try {
-      await navigator.clipboard.writeText(new URL(exportUrl, location.origin).toString());
+      const url = await freshVodUrl(cameraId, exportUrl);
+      await navigator.clipboard.writeText(new URL(url, location.origin).toString());
       copied = true;
       setTimeout(() => (copied = false), 1500);
-    } catch {
-      // Clipboard may be unavailable; the link itself remains usable.
+    } catch (e) {
+      exportError = message(e);
     }
   }
 
@@ -226,6 +256,9 @@
   {:else}
     <!-- svelte-ignore a11y_media_has_caption -- surveillance footage carries no captions -->
     <video bind:this={video} controls playsinline ontimeupdate={onTimeUpdate}></video>
+    {#if unplayable}
+      <p class="error">this footage could not be loaded — seek to try again</p>
+    {/if}
     {#if gapNotice !== null}
       <p class="gap-notice">{gapNotice}</p>
     {/if}
@@ -252,10 +285,11 @@
         {#if selectionTooLong}
           <span class="error">selection exceeds the 6 hour VOD maximum span</span>
         {:else if exportUrl !== null}
-          <a href={exportUrl} target="_blank" rel="noreferrer">open VOD playlist</a>
+          <button onclick={() => void openExport()}>open VOD playlist</button>
           <button onclick={() => void copyExportUrl()}>{copied ? "copied" : "copy link"}</button>
         {/if}
         <button onclick={() => (selection = null)}>clear</button>
+        {#if exportError !== null}<span class="error">{exportError}</span>{/if}
       </div>
     {:else}
       <p class="dim hint">click the bar to seek; drag to select a range for export</p>
@@ -325,9 +359,6 @@
     align-items: center;
     margin-top: 0.5rem;
     flex-wrap: wrap;
-  }
-  .export a {
-    color: var(--accent);
   }
   .hint {
     margin-top: 0.4rem;

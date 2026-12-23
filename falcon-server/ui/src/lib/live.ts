@@ -12,6 +12,12 @@ type StreamKind = components["schemas"]["StreamKind"];
 /** How long to wait before starting a player again after it failed. */
 const RESTART_MS = 2_000;
 
+/** Restarts of recorded footage that got nowhere before its player gives up. */
+export const MAX_RESTARTS = 5;
+
+/** Seconds between two failures of recorded footage that make the second one a new failure. */
+const NEW_FAILURE_S = 10;
+
 /** `url` with its `token` parameter set to `token`, relative ones included. */
 export function withToken(url: string, token: string): string {
   const [path = "", query = ""] = url.split("?", 2);
@@ -51,29 +57,68 @@ function sameOrigin(url: string): string {
   return pathname + search;
 }
 
-/** Keep `video` playing what `open` names, until the returned function is called. */
+/**
+ * Keep `video` playing what `open` names, until the returned function is called.
+ *
+ * A live player that failed starts again for as long as it takes. With `onGiveUp` the footage is
+ * recorded: its player starts again where it stopped, waits longer each time, and calls `onGiveUp`
+ * instead once `MAX_RESTARTS` in a row failed at about the same place, as footage that is gone
+ * never loads.
+ */
 function play(
   video: HTMLVideoElement,
   cameraId: string,
   open: () => Promise<Source>,
   config: HlsConfig,
+  onGiveUp?: () => void,
 ): () => void {
   let stopped = false;
   let hls: HlsPlayer | null = null;
+  /** The browser is playing by itself, without hls.js. */
+  let native = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let restart: ReturnType<typeof setTimeout> | undefined;
+
+  // Recorded footage only: where to start again, whether to go on playing,
+  // and the restarts since playback last got anywhere.
+  let position = 0;
+  let playing = false;
+  let failedAt = 0;
+  let restarts = 0;
+
+  /** Note where `video` is. One without media reads 0, or where a seek asked it to start. */
+  function notePosition() {
+    if (video.currentTime > 0) position = video.currentTime;
+  }
 
   function close() {
     clearTimeout(timer);
     hls?.destroy();
     hls = null;
+    if (native) {
+      native = false;
+      video.removeAttribute("src");
+      video.load();
+    }
   }
 
   function failed() {
     if (stopped) return;
+    if (onGiveUp !== undefined) {
+      notePosition();
+      if (hls !== null || native) playing = !video.paused;
+      if (Math.abs(position - failedAt) >= NEW_FAILURE_S) restarts = 0;
+      failedAt = position;
+    }
     close();
+    if (onGiveUp !== undefined && restarts >= MAX_RESTARTS) {
+      onGiveUp();
+      return;
+    }
+    const delay = onGiveUp === undefined ? RESTART_MS : RESTART_MS * 2 ** restarts;
+    restarts++;
     clearTimeout(restart);
-    restart = setTimeout(() => void start(), RESTART_MS);
+    restart = setTimeout(() => void start(), delay);
   }
 
   async function start() {
@@ -86,16 +131,23 @@ function play(
     }
     if (stopped) return;
     let token = source.token;
+    if (onGiveUp !== undefined) {
+      // The viewer may have sought or pressed play since.
+      notePosition();
+      playing ||= !video.paused;
+    }
 
-    function renewAfter(delay: number) {
+    function renewAfter(player: HlsPlayer, delay: number) {
       timer = setTimeout(() => {
         streamToken(cameraId).then(
           (next) => {
             token = next.token;
-            if (hls !== null) renewAfter(renewalDelay(next.expires_at, Date.now()));
+            if (hls === player) {
+              renewAfter(player, renewalDelay(next.expires_at, Date.now()));
+            }
           },
           () => {
-            if (hls !== null) renewAfter(RESTART_MS);
+            if (hls === player) renewAfter(player, RESTART_MS);
           },
         );
       }, delay);
@@ -106,6 +158,7 @@ function play(
     if (window.Hls?.isSupported()) {
       const player = new window.Hls({
         ...config,
+        ...(position > 0 ? { startPosition: position } : {}),
         xhrSetup: (xhr, url) => xhr.open("GET", withToken(url, token), true),
       });
       hls = player;
@@ -114,15 +167,23 @@ function play(
       });
       player.loadSource(source.url);
       player.attachMedia(video);
-      renewAfter(renewalDelay(source.expires_at, Date.now()));
+      renewAfter(player, renewalDelay(source.expires_at, Date.now()));
     } else {
+      native = true;
       video.src = source.url;
+      if (position > 0) video.currentTime = position;
+    }
+    // New media leaves the element paused.
+    if (playing) {
+      video.play().catch(() => {
+        /* autoplay policies may refuse; the operator presses play */
+      });
     }
   }
 
   // Only the native player reports here; it stops when its token expires.
   const onError = () => {
-    if (hls === null) failed();
+    if (native) failed();
   };
   video.addEventListener("error", onError);
   void start();
@@ -155,12 +216,21 @@ export function playLive(
   );
 }
 
-/** Play recorded footage from a VOD playlist's URL. */
+/** A VOD playlist's URL with a token issued now, to be opened outside the player. */
+export async function freshVodUrl(cameraId: string, vodUrl: string): Promise<string> {
+  const { token } = await streamToken(cameraId);
+  return withToken(vodUrl, token);
+}
+
+/** Play recorded footage from a VOD playlist's URL. `onGiveUp` hears of footage that cannot be. */
 export function playRecorded(
   video: HTMLVideoElement,
   cameraId: string,
   vodUrl: string,
+  onGiveUp: () => void,
 ): () => void {
+  // A seek of the footage shown before is not one of this footage.
+  video.currentTime = 0;
   return play(
     video,
     cameraId,
@@ -169,5 +239,6 @@ export function playRecorded(
       return { ...fresh, url: withToken(sameOrigin(vodUrl), fresh.token) };
     },
     {},
+    onGiveUp,
   );
 }
