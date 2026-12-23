@@ -22,6 +22,7 @@ use super::*;
 use crate::test_helpers::{foreign_store, insert_camera};
 
 const TARGET: &str = "fs:/offsite";
+const SNAPSHOT: &str = "database/s/manifest";
 
 /// A clock that moves only when told, or by being slept on.
 struct ManualClock(Mutex<Timestamp>);
@@ -220,8 +221,8 @@ impl Rig {
         assert!(stores.complete_open(id, claim, open).await.unwrap());
     }
 
-    /// Sealed chunks `keys` and an init segment `init`, stored before the
-    /// outbox existed.
+    /// Sealed chunks `keys`, an init segment `init` and a database snapshot,
+    /// stored before the outbox existed.
     async fn footage(&self, keys: &[&str]) {
         let camera = CameraId::new();
         insert_camera(&SqlxCameraRepo::new(self.pool.clone()), camera).await;
@@ -247,7 +248,7 @@ impl Rig {
                 .unwrap();
             chunks.seal(key, at, key.len() as u64, false).await.unwrap();
         }
-        for key in keys.iter().chain(&["init"]) {
+        for key in keys.iter().chain(&["init", SNAPSHOT]) {
             let body = Bytes::from((*key).to_string());
             self.primary
                 .inner
@@ -322,8 +323,8 @@ async fn a_new_or_replaced_target_is_backfilled() {
         .unwrap();
     rig.open_store(1).await;
     assert_eq!(rig.pass().await, Pass::CaughtUp);
-    assert_eq!(rig.target.puts.load(Ordering::SeqCst), 2, "`a` was held");
-    for key in ["a", "b", "init"] {
+    assert_eq!(rig.target.puts.load(Ordering::SeqCst), 3, "`a` was held");
+    for key in ["a", "b", "init", SNAPSHOT] {
         assert!(rig.target.holds(key).await, "{key}");
         rig.target.inner.delete(&k(key)).await.unwrap();
     }
@@ -331,7 +332,7 @@ async fn a_new_or_replaced_target_is_backfilled() {
 
     rig.open_store(1).await;
     assert_eq!(rig.pass().await, Pass::CaughtUp);
-    for key in ["a", "b", "init"] {
+    for key in ["a", "b", "init", SNAPSHOT] {
         assert!(rig.target.holds(key).await, "{key}");
     }
 }

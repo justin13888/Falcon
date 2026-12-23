@@ -116,6 +116,8 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     async fn release(&self, claimed: &ReplicationTask, at: Timestamp) -> Result<(), DbError>;
     /// What `target` is still owed.
     async fn status(&self, target: &str) -> Result<ReplicationStatus, DbError>;
+    /// Whether `target` is still owed anything for `key`.
+    async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError>;
     /// The store at `target` when its backfill has not covered that store:
     /// a new target, or one whose store was replaced. `None` until the store
     /// has been opened (adr/0061).
@@ -352,6 +354,18 @@ impl ReplicationRepo for SqlxReplicationRepo {
     }
 
     #[instrument(skip(self))]
+    async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError> {
+        let owed: Option<String> = on_pool!(self.pool, |p| sqlx::query_scalar(
+            "SELECT op FROM replication_tasks WHERE target = $1 AND storage_key = $2"
+        )
+        .bind(target)
+        .bind(key)
+        .fetch_optional(p)
+        .await?);
+        Ok(owed.is_some())
+    }
+
+    #[instrument(skip(self))]
     async fn backfill_due(&self, target: &str) -> Result<Option<Uuid>, DbError> {
         let store: Option<String> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "SELECT s.id FROM replication_targets t JOIN stores s ON s.location = t.target
@@ -571,6 +585,8 @@ mod tests {
         assert_eq!(claimed.next_attempt_at, at(60));
         assert_eq!(repo.claim(&task, at(61)).await.unwrap(), None);
         assert!(repo.due("a", at(59), 10).await.unwrap().is_empty());
+        assert!(repo.is_owed("a", "k").await.unwrap(), "owed until done");
+        assert!(!repo.is_owed("a", "other").await.unwrap());
         // The lease ran out and another worker has it: the first settles
         // nothing.
         let again = only(&repo, "a", at(60)).await;

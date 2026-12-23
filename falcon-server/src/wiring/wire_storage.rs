@@ -13,7 +13,6 @@ use falcon_record::{DbOutbox, ReplicaTarget, Replicator};
 use falcon_storage::{
     ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, GuardedStorage,
     RedundantStorage, Spool, Storage, StorageError, StoreIdentities, StoreRole, StoreStatus,
-    store_location,
 };
 use jiff::Timestamp;
 use tokio::task::JoinHandle;
@@ -31,7 +30,7 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 const STORE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The storage stack, seen two ways.
-pub(super) struct StorageStack {
+pub(crate) struct StorageStack {
     /// Whole objects (`/readyz`, retention and orphan deletes and
     /// listings), sealed whole when encryption is on.
     pub storage: Arc<dyn Storage>,
@@ -49,7 +48,7 @@ pub(super) struct StorageStack {
     pub replicas: Vec<ReplicaTarget>,
 }
 
-pub(super) async fn build_storage(
+pub(crate) async fn build_storage(
     config: &FalconConfig,
     repos: &Repositories,
 ) -> Result<StorageStack, WiringError> {
@@ -77,7 +76,7 @@ pub(super) async fn build_storage(
     let mut replicas = Vec::new();
     for cfg in &config.storage.replicas {
         replicas.push(ReplicaTarget {
-            location: store_location(cfg)?.unwrap_or_else(|| cfg.kind().to_string()),
+            location: crate::backup::location(cfg)?,
             storage: guarded(StoreRole::Replica, cfg)?,
         });
     }
@@ -177,7 +176,7 @@ pub(super) fn spawn_store_monitor(
 /// Start one `replicator` task per off-site target (adr/0062), copying what
 /// it is owed from the raw stack below `media`. Each is a cause of its own on
 /// the `storage:replication` health component.
-pub(super) fn spawn_replicators(
+pub(crate) fn spawn_replicators(
     replicas: Vec<ReplicaTarget>,
     media: &ChunkStore,
     repos: &Repositories,

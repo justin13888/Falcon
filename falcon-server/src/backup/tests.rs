@@ -1,0 +1,582 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use falcon_core::{
+    BroadcastEventBus, CameraId, CameraState, Clock, EventBus, FalconConfig, GracefulShutdown,
+    HealthSignal, KeyVaultConfig, SegmentId, SnapshotConfig, StorageBackendConfig, WallClock,
+};
+use falcon_db::{Camera, Chunk, ChunkState, ChunkTier, Pool, Repositories, Segment};
+use falcon_storage::{
+    ChunkStore, ContentType, EncryptionError, Envelope, MemoryDekStore, OpendalStorage, Storage,
+    StorageKey, build_key_vault,
+};
+use futures::StreamExt as _;
+use jiff::{SignedDuration, Timestamp};
+
+use super::archive::Archive;
+use super::schedule::{Snapshotter, report};
+use super::*;
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + second).unwrap()
+}
+
+fn vault(dir: &Path, key: u8) -> KeyVaultConfig {
+    let path = dir.join(format!("master-{key}.key"));
+    std::fs::write(&path, [key; 32]).unwrap();
+    KeyVaultConfig::File { path }
+}
+
+fn envelope(dir: &Path, key: u8) -> Arc<Envelope> {
+    Arc::new(Envelope::new(
+        build_key_vault(&vault(dir, key)),
+        Arc::new(MemoryDekStore::default()),
+    ))
+}
+
+fn memory() -> Arc<dyn Storage> {
+    Arc::new(OpendalStorage::memory().unwrap())
+}
+
+/// An installation in `dir`: a SQLite file, encrypted footage on one disk
+/// and a replica on another.
+fn installation(dir: &Path) -> FalconConfig {
+    let mut cfg = testkit::ConfigBuilder::in_memory()
+        .storage_filesystem(dir.join("server/segments"))
+        .database_url(format!(
+            "sqlite://{}?mode=rwc",
+            dir.join("server/falcon.sqlite").display()
+        ))
+        .build();
+    std::fs::create_dir_all(dir.join("server")).unwrap();
+    cfg.storage.encryption.enabled = true;
+    cfg.storage.encryption.key_vault = vault(dir, 1);
+    cfg.storage.replicas = vec![StorageBackendConfig::Filesystem {
+        root: dir.join("replica"),
+    }];
+    cfg
+}
+
+/// A server recording through the real storage stack.
+struct Server {
+    cfg: FalconConfig,
+    pool: Pool,
+    repos: Repositories,
+    media: Arc<ChunkStore>,
+    camera: CameraId,
+    replicas: Vec<falcon_record::ReplicaTarget>,
+}
+
+impl Server {
+    async fn start(cfg: &FalconConfig) -> Self {
+        let (pool, repos) = connect(cfg).await.unwrap();
+        let stack = crate::wiring::build_storage(cfg, &repos).await.unwrap();
+        let camera = CameraId::new();
+        repos
+            .cameras
+            .create(&Camera {
+                id: camera,
+                name: "front".into(),
+                url: "rtsp://".into(),
+                transport: "tcp".into(),
+                state: CameraState::Disabled,
+                state_detail: None,
+                created_at: at(0),
+                updated_at: at(0),
+            })
+            .await
+            .unwrap();
+        Self {
+            cfg: cfg.clone(),
+            pool,
+            repos,
+            media: stack.media,
+            camera,
+            replicas: stack.replicas,
+        }
+    }
+
+    /// Record one sealed chunk of two fragments, and its init segment.
+    async fn record(&self) -> String {
+        let camera = self.camera;
+        let recording = self.repos.recordings.start(camera, at(0)).await.unwrap().id;
+        let dir = format!("cameras/{camera}/recording-{recording}");
+        let init = StorageKey::new(format!("{dir}/init.m4s")).unwrap();
+        let body = Bytes::from_static(b"init");
+        self.media
+            .put_object(&init, camera, body, ContentType::octet_stream())
+            .await
+            .unwrap();
+        self.repos
+            .recordings
+            .set_init_key(recording, init.as_str())
+            .await
+            .unwrap();
+        let name = format!("{dir}/chunk-1.chunk");
+        self.repos
+            .chunks
+            .open(&Chunk {
+                storage_key: name.clone(),
+                recording_id: recording,
+                camera_id: camera,
+                started_at: at(0),
+                ended_at: at(0),
+                size_bytes: 0,
+                state: ChunkState::Open,
+                motion: false,
+                tier: ChunkTier::Pending,
+            })
+            .await
+            .unwrap();
+        let key = StorageKey::new(&*name).unwrap();
+        self.media.begin(&key).await.unwrap();
+        for sequence in 1..=2 {
+            let body = Bytes::from(format!("fragment {sequence}"));
+            let range = self.media.append(&key, camera, body).await.unwrap();
+            self.repos
+                .segments
+                .insert(&Segment {
+                    id: SegmentId::new(),
+                    recording_id: recording,
+                    camera_id: camera,
+                    sequence,
+                    started_at: at(0),
+                    duration_seconds: 2.0,
+                    size_bytes: range.len,
+                    storage_key: name.clone(),
+                    byte_offset: range.offset,
+                    content_type: "video/iso.segment".into(),
+                    is_keyframe_aligned: true,
+                })
+                .await
+                .unwrap();
+        }
+        let size = self.media.seal(&key).await.unwrap();
+        self.repos
+            .chunks
+            .seal(&name, at(4), size, false)
+            .await
+            .unwrap();
+        name
+    }
+
+    async fn snapshot(&self) {
+        let archive = Archive::new(
+            self.media.storage().clone(),
+            crate::keys::envelope(&self.cfg, &self.repos),
+        );
+        let config = SnapshotConfig::default();
+        Snapshotter::new(
+            self.pool.clone(),
+            archive,
+            config,
+            &self.cfg.storage.spool_dir,
+        )
+        .tick(Timestamp::now())
+        .await
+        .unwrap();
+    }
+
+    /// Replicate until nothing is owed, then stop.
+    async fn replicate_and_stop(self) {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let shutdown = GracefulShutdown::new();
+        let location = self.replicas[0].location.clone();
+        let handles = crate::wiring::spawn_replicators(
+            self.replicas.clone(),
+            &self.media,
+            &self.repos,
+            &bus,
+            &WallClock::shared(),
+            &shutdown,
+        );
+        let owed = async || {
+            let status = self.repos.replication.status(&location).await.unwrap();
+            status.oldest_queued_at.is_some()
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while owed().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        shutdown.trigger();
+        falcon_core::await_with_timeout(handles, Duration::from_secs(10)).await;
+        self.pool.shutdown(true).await;
+    }
+}
+
+async fn verify(cfg: &FalconConfig, read: bool) -> Report {
+    execute(cfg, &BackupCommand::Verify(VerifyArgs { read }))
+        .await
+        .unwrap()
+}
+
+async fn restore(cfg: &FalconConfig, args: RestoreArgs) -> Result<Report> {
+    execute(cfg, &BackupCommand::Restore(args)).await
+}
+
+/// Whether two backups' files are byte for byte the same.
+fn same(a: &Path, b: &Path) -> bool {
+    std::fs::read(a).unwrap() == std::fs::read(b).unwrap()
+}
+
+/// A file split over parts comes back whole, and no byte of it is readable
+/// in the store.
+#[tokio::test]
+async fn a_snapshot_comes_back_as_it_went() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("db");
+    let body: Vec<u8> = b"plaintext!".repeat(10);
+    for (len, parts) in [(0, 0), (32, 1), (33, 2), (96, 3), (100, 4)] {
+        std::fs::write(&file, &body[..len]).unwrap();
+        let storage = memory();
+        let archive = Archive::new(storage.clone(), envelope(dir.path(), 1));
+        let name = archive.write_parts(&file, at(0), 32).await.unwrap();
+        let opened = archive.newest().await.unwrap().unwrap();
+        assert_eq!(opened.name, name);
+        assert_eq!(opened.manifest.parts, parts);
+        let mut out = Vec::new();
+        archive.extract(&opened, &mut out).await.unwrap();
+        assert_eq!(out, &body[..len]);
+        for object in storage.list(String::new(), None, 100).await.unwrap() {
+            let sealed = storage.get(&object.key).await.unwrap();
+            assert!(!sealed.windows(9).any(|w| w == b"plaintext"));
+        }
+    }
+}
+
+/// A snapshot still arriving is passed over for the one before it, and one
+/// under another master key says so.
+#[tokio::test]
+async fn the_newest_whole_snapshot_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("db");
+    std::fs::write(&file, [7; 100]).unwrap();
+    let storage = memory();
+    let archive = Archive::new(storage.clone(), envelope(dir.path(), 1));
+    let older = archive.write_parts(&file, at(0), 32).await.unwrap();
+    let newer = archive.write_parts(&file, at(60), 32).await.unwrap();
+    assert_eq!(archive.newest().await.unwrap().unwrap().name, newer);
+    let part = StorageKey::new(format!("database/{newer}/part-00002")).unwrap();
+    storage.delete(&part).await.unwrap();
+    assert_eq!(archive.newest().await.unwrap().unwrap().name, older);
+
+    let error = Archive::new(storage, envelope(dir.path(), 2))
+        .newest()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(EncryptionError::ForeignSnapshot { .. })
+        ),
+        "{error:#}"
+    );
+}
+
+/// The task takes a snapshot when the last is an interval old, keeps as many
+/// as asked, clears what a crash left, and takes one at once when the master
+/// key changed.
+#[tokio::test]
+async fn snapshots_are_taken_on_schedule_and_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pool, _) = connect(&installation(dir.path())).await.unwrap();
+    let storage = memory();
+    let interval = Duration::from_secs(3600);
+    let task = |key| {
+        let config = SnapshotConfig {
+            enabled: true,
+            interval,
+            keep: 2,
+        };
+        let archive = Archive::new(storage.clone(), envelope(dir.path(), key));
+        Snapshotter::new(pool.clone(), archive, config, dir.path())
+    };
+    let names = async || {
+        let found = Archive::new(storage.clone(), envelope(dir.path(), 1))
+            .list()
+            .await
+            .unwrap();
+        found.into_iter().map(|f| f.name).collect::<Vec<_>>()
+    };
+    let torn = StorageKey::new("database/20200101T000000Z-0/part-00000").unwrap();
+    storage
+        .put(&torn, Bytes::from("x"), ContentType::octet_stream())
+        .await
+        .unwrap();
+
+    assert_eq!(task(1).tick(at(0)).await.unwrap(), interval);
+    let first = names().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let left = task(1).tick(at(600)).await.unwrap();
+    assert_eq!(left, Duration::from_secs(3000));
+    assert_eq!(names().await, first);
+    task(1).tick(at(3600)).await.unwrap();
+    task(1).tick(at(7200)).await.unwrap();
+    let kept = names().await;
+    assert_eq!(kept.len(), 2);
+    assert!(!kept.contains(&first[0]));
+    assert!(!dir.path().join("db-snapshot").exists(), "staging is gone");
+
+    assert_eq!(task(2).tick(at(7260)).await.unwrap(), interval);
+    assert_eq!(names().await[0], kept[1]);
+}
+
+/// A snapshot that fails is retried soon and degrades
+/// `storage:snapshots` until one succeeds.
+#[tokio::test]
+async fn a_failing_snapshot_degrades_health() {
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(4));
+    let mut events = bus.subscribe();
+    let health = HealthSignal::new("storage:snapshots", bus.clone());
+    let hour = Duration::from_secs(3600);
+    let wait = report(Err(eyre!("no key")), &health, hour);
+    assert_eq!(wait, Duration::from_secs(300));
+    assert!(health.is_degraded());
+    assert_eq!(report(Ok(hour), &health, hour), hour);
+    assert!(!health.is_degraded());
+    assert!(events.next().await.is_some());
+}
+
+/// Snapshots need a SQLite file, a replica to go to and to be on.
+#[tokio::test]
+async fn snapshots_run_only_where_they_can_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = installation(dir.path());
+    let mut off = on.clone();
+    off.storage.snapshots.enabled = false;
+    let mut alone = on.clone();
+    alone.storage.replicas.clear();
+    let mut volatile = on.clone();
+    volatile.storage.primary = StorageBackendConfig::Memory;
+    let mut unfiled = on.clone();
+    unfiled.database.url = "sqlite::memory:".into();
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let repos = Repositories::from_pool(pool.clone());
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(4));
+    let clock: Arc<dyn Clock> = WallClock::shared();
+    for (cfg, runs) in [
+        (on, true),
+        (off, false),
+        (alone, false),
+        (volatile, false),
+        (unfiled, false),
+    ] {
+        let shutdown = GracefulShutdown::new();
+        let storage = memory();
+        let task = spawn_snapshotter(&cfg, &pool, &storage, &repos, &bus, &clock, &shutdown);
+        assert_eq!(task.is_some(), runs, "{:?}", cfg.storage.primary);
+        shutdown.trigger();
+        falcon_core::await_with_timeout(task, Duration::from_secs(10)).await;
+    }
+}
+
+/// The server is lost with its database and disk; the replica rebuilds both,
+/// and the footage reads back.
+#[tokio::test]
+async fn a_lost_server_is_rebuilt_from_its_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let chunk = server.record().await;
+    server.snapshot().await;
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    let before = verify(&cfg, true).await;
+    assert!(before.complete, "{:#?}", before.lines);
+
+    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let restored = |root: &str, key: &str| dir.path().join(root).join("segments").join(key);
+    assert!(same(&restored("server", &chunk), &restored("lost", &chunk)));
+    // Recorded after the snapshot: the replica has it, the database does not.
+    assert!(!restored("server", &late).exists());
+    let text = report.lines.join("\n");
+    assert!(text.contains("2 object(s) in"), "{text}");
+
+    let after = verify(&cfg, true).await;
+    assert!(after.complete, "{:#?}", after.lines);
+    // A server starts on it: every store is the restored database's.
+    let server = Server::start(&cfg).await;
+    for store in server.media.identities().iter() {
+        store.check().await.unwrap();
+    }
+    server.record().await;
+    server.replicate_and_stop().await;
+    assert!(verify(&cfg, true).await.complete);
+
+    let again = restore(&cfg, RestoreArgs::default()).await.unwrap_err();
+    assert!(again.to_string().contains("--footage-only"), "{again}");
+}
+
+/// Only the primary disk was lost: the database stays, and the disk fills
+/// again. A primary that still holds footage nobody vouched for is left
+/// alone until it is adopted.
+#[tokio::test]
+async fn a_replaced_primary_disk_is_refilled() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let chunk = server.record().await;
+    server.replicate_and_stop().await;
+    let segments = dir.path().join("server/segments");
+    std::fs::remove_dir_all(&segments).unwrap();
+    let footage_only = || RestoreArgs {
+        footage_only: true,
+        ..RestoreArgs::default()
+    };
+    let stray = segments.join("cameras/x/y.chunk");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, "someone's").unwrap();
+    let refused = restore(&cfg, footage_only()).await.unwrap_err().to_string();
+    assert!(refused.contains("falcon store adopt"), "{refused}");
+    assert!(!segments.join(&chunk).exists());
+
+    std::fs::remove_dir_all(&segments).unwrap();
+    let report = restore(&cfg, footage_only()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    assert!(segments.join(&chunk).exists());
+}
+
+/// Verification names what a replica lost, cut short or cannot open, counts
+/// what is still queued as queued, and restoring reports the loss too.
+#[tokio::test]
+async fn verification_finds_what_a_replica_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let missing = server.record().await;
+    let cut = server.record().await;
+    let altered = server.record().await;
+    let queued = verify(&cfg, false).await;
+    assert!(!queued.complete, "there is no snapshot yet");
+    assert_eq!(
+        queued
+            .lines
+            .iter()
+            .filter(|l| l.contains("chunk-1"))
+            .count(),
+        0,
+        "{:#?}",
+        queued.lines
+    );
+    server.snapshot().await;
+    server.replicate_and_stop().await;
+    assert!(verify(&cfg, true).await.complete);
+
+    let replica = dir.path().join("replica");
+    std::fs::remove_file(replica.join(&missing)).unwrap();
+    let body = std::fs::read(replica.join(&cut)).unwrap();
+    std::fs::write(replica.join(&cut), &body[1..]).unwrap();
+    let mut body = std::fs::read(replica.join(&altered)).unwrap();
+    *body.last_mut().unwrap() ^= 1;
+    std::fs::write(replica.join(&altered), body).unwrap();
+    let found = |report: &Report, key: &str| report.lines.iter().any(|l| l.contains(key));
+    let listed = verify(&cfg, false).await;
+    assert!(!listed.complete);
+    assert!(found(&listed, &missing) && found(&listed, &cut));
+    assert!(!found(&listed, &altered), "only --read opens footage");
+    assert!(found(&verify(&cfg, true).await, &altered));
+
+    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!report.complete);
+    assert!(found(&report, &missing) && found(&report, &cut));
+    assert!(dir.path().join("server/segments").join(&altered).exists());
+}
+
+/// A damaged newest snapshot is reported, never restored; the server takes
+/// another at once, and the operator may name the one to go back to.
+#[tokio::test]
+async fn a_damaged_snapshot_is_replaced_and_passed_over_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    server.record().await;
+    server.snapshot().await;
+    let archive = Archive::new(
+        server.media.storage().clone(),
+        crate::keys::envelope(&cfg, &server.repos),
+    );
+    let whole = archive.newest().await.unwrap().unwrap().name;
+    let damaged = StorageKey::new("database/99990101T000000Z-0/manifest").unwrap();
+    server
+        .media
+        .storage()
+        .put(
+            &damaged,
+            Bytes::from(vec![1; 99]),
+            ContentType::octet_stream(),
+        )
+        .await
+        .unwrap();
+    server.snapshot().await;
+    assert_eq!(archive.list().await.unwrap().len(), 3);
+    server.replicate_and_stop().await;
+    assert!(!verify(&cfg, false).await.complete);
+
+    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    let error = restore(&cfg, RestoreArgs::default()).await.unwrap_err();
+    assert!(error.to_string().contains(&whole), "{error}");
+    assert!(!dir.path().join("server/falcon.sqlite").exists());
+    let named = RestoreArgs {
+        snapshot: Some(whole),
+        ..RestoreArgs::default()
+    };
+    assert!(restore(&cfg, named).await.unwrap().complete);
+}
+
+/// With several replicas the source is named, and one that is not
+/// configured is refused.
+#[tokio::test]
+async fn the_replica_to_restore_from_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    let from = |store: &str| RestoreArgs {
+        from: Some(store.into()),
+        ..RestoreArgs::default()
+    };
+    let error = restore(&cfg, from("fs:/elsewhere")).await.unwrap_err();
+    assert!(error.to_string().contains("no replica"), "{error}");
+    cfg.storage.replicas.push(StorageBackendConfig::Filesystem {
+        root: dir.path().join("second"),
+    });
+    let error = restore(&cfg, RestoreArgs::default()).await.unwrap_err();
+    assert!(error.to_string().contains("--from"), "{error}");
+    cfg.storage.replicas.clear();
+    assert!(restore(&cfg, RestoreArgs::default()).await.is_err());
+    assert!(!verify(&cfg, false).await.complete);
+}
+
+/// PostgreSQL has its own tools: restoring its database is refused with the
+/// way to restore the footage.
+#[tokio::test]
+async fn a_postgres_database_is_not_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.database.url = "postgres://falcon@db/falcon".into();
+    let error = restore(&cfg, RestoreArgs::default()).await.unwrap_err();
+    assert!(error.to_string().contains("--footage-only"), "{error}");
+}
+
+/// The gap between two snapshots is bounded by the interval even when the
+/// clock steps back.
+#[tokio::test]
+async fn a_snapshot_from_the_future_does_not_stop_the_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pool, _) = connect(&installation(dir.path())).await.unwrap();
+    let archive = Archive::new(memory(), envelope(dir.path(), 1));
+    let task = Snapshotter::new(pool, archive, SnapshotConfig::default(), dir.path());
+    task.tick(at(0) + SignedDuration::from_hours(48))
+        .await
+        .unwrap();
+    let wait = task.tick(at(0)).await.unwrap();
+    assert_eq!(wait, SnapshotConfig::default().interval);
+}

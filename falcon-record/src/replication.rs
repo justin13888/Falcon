@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use falcon_core::{Backoff, Clock, HealthSignal, jittered};
 use falcon_db::{DbError, ReplicationOp, ReplicationRepo, ReplicationTask};
 use falcon_storage::{
-    ContentType, ReplicaOutbox, Storage, StorageError, StorageKey, StoreIdentities,
+    ContentType, ReplicaOutbox, SNAPSHOT_PREFIX, Storage, StorageError, StorageKey, StoreIdentities,
 };
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
@@ -35,6 +35,8 @@ const BATCH: u32 = 32;
 /// Chunks queued per backfill statement, so none holds the database's one
 /// writer for long.
 const BACKFILL_PAGE: u32 = 5_000;
+/// Database snapshots listed per request.
+const LIST_PAGE: usize = 1000;
 /// The longest one attempt may take.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long a claim keeps others off a task. Longer than an attempt, so
@@ -264,9 +266,19 @@ impl Replicator {
         {
             after = last;
         }
-        let inits = self.repo.init_segments().await?;
+        let mut rest = self.repo.init_segments().await?;
+        let mut after = None;
+        loop {
+            let page = self
+                .source
+                .list(SNAPSHOT_PREFIX.to_string(), after, LIST_PAGE)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.key.as_str().to_string());
+            rest.extend(page.into_iter().map(|object| object.key.into_string()));
+        }
         self.repo
-            .enqueue_backfill(location, &inits, self.clock.now())
+            .enqueue_backfill(location, &rest, self.clock.now())
             .await?;
         self.repo.finish_backfill(location, store).await?;
         Ok(())

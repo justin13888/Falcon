@@ -3,6 +3,7 @@
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
 mod admin;
+mod backup;
 mod camera_registry;
 mod cli;
 mod config_import;
@@ -36,6 +37,7 @@ fn main() -> Result<()> {
         Command::GenerateKey => run_generate_key(),
         Command::Keys(command) => keys::run(args.config, command),
         Command::Store(command) => store::run(args.config, &command),
+        Command::Backup(command) => backup::run(args.config, &command),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
         Command::Discover(discover_args) => falcon_cli::discover::run(discover_args),
         Command::Camera(camera_args) => match camera_args.command {
