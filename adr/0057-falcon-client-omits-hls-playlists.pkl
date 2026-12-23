@@ -1,0 +1,43 @@
+amends "Adr.pkl"
+
+id = 57
+title = "falcon-client omits HLS playlists"
+status = "accepted"
+date = "2026-12-22"
+context {
+  "ADR 0002 generates `falcon-client` from `falcon-api/openapi.json`, and ADR 0040 does so in its build script, so one operation spargen cannot generate fails the build of every crate that uses the client."
+  "spargen 0.8 rejects the HLS playlist media type `application/vnd.apple.mpegurl` (E009). It accepts the `video/*` types of the media segments."
+  "Playlists are read by players (hls.js, AVPlayer, ExoPlayer), not by callers of the typed client."
+  "spargen also rejects an omit rule that matches nothing (E019), and the document declares no playlist yet."
+}
+decision {
+  "`falcon-client/build.rs` omits every path of the document that ends in `.m3u8`, with one exact spargen rule per path, read from the document at build time."
+  "Those are the client's only omissions: automatic carving stays off, so anything else spargen rejects fails the build."
+  "Playlist operations stay in `falcon-api/openapi.json` and in the web app's generated TypeScript types."
+  "`falcon-client/tests/playlists.rs` holds the omitted paths equal to the playlists declared by the committed document and by a fixture that declares all three."
+}
+consequences {
+  "A new `.m3u8` route needs no change to `falcon-client`."
+  "A Rust caller that wants a playlist requests its URL itself."
+  "A playlist served from a path that does not end in `.m3u8` fails the build until it is renamed or this decision is revised."
+  "A test fails once spargen accepts the playlist media type, which is the signal to reconsider the omission."
+}
+alternatives {
+  new {
+    option = "List the playlist paths by hand in the build script"
+    rejectedBecause =
+      "A listed path the document does not declare fails the build (E019), and a declared one nobody listed fails it too (E009)."
+  }
+  new {
+    option = "Turn on spargen's automatic carving"
+    rejectedBecause =
+      "It would drop any operation spargen cannot generate, so a client method could disappear without failing the build."
+  }
+  new {
+    option = "Leave playlists out of the document, or give them a media type spargen accepts"
+    rejectedBecause =
+      "The document would misdescribe the server to every other client to suit one generator."
+  }
+}
+issues { 84 }
+tags { "api"; "clients"; "build" }

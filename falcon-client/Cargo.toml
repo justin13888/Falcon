@@ -25,10 +25,14 @@ uuid = { workspace = true }
 jiff = { workspace = true }
 
 [dev-dependencies]
+# Runs the generator over documents holding playlists (tests/playlists.rs).
+spargen = { workspace = true }
 tokio = { workspace = true }
 wiremock = { workspace = true }
 
 [build-dependencies]
+# Reads the document's paths to find the playlists to omit (playlists.rs).
+serde_json = { workspace = true }
 spargen = { workspace = true }
 
 [lints]
