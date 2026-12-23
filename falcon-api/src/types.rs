@@ -48,7 +48,7 @@ pub use playback::{
     PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, RecordingStatus,
     Segment,
 };
-pub use review::{ReviewItem, ReviewSeverity};
+pub use review::{ReviewDay, ReviewItem, ReviewPage, ReviewSeverity, ReviewedItem};
 pub use settings::{
     AudioSettings, DetectionSettings, ExecutionProvider, FaceSettings, IngestSettings, Settings,
     UpdateSettings,
