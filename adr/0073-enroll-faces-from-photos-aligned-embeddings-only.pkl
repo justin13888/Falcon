@@ -17,7 +17,9 @@ decision {
   "Every face embedded, from a photo or from a camera, is first warped by the least-squares similarity from the detector's five landmarks to the InsightFace 112x112 template. A face without landmarks is neither enrolled nor matched."
   "Migration 28 deletes every enrollment, as each was made without alignment. Identities and match history stay."
   "Enrollment runs the detector and embedder live matching runs, and works whenever `face.enabled` is set and both models are installed; otherwise it answers 503."
-  "The enrollment route takes bodies up to 16 MiB, every other route 1 MiB. At most 4 enrollment bodies are received at once, each within 2 minutes; photos are decoded one at a time, at most 10000 pixels a side and 192 MiB decoded, turned upright by their Exif orientation."
+  "A missing face model leaves no face stack at all. This replaces the fallback to inert stubs in record 55, through which every photo would seem to show no face; the startup warning stays."
+  "The enrollment route takes bodies up to 16 MiB. This narrows record 33's cap of 1 MiB on bodies to the Kynos service, which every other route keeps."
+  "At most 4 enrollment bodies are received at once, each within 2 minutes; photos are decoded one at a time, at most 10000 pixels a side and 192 MiB decoded, turned upright by their Exif orientation."
 }
 consequences {
   "Everyone enrolled before must be enrolled again from photos; until then they are not recognised."

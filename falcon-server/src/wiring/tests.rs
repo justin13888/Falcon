@@ -695,6 +695,64 @@ async fn a_missing_face_model_leaves_no_enroller() {
     assert!(models.face_enroller.is_none());
 }
 
+/// With both face models present the server enrolls, through the very models
+/// live matching runs on (adr/0073); with either one alone it does neither.
+#[tokio::test]
+async fn both_face_models_give_an_enroller_that_shares_them() {
+    use falcon_vision::{
+        BoundingBox, CosineFaceMatcher, FaceDetection, FaceDetector, FaceEmbedder, FaceMatcher,
+        StubFaceDetector, StubFaceEmbedder,
+    };
+
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let detector: Arc<dyn FaceDetector> = Arc::new(StubFaceDetector {
+        faces: vec![FaceDetection {
+            bbox: BoundingBox {
+                xmin: 0.0,
+                ymin: 0.0,
+                xmax: 100.0,
+                ymax: 100.0,
+            },
+            confidence: 0.9,
+            landmarks: Some([
+                [30.0, 40.0],
+                [70.0, 40.0],
+                [50.0, 60.0],
+                [35.0, 80.0],
+                [65.0, 80.0],
+            ]),
+        }],
+    });
+    let embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 2));
+    let matcher: Arc<dyn FaceMatcher> =
+        Arc::new(CosineFaceMatcher::new(Arc::new(infra.repos.clone()), 0.5));
+    let assemble = |detector, embedder| {
+        super::wire_models::Models::assemble(None, detector, embedder, matcher.clone())
+    };
+
+    let models = assemble(Some(detector.clone()), Some(embedder.clone()));
+    let stack = models.faces.expect("both models give a face stack");
+    assert!(Arc::ptr_eq(&stack.detector, &detector));
+    assert!(Arc::ptr_eq(&stack.embedder, &embedder));
+    let enroller = models.face_enroller.expect("both models give an enroller");
+    // The one face is the supplied detector's, the vector the embedder's.
+    let mut photo = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(100, 100)
+        .write_to(&mut photo, image::ImageFormat::Png)
+        .unwrap();
+    let embedding = enroller
+        .embed_photo(photo.into_inner().into())
+        .await
+        .unwrap();
+    assert_eq!(embedding, vec![0.0, 0.0, 1.0, 0.0]);
+
+    for (detector, embedder) in [(Some(detector), None), (None, Some(embedder))] {
+        let models = assemble(detector, embedder);
+        assert!(models.faces.is_none());
+        assert!(models.face_enroller.is_none());
+    }
+}
+
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
 /// model must never silently degrade to the stub.
 #[tokio::test]

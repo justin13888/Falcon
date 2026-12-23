@@ -1,6 +1,6 @@
-//! Model wiring: the object detector, face stack and audio classifier each
-//! resolve their model or fall back to an inert stub, per the selection
-//! matrix.
+//! Model wiring, per the selection matrix. Without its model, object
+//! detection or the face stack is absent, and the audio classifier falls back
+//! to an inert stub.
 
 use std::sync::Arc;
 
@@ -358,6 +358,38 @@ pub(super) struct Models {
     pub(super) face_enroller: Option<Arc<FaceEnroller>>,
 }
 
+impl Models {
+    /// Put the resolved models together: with both face models present, a
+    /// face stack for live matching and an enroller over the same two.
+    pub(super) fn assemble(
+        object_detector: Option<Arc<dyn BatchDetector>>,
+        face_detector: Option<Arc<dyn FaceDetector>>,
+        face_embedder: Option<Arc<dyn FaceEmbedder>>,
+        face_matcher: Arc<dyn FaceMatcher>,
+    ) -> Self {
+        let faces = match (face_detector, face_embedder) {
+            (Some(detector), Some(embedder)) => Some(falcon_vision::FaceStack {
+                detector,
+                embedder,
+                matcher: face_matcher.clone(),
+            }),
+            _ => None,
+        };
+        let face_enroller = faces.as_ref().map(|stack| {
+            Arc::new(FaceEnroller::new(
+                stack.detector.clone(),
+                stack.embedder.clone(),
+            ))
+        });
+        Self {
+            object_detector,
+            faces,
+            face_matcher,
+            face_enroller,
+        }
+    }
+}
+
 /// Resolve every analysis model per the selection matrix.
 pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> eyre::Result<Models> {
     // Object detection master switch (adr/0011): `detection.enabled =
@@ -402,24 +434,10 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     if let Err(e) = face_matcher.refresh().await {
         warn!(error = %e, "face matcher initial refresh failed");
     }
-    let faces = match (face_detector, face_embedder) {
-        (Some(detector), Some(embedder)) => Some(falcon_vision::FaceStack {
-            detector,
-            embedder,
-            matcher: face_matcher.clone(),
-        }),
-        _ => None,
-    };
-    let face_enroller = faces.as_ref().map(|stack| {
-        Arc::new(FaceEnroller::new(
-            stack.detector.clone(),
-            stack.embedder.clone(),
-        ))
-    });
-    Ok(Models {
+    Ok(Models::assemble(
         object_detector,
-        faces,
+        face_detector,
+        face_embedder,
         face_matcher,
-        face_enroller,
-    })
+    ))
 }
