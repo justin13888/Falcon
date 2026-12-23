@@ -1,5 +1,5 @@
-//! What `/readyz` checks once startup is done: the database, storage and
-//! camera ownership. Never disk (adr/0017).
+//! What `/readyz` checks once startup is done: the database, storage, the
+//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0017).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use falcon_db::Repositories;
-use falcon_storage::{Storage, StorageKey};
+use falcon_storage::{Storage, StorageKey, StoreIdentities, StoreStatus};
 
 /// Outcome of a single readiness dependency check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,17 +67,20 @@ pub type ReadinessProbe = Arc<dyn Fn() -> ProbeFuture<ReadinessReport> + Send + 
 /// Build the readiness probe from the runtime dependency handles. It runs a
 /// lightweight database query through the pool (`database`), a storage
 /// `head` on a sentinel key (`storage`: a missing sentinel still proves the
-/// backend is reachable; only an error fails), and `ownership` (`cameras`).
+/// backend is reachable; only an error fails), the last identity check of
+/// every store (`stores`), and `ownership` (`cameras`).
 /// There is no disk check (adr/0017).
 #[must_use]
 pub fn readiness_probe(
     repos: Repositories,
     storage: Arc<dyn Storage>,
+    stores: StoreIdentities,
     ownership: OwnershipProbe,
 ) -> ReadinessProbe {
     Arc::new(move || {
         let repos = repos.clone();
         let storage = storage.clone();
+        let stores = stores.clone();
         let ownership = ownership.clone();
         Box::pin(async move {
             let mut checks = BTreeMap::new();
@@ -97,11 +100,31 @@ pub fn readiness_probe(
             };
             checks.insert("storage".to_string(), storage_status);
 
+            checks.insert("stores".to_string(), stores_status(&stores));
+
             checks.insert("cameras".to_string(), ownership_status(ownership().await));
 
             ReadinessReport { checks }
         })
     })
+}
+
+/// Fails when a store is not the one the database records in, naming each.
+/// One that never answered is the `storage` check's to report, if it is
+/// the one being read.
+fn stores_status(stores: &StoreIdentities) -> CheckStatus {
+    let refused: Vec<String> = stores
+        .iter()
+        .filter_map(|store| match store.status() {
+            StoreStatus::Refused(cause) => Some(format!("{}: {cause}", store.location())),
+            _ => None,
+        })
+        .collect();
+    if refused.is_empty() {
+        CheckStatus::Ok
+    } else {
+        CheckStatus::Failed(refused.join("; "))
+    }
 }
 
 pub(super) fn ownership_status(ownership: Result<CameraOwnership, String>) -> CheckStatus {

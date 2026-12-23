@@ -76,31 +76,41 @@ an older one did.
 
 ### Restore order
 
-Key → config → database → objects → start → verify:
+Key → config → database → objects → adopt → start → verify:
 
 1. Provision `FALCON_MASTER_KEY` / the key file.
 2. Put the config TOML in place.
 3. Copy the database snapshot to `database.url`'s path.
 4. Restore the object store root/bucket.
-5. Start Falcon. Boot runs migrations and `quick_check`; a corrupt
+5. Run `falcon store status`. A store that no longer matches the restored
+   database is refused: nothing is recorded to it or deleted from it
+   ([../storage/identity.md](../storage/identity.md)). Run
+   `falcon store adopt STORE` for each, or `falcon store init STORE` for
+   one replaced by an empty disk. Read *Consistency after a partial
+   restore* first: adopting lets the orphan sweep delete footage newer
+   than the snapshot.
+6. Start Falcon. Boot runs migrations and `quick_check`; a corrupt
    snapshot fails here, loudly.
-6. `curl :9464/readyz` — the `cameras`, `database` and `storage` checks
-   must all be `ok`.
+7. `curl :9464/readyz` — the `cameras`, `database`, `storage` and `stores`
+   checks must all be `ok`.
 
 ### Consistency after a partial restore
 
 The two planes are intentionally not transactionally coupled
 ([../architecture.md](../architecture.md)): a DB snapshot and an object
-backup taken at different moments diverge slightly, and both directions
-are tolerated by design:
+backup taken at different moments diverge. Falcon refuses a store that
+does not match the database until an operator adopts it (adr/0061); a
+snapshot taken under an hour before the failure can pass unnoticed. After
+that, both directions are tolerated:
 
 - **Row without bytes** (object backup older): playback of that segment
   404s; the retention sweeper eventually deletes the row (its
   storage-delete is idempotent,
   [../stream/retention.md](../stream/retention.md)).
-- **Bytes without row** (DB snapshot older): orphaned objects are
-  invisible to the API and harmless; they age out only with the recording
-  prefix, which is the accepted system-wide orphan policy.
+- **Bytes without row** (DB snapshot older): footage recorded after the
+  snapshot is invisible to the API, and the orphan sweeper deletes it once
+  it is older than `storage.orphan_grace` (default 1 h). To keep the files,
+  set `storage.orphan_sweep_enabled = false` before adopting the store.
 
 Back up the database *before* the object store if the two runs are
 sequential — a row-without-bytes heals automatically, and the sweeper
@@ -113,6 +123,7 @@ never resurrects deleted footage.
 | Process crash / panic | **Falcon + orchestrator** | `panic = "unwind"` (release profile); a panicking or failing task is restarted alone with jittered backoff and the process keeps running (adr/0054); a process that dies outright is restarted by the orchestrator (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
 | Camera flaps | **Falcon** | supervisor reconnect loop with exponential backoff ([../stream/supervision.md](../stream/supervision.md)) |
 | Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget`, async replicas ([../storage/redundancy.md](../storage/redundancy.md)) |
+| Store unmounted, swapped, wiped or restored apart from the database | **Falcon (detect) + operator (settle)** | the store is refused: no writes, no deletes, `/readyz` fails `stores` with the cause; remount it, or run `falcon store adopt` or `init` ([../storage/identity.md](../storage/identity.md)) |
 | Disk filling up | **Falcon (signal) + operator (action)** | disk gauges and below-watermark eviction ([../storage/interface.md](../storage/interface.md)); the gauges are the alert channel, `/readyz` never checks disk (adr/0017), recording continues best-effort; freeing space / retention tuning is the operator's move |
 | Filesystem remounted read-only / ENOSPC on write | **Falcon (signal)** | classified as `MediaCondition` → `falcon_storage_media_condition_total` + warn; writes fail over to fallbacks if configured, else the camera chain retries with backoff |
 | SQLite file corruption | **Falcon (detect) + operator (restore)** | boot `quick_check` refuses to start and names this runbook; restore the DB snapshot — segment bytes are unaffected |

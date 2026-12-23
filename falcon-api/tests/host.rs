@@ -14,7 +14,10 @@ use falcon_api::{
     AuthSettings, CameraOwnership, MAX_API_BODY, OpsState, OwnershipProbe, Probes, ReadinessProbe,
     StartupStep, cors_layer, ops_router, readiness_probe, resolve_client_ip, with_api,
 };
-use falcon_storage::{MockStorage, OpendalStorage, Storage, StorageError};
+use falcon_storage::{
+    MemoryStoreLedger, MockStorage, OpendalStorage, Storage, StorageError, StoreIdentities,
+    StoreIdentity, StoreRole,
+};
 use ipnet::IpNet;
 use support::{ADMIN, Harness, Options, PASSWORD};
 use url::Url;
@@ -76,12 +79,22 @@ async fn ready(
     storage: Arc<dyn Storage>,
     ownership: Result<CameraOwnership, String>,
 ) -> reqwest::Response {
-    let probe = readiness_probe(h.infra.repos.clone(), storage, owning(ownership));
+    ready_with(h, storage, StoreIdentities::default(), ownership).await
+}
+
+async fn ready_with(
+    h: &Harness,
+    storage: Arc<dyn Storage>,
+    stores: StoreIdentities,
+    ownership: Result<CameraOwnership, String>,
+) -> reqwest::Response {
+    let probe = readiness_probe(h.infra.repos.clone(), storage, stores, owning(ownership));
     let base = serve(host(h, Some(probe), &[])).await;
     reqwest::get(format!("{base}/readyz")).await.unwrap()
 }
 
-/// The checks are exactly the database, storage and camera ownership: the
+/// The checks are exactly the database, storage, store identity and camera
+/// ownership: the
 /// disk is never a readiness input (adr/0017).
 #[tokio::test]
 async fn ready_is_200_with_live_dependencies() {
@@ -98,7 +111,7 @@ async fn ready_is_200_with_live_dependencies() {
         body,
         serde_json::json!({
             "status": "ready",
-            "checks": { "cameras": "ok", "database": "ok", "storage": "ok" },
+            "checks": { "cameras": "ok", "database": "ok", "storage": "ok", "stores": "ok" },
         })
     );
 }
@@ -118,6 +131,40 @@ async fn ready_is_503_when_storage_is_unavailable() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["checks"]["database"], "ok");
     assert_ne!(body["checks"]["storage"], "ok");
+}
+
+/// Issue #72: a store that belongs to another database fails readiness with
+/// the cause, though the store itself answers.
+#[tokio::test]
+async fn ready_is_503_when_a_store_is_refused() {
+    let h = Harness::new().await;
+    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+    let store = || {
+        Arc::new(StoreIdentity::new(
+            "fs:/data/segments".into(),
+            StoreRole::Replica,
+            storage.clone(),
+            Arc::new(MemoryStoreLedger::default()),
+        ))
+    };
+    store().check().await.unwrap();
+    let ours = store();
+    let stores = StoreIdentities::new(vec![ours.clone()]);
+    stores.check_all().await;
+
+    let resp = ready_with(&h, storage.clone(), stores.clone(), Ok(NO_CAMERAS)).await;
+    assert_eq!(resp.status().as_u16(), 503);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["checks"]["storage"], "ok");
+    let detail = body["checks"]["stores"].as_str().unwrap();
+    assert!(
+        detail.contains("fs:/data/segments") && detail.contains("another database"),
+        "{detail}"
+    );
+
+    ours.adopt().await.unwrap();
+    let resp = ready_with(&h, storage.clone(), stores, Ok(NO_CAMERAS)).await;
+    assert_eq!(resp.status().as_u16(), 200);
 }
 
 #[tokio::test]

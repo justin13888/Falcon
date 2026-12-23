@@ -6,8 +6,9 @@
 //! - `/startupz`: every [`StartupStep`] is done: migrations, model load and
 //!   key unwrap. A slow boot is reported as starting, not as dead.
 //! - `/readyz`: startup is done and the [`ReadinessProbe`] passes: the
-//!   database, storage and camera ownership. It never checks disk: a full
-//!   disk is an alert (the disk gauges), not a reason to stop taking traffic.
+//!   database, storage, store identity and camera ownership. It never checks
+//!   disk: a full disk is an alert (the disk gauges), not a reason to stop
+//!   taking traffic.
 //!
 //! Both listeners serve the probes; `/metrics` is mounted on the ops listener
 //! only, by passing it the metrics handle.

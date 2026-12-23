@@ -158,7 +158,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
         ready,
         serde_json::json!({
             "status": "ready",
-            "checks": { "cameras": "ok", "database": "ok", "storage": "ok" },
+            "checks": { "cameras": "ok", "database": "ok", "storage": "ok", "stores": "ok" },
         })
     );
 

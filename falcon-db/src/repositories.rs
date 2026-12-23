@@ -30,6 +30,7 @@ mod review;
 mod segment;
 mod session;
 mod settings;
+mod store_identity;
 mod system_event;
 mod user;
 
@@ -57,6 +58,7 @@ pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
 pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
+pub use store_identity::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
@@ -102,6 +104,8 @@ pub use segment::MockSegmentRepo;
 pub use session::MockSessionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use settings::MockSettingsRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use store_identity::MockStoreIdentityRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -155,6 +159,8 @@ pub struct Repositories {
     pub settings: Arc<dyn SettingsRepo>,
     /// Data keys wrapped under the master key (adr/0051).
     pub data_keys: Arc<dyn DataKeyRepo>,
+    /// This database's id and the stores it records in (adr/0061).
+    pub stores: Arc<dyn StoreIdentityRepo>,
 }
 
 impl Repositories {
@@ -184,7 +190,8 @@ impl Repositories {
             alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
             arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
             settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
-            data_keys: Arc::new(SqlxDataKeyRepo::new(pool)),
+            data_keys: Arc::new(SqlxDataKeyRepo::new(pool.clone())),
+            stores: Arc::new(SqlxStoreIdentityRepo::new(pool)),
         }
     }
 }
