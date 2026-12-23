@@ -6,6 +6,7 @@
 //! ever deleted: an open chunk is still being written.
 
 mod policies;
+mod stills;
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use falcon_core::{CameraId, HealthSignal, RecordingMode, RecordingSettings};
-use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo};
+use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo, StillRepo};
 use falcon_storage::{DiskPressure, Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
@@ -123,6 +124,8 @@ pub struct SweepReport {
     /// Non-event chunks found to overlap a review item at expiry or under
     /// the quota and kept as event footage instead.
     pub promoted: usize,
+    /// Still frames deleted (adr/0064).
+    pub stills: usize,
 }
 
 pub struct RetentionSweeper {
@@ -131,6 +134,7 @@ pub struct RetentionSweeper {
     storage: Arc<dyn Storage>,
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
+    stills: Option<Arc<dyn StillRepo>>,
     eviction: Option<EvictionState>,
     /// The stores behind `storage`, checked before each deleting pass.
     identities: StoreIdentities,
@@ -219,6 +223,7 @@ impl RetentionSweeper {
             storage,
             chunks,
             reviews,
+            stills: None,
             eviction: None,
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
@@ -230,6 +235,13 @@ impl RetentionSweeper {
     #[must_use]
     pub fn with_identities(mut self, identities: StoreIdentities) -> Self {
         self.identities = identities;
+        self
+    }
+
+    /// Sweep the cameras' still frames too (adr/0064).
+    #[must_use]
+    pub fn with_stills(mut self, stills: Arc<dyn StillRepo>) -> Self {
+        self.stills = Some(stills);
         self
     }
 
@@ -423,11 +435,15 @@ impl RetentionSweeper {
             self.sweep_camera(*camera_id, settings, now, &mut budget, &mut report)
                 .await?;
         }
-        if report.deleted > 0 || report.tiered > 0 {
+        if let Some(stills) = &self.stills {
+            report.stills = self.sweep_stills(stills.as_ref(), &cameras, now).await?;
+        }
+        if report.deleted > 0 || report.tiered > 0 || report.stills > 0 {
             info!(
                 tiered = report.tiered,
                 deleted = report.deleted,
                 promoted = report.promoted,
+                stills = report.stills,
                 "retention sweep complete"
             );
         } else {

@@ -1,0 +1,166 @@
+//! Still-frame retention (adr/0064).
+
+use falcon_core::{StillId, StillKind, StillRow};
+use falcon_db::SqlxStillRepo;
+
+use super::*;
+
+impl Fixture {
+    fn stills(&self) -> Arc<dyn StillRepo> {
+        Arc::new(SqlxStillRepo::new(self.pool.clone()))
+    }
+
+    /// A stored still covering `[from, to]`, row and object.
+    async fn still(
+        &self,
+        camera_id: CameraId,
+        kind: StillKind,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> StillRow {
+        let id = StillId::new();
+        let row = StillRow {
+            id,
+            camera_id,
+            kind,
+            review_item_id: None,
+            label: None,
+            started_at: from,
+            ended_at: to,
+            width: 16,
+            height: 16,
+            tiles: None,
+            storage_key: StillRow::key(camera_id, id),
+            size_bytes: 1,
+        };
+        self.stills().insert(&row).await.unwrap();
+        self.storage
+            .put(
+                &StorageKey::new(row.storage_key.clone()).unwrap(),
+                Bytes::from_static(b"x"),
+                ContentType::octet_stream(),
+            )
+            .await
+            .unwrap();
+        row
+    }
+
+    /// Whether the still survives, asserting its row and object go together.
+    async fn has(&self, still: &StillRow) -> bool {
+        let row = self.stills().get(still.id).await.unwrap().is_some();
+        let object = self
+            .storage
+            .head(&StorageKey::new(still.storage_key.clone()).unwrap())
+            .await
+            .unwrap()
+            .is_some();
+        assert_eq!(row, object, "a still's row and object go together");
+        row
+    }
+}
+
+#[tokio::test]
+async fn event_stills_live_as_long_as_event_footage() {
+    let f = Fixture::new().await;
+    let (kept_30, _) = f.camera().await;
+    let (forever, _) = f.camera().await;
+    let sweeper = f
+        .sweeper(vec![
+            (kept_30, settings(RecordingMode::Continuous, 7, 30)),
+            (forever, settings(RecordingMode::Continuous, 7, 0)),
+        ])
+        .with_stills(f.stills());
+    let mut kept = Vec::new();
+    let mut gone = Vec::new();
+    for kind in [StillKind::Snapshot, StillKind::Thumbnail] {
+        let (old, recent) = (now() - days(31), now() - days(29));
+        gone.push(f.still(kept_30, kind, old, old).await);
+        kept.push(f.still(kept_30, kind, recent, recent).await);
+        kept.push(
+            f.still(forever, kind, now() - days(399), now() - days(399))
+                .await,
+        );
+    }
+
+    let report = sweeper.sweep_at(now()).await.unwrap();
+
+    assert_eq!(report.stills, gone.len());
+    for still in &gone {
+        assert!(!f.has(still).await);
+    }
+    for still in &kept {
+        assert!(f.has(still).await);
+    }
+}
+
+#[tokio::test]
+async fn a_preview_goes_in_the_sweep_that_deletes_its_footage() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let sweeper = f
+        .sweeper(vec![(cam.0, settings(RecordingMode::Continuous, 7, 30))])
+        .with_stills(f.stills());
+    // Its footage expires in this sweep.
+    let old = now() - days(8);
+    f.sealed(cam, 1, old).await;
+    let expired = f.still(cam.0, StillKind::Preview, old - mins(3), old).await;
+    // Footage of its time remains.
+    let recent = now() - days(1);
+    let chunk = f.sealed(cam, 2, recent).await;
+    let shown = f
+        .still(
+            cam.0,
+            StillKind::Preview,
+            recent - mins(3),
+            recent + mins(2),
+        )
+        .await;
+    // Too recent to judge: its footage may not be recorded yet.
+    let settling = f
+        .still(cam.0, StillKind::Preview, now() - mins(6), now() - mins(1))
+        .await;
+
+    // The first sweep tiers the old chunk and, as it is past its window,
+    // deletes it.
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(!f.has(&expired).await);
+    assert!(f.has(&shown).await);
+    assert!(f.has(&settling).await);
+
+    // Disk-pressure eviction or anything else that deletes footage takes
+    // the preview with it.
+    f.chunks.delete(&chunk.0.storage_key).await.unwrap();
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(!f.has(&shown).await);
+}
+
+#[tokio::test]
+async fn a_deleted_cameras_stills_are_deleted() {
+    let f = Fixture::new().await;
+    let sweeper = f.sweeper(Vec::new()).with_stills(f.stills());
+    let gone = CameraId::new();
+    let old = now() - mins(30);
+    let snapshot = f.still(gone, StillKind::Snapshot, old, old).await;
+    let preview = f.still(gone, StillKind::Preview, old, old).await;
+
+    assert_eq!(sweeper.sweep_at(now()).await.unwrap().stills, 2);
+    assert!(!f.has(&snapshot).await);
+    assert!(!f.has(&preview).await);
+}
+
+#[tokio::test]
+async fn a_still_whose_object_never_arrived_is_forgotten() {
+    let f = Fixture::new().await;
+    let sweeper = f.sweeper(Vec::new()).with_stills(f.stills());
+    let old = now() - mins(30);
+    let still = f
+        .still(CameraId::new(), StillKind::Snapshot, old, old)
+        .await;
+    f.storage
+        .delete(&StorageKey::new(still.storage_key.clone()).unwrap())
+        .await
+        .unwrap();
+
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(!f.has(&still).await);
+}

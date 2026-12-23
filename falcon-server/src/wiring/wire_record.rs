@@ -61,7 +61,8 @@ pub(super) fn retention_sweeper(
         repos.chunks.clone(),
         repos.reviews.clone(),
     )
-    .with_identities(stores.clone());
+    .with_identities(stores.clone())
+    .with_stills(repos.stills.clone());
     match (&disk_monitor, config.storage.disk_evict_enabled) {
         (Some(monitor), true) => {
             sweeper = sweeper.with_eviction(
