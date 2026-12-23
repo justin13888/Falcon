@@ -3,7 +3,7 @@ title: "Backup, restore, and the failure model"
 status: draft
 ---
 
-**Owns:** operator guidance for backup/restore and the system failure model (no source files)
+**Owns:** operator guidance for backup/restore and the system failure model, `falcon-server/src/backup.rs`
 **Related:** [../architecture.md](../architecture.md) (two-plane persistence, D5 fail-fast), [../db/repositories.md](../db/repositories.md) (WAL, boot `quick_check` D8), [../storage/encryption.md](../storage/encryption.md) (master key, AAD binding), [../storage/redundancy.md](../storage/redundancy.md), [../storage/interface.md](../storage/interface.md) (layout v1, disk monitor), [../stream/retention.md](../stream/retention.md), [../api/http.md](../api/http.md) (readiness D5)
 
 ## Purpose
@@ -13,6 +13,73 @@ put it back, and — the other half of the same question — which failures
 Falcon handles by itself versus which belong to the platform under it.
 
 ## Design
+
+### Off-site backup with a replica
+
+Configure a replica and Falcon keeps footage and database off the box by
+itself (adr/0010, adr/0062):
+
+```toml
+[[storage.replicas]]
+kind = "s3"
+bucket = "falcon-offsite"
+region = "us-east-1"
+access_key_id = "falcon"
+secret_key_env = "OFFSITE_SECRET_KEY"
+```
+
+- **Footage** is copied seconds after it is stored, retried until the
+  replica has it, and backfilled when the replica is new
+  ([../storage/redundancy.md](../storage/redundancy.md)).
+- **The database**, when it is SQLite, is snapshotted every hour and the last
+  24 snapshots are kept (`[storage.snapshots]`,
+  [../configuration.md](../configuration.md)). Each is sealed under the
+  master key, whether or not footage is encrypted, so one must be
+  configured. Taking one needs free space in `storage.spool_dir` for a copy
+  of the database.
+- **PostgreSQL is not snapshotted.** Use its own tools, such as `pg_dump` or
+  a managed service's backups.
+- **You** keep the master key and the config TOML somewhere else. Falcon
+  copies neither.
+
+Choose the interval by the footage you can afford to lose from the index: a
+restored database does not list what was recorded after its snapshot, and
+that footage does not play, though the replica holds it. The interval can go
+down to `1m`; every snapshot writes the whole database to the primary and to
+each replica.
+
+Falcon deletes from a replica what retention deletes from the primary. To
+survive a compromised server too, turn on versioning or object lock in the
+bucket.
+
+After `falcon keys rotate`, older snapshots open only with the old key. The
+server takes a new one when it starts; keep the old key until
+`falcon backup verify` passes.
+
+#### Check it
+
+`falcon backup verify` compares each replica with the database and exits
+nonzero when one lacks a chunk, holds it at another size, or has no snapshot
+that opens. Copies still queued are counted, not failed. It is safe beside a
+running server; run it on a schedule. `--read` also reads every fragment
+back and opens it, which downloads all the footage.
+
+#### Rebuild a lost server from it
+
+1. Install Falcon with the same config TOML and `FALCON_MASTER_KEY`. Do not
+   start it.
+2. Run `falcon backup restore`. It writes the database from the newest
+   snapshot, takes the replica back as this database's, begins the empty
+   primary and copies the footage to it. With several replicas, name one
+   with `--from`; `--snapshot NAME` picks an older snapshot.
+3. Run `falcon backup verify`, then start Falcon.
+
+It never replaces a database that exists, and running it again copies only
+what is still missing. With PostgreSQL, restore the database first, then run
+`falcon backup restore --footage-only`. The same command refills a replaced
+primary disk while the database is intact.
+
+The rest of this page covers backups you make yourself.
 
 ### What to back up
 
@@ -27,8 +94,8 @@ Four things, in order of pain-if-lost:
    secret manager or offline,
    never alongside the backups it protects.
 2. **The SQLite database** — **at least once per UTC day** when
-   encryption is on (see *The data-key window* below). The one supported
-   online method is:
+   encryption is on (see *The data-key window* below). Without a replica,
+   the one supported online method is:
 
    ```sql
    VACUUM INTO '/backup/falcon-YYYY-MM-DD.sqlite';
@@ -76,6 +143,9 @@ an older one did.
 
 ### Restore order
 
+For a backup of your own; `falcon backup restore` does steps 3 to 5 from a
+replica.
+
 Key → config → database → objects → adopt → start → verify:
 
 1. Provision `FALCON_MASTER_KEY` / the key file.
@@ -122,7 +192,9 @@ never resurrects deleted footage.
 |---|---|---|
 | Process crash / panic | **Falcon + orchestrator** | `panic = "unwind"` (release profile); a panicking or failing task is restarted alone with jittered backoff and the process keeps running (adr/0054); a process that dies outright is restarted by the orchestrator (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
 | Camera flaps | **Falcon** | supervisor reconnect loop with exponential backoff ([../stream/supervision.md](../stream/supervision.md)) |
-| Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget`, async replicas ([../storage/redundancy.md](../storage/redundancy.md)) |
+| Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget` ([../storage/redundancy.md](../storage/redundancy.md)) |
+| Replica unreachable | **Falcon** | what it is owed waits in the database and is retried; `falcon_replication_lag_seconds` rises and `storage:replication` degrades ([../storage/redundancy.md](../storage/redundancy.md)) |
+| Server burned or stolen | **Falcon (copies) + operator (restore)** | `falcon backup restore` from a replica; footage newer than the last snapshot is not indexed |
 | Store unmounted, swapped, wiped or restored apart from the database | **Falcon (detect) + operator (settle)** | the store is refused: no writes, no deletes, `/readyz` fails `stores` with the cause; remount it, or run `falcon store adopt` or `init` ([../storage/identity.md](../storage/identity.md)) |
 | Disk filling up | **Falcon (signal) + operator (action)** | disk gauges and below-watermark eviction ([../storage/interface.md](../storage/interface.md)); the gauges are the alert channel, `/readyz` never checks disk (adr/0017), recording continues best-effort; freeing space / retention tuning is the operator's move |
 | Filesystem remounted read-only / ENOSPC on write | **Falcon (signal)** | classified as `MediaCondition` → `falcon_storage_media_condition_total` + warn; writes fail over to fallbacks if configured, else the camera chain retries with backoff |
@@ -221,45 +293,22 @@ recorder is capturing again inside half a minute.
 
 ## Decisions
 
-- **D1 — `VACUUM INTO` is the one documented database backup method.**
+- **D1 — `VACUUM INTO` is the one SQLite backup method**, for Falcon's own
+  snapshots and for yours.
   Plain SQL (works from any client, no `sqlite3` CLI dependency in the
   image), WAL-safe online, and the output is a compact, integrity-checked
   single file. Rejected: documenting `.backup` as an alternative (a second
   method to test for zero capability gain) and raw file copies (unsafe on
   a live WAL database).
-- **D2 — No built-in backup scheduler.** Scheduling, rotation, and
-  off-site shipping are jobs cron/systemd-timers/restic already do well;
-  Falcon ships the safe primitive and this runbook
-  ([../philosophy.md](../philosophy.md) T1). Rejected: an internal backup
-  task with its own retention logic. D3 now states *why* this is a
-  boundary rather than a missing feature.
-- **D3 — The backup boundary, in three parts.** Falcon owns exactly one
-  of them.
-  1. **Off-site footage is encrypted asynchronous S3 replicas.** Segment
-     bytes are already sealed at rest ([../storage/encryption.md](../storage/encryption.md)),
-     and the replica path ([../storage/redundancy.md](../storage/redundancy.md))
-     ships them off the box without blocking the recording hot path. This
-     is Falcon's footage-durability story and it is in-tree.
-  2. **SQLite and config backup is an operator runbook** — `VACUUM INTO`
-     (D1) plus whatever cron/systemd-timer/restic the site already runs.
-     These are small, infrequently-changing, and already well served.
-  3. **Filesystem snapshots and volume backups belong to the operating
-     system, not to this application.** LVM/ZFS snapshots, storage-array
-     snapshots, and hypervisor volume backups are OS and platform
-     features, and Falcon deliberately does not reimplement, schedule, or
-     orchestrate them.
-
-  The rationale for (3) is the rationale for D2 stated properly: **an
-  application that backs itself up is trusting the same process, the same
-  disk, and the same failure domain it is meant to survive.** A backup
-  task inside the server dies with the panic it was supposed to insure
-  against, writes through the filesystem that just went read-only, and
-  competes for the I/O budget of the recorder it is protecting. Backup
-  must live outside the blast radius of the thing being backed up, and the
-  layer that satisfies that is the OS. Rejected: a snapshot integration
-  that shells out to `lvcreate`/`zfs snapshot` (privilege escalation for
-  the container, per-platform branching, and Falcon impersonating a backup
-  product it has no business being).
+- **D2 — SQLite snapshots go off-site on a built-in schedule** (adr/0010,
+  adr/0062, reversing the earlier "no built-in scheduler"): a replica
+  without the database that indexes it and holds its keys restores nothing.
+- **D3 — The backup boundary.** Falcon copies footage and its SQLite
+  database off the box. The master key, the config and PostgreSQL are the
+  operator's. **Filesystem snapshots and volume backups belong to the
+  operating system**: a copy on the same host shares the failure domain it
+  is meant to survive. Rejected: shelling out to `lvcreate`/`zfs snapshot`
+  (privilege escalation for the container and per-platform branching).
 
 ## Assumptions
 
@@ -300,7 +349,7 @@ recorder is capturing again inside half a minute.
 - **A4 — Database backups run at least daily when encryption is on.**
   Data keys are made one UTC day ahead, so a snapshot opens footage
   sealed through the end of the day after it was taken, and no later
-  (*The data-key window*).
+  (*The data-key window*). The built-in snapshots are hourly by default.
 
 ## Current deviations
 

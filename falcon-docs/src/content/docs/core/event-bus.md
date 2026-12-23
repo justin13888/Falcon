@@ -168,6 +168,8 @@ listed where multiple writers overlap):
 | `cv:persistence` | both `DeferredWriteQueue`s, one shared signal (causes `detection-writes` / `audio-writes`; [cv/pipeline](../cv/pipeline.md)) | deferred detection/face/audio rows dropped (overflow/expiry); each queue recovers its cause when it drains to empty — `Up` publishes once both have |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 | `storage:identity` | `store-identity` task ([storage/identity](../storage/identity.md)) | a store does not match the database, one cause per store; recovers once each is verified |
+| `storage:replication` | one `Replicator` per replica, one shared signal ([storage/redundancy](../storage/redundancy.md)) | three passes in a row failed for a replica, one cause per replica; recovers once it takes something |
+| `storage:snapshots` | `db-snapshot` task ([operations/backup-restore](../operations/backup-restore.md)) | the last database snapshot failed; recovers on the next that succeeds |
 
 New degradable components register their name in this table in the same
 commit that introduces them (the SLICES.md Phase 6 slices each add one).

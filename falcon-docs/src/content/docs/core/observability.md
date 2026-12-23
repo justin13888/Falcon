@@ -87,8 +87,13 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 
 | Metric | Type | Labels | Emitted from |
 |---|---|---|---|
-| `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`, `replica_ok`, `replica_err`} | `falcon-storage/src/redundant.rs` |
+| `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`} | `falcon-storage/src/redundant.rs` |
 | `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs` |
+| `falcon_replication_lag_seconds` | gauge | `target` | `falcon-record/src/replication.rs` (age of the oldest operation the replica is still owed, 0 when caught up, [storage/redundancy](../storage/redundancy.md)) |
+| `falcon_replication_pending` | gauge | `target`, `op` ∈ {`copy`, `delete`} | `falcon-record/src/replication.rs` (operations the replica is still owed) |
+| `falcon_replication_total` | counter | `target`, `op` ∈ {`copy`, `delete`}, `result` ∈ {`ok`, `held`, `err`, `source_err`, `source_missing`} | `falcon-record/src/replication.rs` (one attempt) |
+| `falcon_snapshot_last_success_timestamp_seconds` | gauge | — | `falcon-server/src/backup/schedule.rs` (when the newest database snapshot was taken, [operations/backup-restore](../operations/backup-restore.md)) |
+| `falcon_snapshot_failures_total` | counter | — | `falcon-server/src/backup/schedule.rs` |
 | `falcon_storage_media_condition_total` | counter | `backend`, `condition` ∈ {`full`, `read_only`} | `falcon-storage/src/backend.rs` (`map_put_err` + `fsync_object` — ENOSPC/EROFS classified on the write path, [storage/interface](../storage/interface.md)) |
 | `falcon_storage_fsync_seconds` | histogram | `backend` | `falcon-storage/src/backend.rs` (`fsync_object` — durable fs write sync, [storage/backends](../storage/backends.md) D7) |
 | `falcon_storage_identity_refused` | gauge | `store` | `falcon-storage/src/identity/store.rs` (1 while the store does not match the database and is neither written to nor deleted from, [storage/identity](../storage/identity.md)) |
@@ -167,7 +172,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt
 (distinguished by the `backend` label); `fallback_ok` marks a success on a
-fallback; `replica_ok`/`replica_err` come from the async replica fan-out.
+fallback. Replicas have the `falcon_replication_*` series instead, whose
+`target` is the replica's store location.
 Every `falcon_storage_put_seconds` sample measures a single backend
 attempt's own latency (a fresh `Instant` per attempt,
 [storage/redundancy](../storage/redundancy.md)).
