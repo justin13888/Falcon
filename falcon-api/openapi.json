@@ -26974,6 +26974,555 @@
         ]
       }
     },
+    "/api/system/camera-health": {
+      "get": {
+        "summary": "Lists what each camera the caller may see is doing right now, ordered by name.",
+        "description": "Measurements are this server's, in memory, and start again when it does\nor when a camera's settings change: `measured_since` says when. A camera\nthis server is not running has none.",
+        "operationId": "camera_health",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows to return: 50 when absent, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4294967295.0,
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Rows to skip: 0 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4294967295.0,
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request; Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            },
+                            "errors": {
+                              "items": {
+                                "properties": {
+                                  "pointer": {
+                                    "type": "string",
+                                    "format": "json-pointer"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object",
+                                "required": [
+                                  "pointer",
+                                  "detail"
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/bad-request"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CameraHealth"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "view"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "view"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/system/storage-health": {
+      "get": {
+        "summary": "Reads disk space, each camera's footage against its quota, and when either is forecast to run out.",
+        "description": "Forecasts take the last day's growth and the retention windows in force\nnow. Admin-only: it names host paths and counts every camera's footage.\nIt reads the whole footage index, so poll it slowly.",
+        "operationId": "storage_health",
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/bad-request"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "admin"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/version": {
       "get": {
         "summary": "The running build, its licence, and where to get its source.",
@@ -30279,6 +30828,301 @@
           "group_ids"
         ],
         "description": "The camera groups an account is granted. It sees each group's members\nas they are at every request, alongside its camera grants."
+      },
+      "CameraGaps": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32"
+          },
+          "total_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "ongoing": {
+            "type": "boolean",
+            "description": "Nothing has been recorded for over 30 seconds: the last gap counted\nhas not ended."
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "total_seconds",
+          "ongoing"
+        ],
+        "description": "Holes of more than a second in a camera's recorded footage, over the 24\nhours after each ended and never before `measured_since`. Up to 30\nseconds from `measured_since` to the first footage is connecting, not a\ngap."
+      },
+      "Latency": {
+        "properties": {
+          "mean_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "p95_seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mean_seconds",
+          "p95_seconds"
+        ],
+        "description": "A latency's mean and 95th percentile."
+      },
+      "CameraHealth": {
+        "properties": {
+          "camera_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CameraState"
+          },
+          "state_detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "measured_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When measuring began: the server's start, or the camera's last\nsettings change."
+          },
+          "bitrate_bps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Bits per second of the main stream's video and audio, averaged over\n10 seconds; null while the camera is not connected."
+          },
+          "fps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Video frames per second of the main stream, averaged like\n`bitrate_bps`."
+          },
+          "gaps": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CameraGaps"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_footage_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the newest footage recorded since `measured_since`."
+          },
+          "decoder_lag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Latency"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "From a frame's arrival to the end of its decode for analysis, over\nthe last minute; null when none was decoded."
+          },
+          "inference_latency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Latency"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "From handing a frame to object detection to its result, over the\nlast minute; null when none was inferred, as in a still scene."
+          }
+        },
+        "type": "object",
+        "required": [
+          "camera_id",
+          "name",
+          "state"
+        ],
+        "description": "What one camera is doing right now. Every measurement is null while this\nserver is not running the camera."
+      },
+      "StorageDisk": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "Null, with `error` set, when the disk could not be read."
+          },
+          "available_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0.0,
+            "format": "uint64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "description": "One filesystem storage root."
+      },
+      "ForecastOutcome": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "stable",
+          "fills",
+          "full"
+        ],
+        "description": "Whether storage reaches its limit."
+      },
+      "StorageForecast": {
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/ForecastOutcome"
+          },
+          "fills_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set when `outcome` is `fills`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "description": "Where storage is heading at the last day's rate, under the retention\nwindows in force now."
+      },
+      "CameraFootage": {
+        "properties": {
+          "camera_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kept_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "Footage retention decided to keep. The latest quarter of an hour or\nso is not decided yet and not counted, except for a camera whose\nrecording settings cannot be read: retention skips it, so all its\nfootage stays and is counted."
+          },
+          "quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "Null when the camera has no quota."
+          },
+          "bytes_per_day": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Footage kept a day, measured over the last one. Null until the\ncamera has about two hours of history, and where the footage still\nheld does not reach back over that day: deleting it, for the quota\nor for disk space, may have taken part of what was recorded."
+          },
+          "quota_forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StorageForecast"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When `kept_bytes` reaches `quota_bytes`; null without a quota."
+          }
+        },
+        "type": "object",
+        "required": [
+          "camera_id",
+          "name",
+          "kept_bytes"
+        ],
+        "description": "One camera's footage and its quota."
+      },
+      "StorageHealth": {
+        "properties": {
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/StorageDisk"
+            },
+            "type": "array",
+            "description": "Every filesystem storage root, sampled once a minute; empty when all\nfootage goes to object storage."
+          },
+          "min_free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "Free space (`storage.disk_min_free_bytes`) below which the oldest\nfootage is evicted, or, with `storage.disk_evict_enabled` off, the\ndisk goes on filling; null without a disk."
+          },
+          "disk_forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StorageForecast"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the primary disk's free space reaches `min_free_bytes`; null\nwhen the primary storage is not a disk."
+          },
+          "cameras": {
+            "items": {
+              "$ref": "#/components/schemas/CameraFootage"
+            },
+            "type": "array",
+            "description": "Every camera, ordered by name."
+          }
+        },
+        "type": "object",
+        "required": [
+          "disks",
+          "cameras"
+        ],
+        "description": "Disk space, and each camera's footage against its quota."
       },
       "BuildIdentity": {
         "properties": {

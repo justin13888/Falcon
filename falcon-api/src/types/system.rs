@@ -1,11 +1,13 @@
-//! The caller, the build, the audit log and network discovery.
+//! The caller, the build, camera and storage health, the audit log and
+//! network discovery.
 
-use falcon_core::BuildInfo;
+use falcon_core::{BuildInfo, CameraSnapshot};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::CameraState;
 use crate::discovery::DiscoveredDeviceInfo;
 
 /// A component's health.
@@ -48,6 +50,179 @@ impl From<BuildInfo> for BuildIdentity {
             source_url: b.source_url.to_owned(),
         }
     }
+}
+
+/// What one camera is doing right now. Every measurement is null while this
+/// server is not running the camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct CameraHealth {
+    pub camera_id: Uuid,
+    pub name: String,
+    pub state: CameraState,
+    pub state_detail: Option<String>,
+    /// When measuring began: the server's start, or the camera's last
+    /// settings change.
+    pub measured_since: Option<Timestamp>,
+    /// Bits per second of the main stream's video and audio, averaged over
+    /// 10 seconds; null while the camera is not connected.
+    pub bitrate_bps: Option<f64>,
+    /// Video frames per second of the main stream, averaged like
+    /// `bitrate_bps`.
+    pub fps: Option<f64>,
+    pub gaps: Option<CameraGaps>,
+    /// End of the newest footage recorded since `measured_since`.
+    pub last_footage_at: Option<Timestamp>,
+    /// From a frame's arrival to the end of its decode for analysis, over
+    /// the last minute; null when none was decoded.
+    pub decoder_lag: Option<Latency>,
+    /// From handing a frame to object detection to its result, over the
+    /// last minute; null when none was inferred, as in a still scene.
+    pub inference_latency: Option<Latency>,
+}
+
+impl CameraHealth {
+    pub(crate) fn new(camera: falcon_db::Camera, measured: Option<CameraSnapshot>) -> Self {
+        let measured = measured.as_ref();
+        let stream = measured.and_then(|m| m.stream);
+        Self {
+            camera_id: camera.id.as_uuid(),
+            name: camera.name,
+            state: camera.state.into(),
+            state_detail: camera.state_detail,
+            measured_since: measured.map(|m| m.since),
+            bitrate_bps: stream.map(|s| s.bits_per_second),
+            fps: stream.map(|s| s.frames_per_second),
+            gaps: measured.map(|m| m.gaps.into()),
+            last_footage_at: measured.and_then(|m| m.last_footage_at),
+            decoder_lag: measured.and_then(|m| m.decoder_lag).map(Latency::from),
+            inference_latency: measured
+                .and_then(|m| m.inference_latency)
+                .map(Latency::from),
+        }
+    }
+}
+
+/// Holes of more than a second in a camera's recorded footage, over the 24
+/// hours after each ended and never before `measured_since`. Up to 30
+/// seconds from `measured_since` to the first footage is connecting, not a
+/// gap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct CameraGaps {
+    pub count: u32,
+    pub total_seconds: f64,
+    /// Nothing has been recorded for over 30 seconds: the last gap counted
+    /// has not ended.
+    pub ongoing: bool,
+}
+
+impl From<falcon_core::GapSummary> for CameraGaps {
+    fn from(g: falcon_core::GapSummary) -> Self {
+        Self {
+            count: g.count,
+            total_seconds: g.total.as_secs_f64(),
+            ongoing: g.open,
+        }
+    }
+}
+
+/// A latency's mean and 95th percentile.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct Latency {
+    pub mean_seconds: f64,
+    pub p95_seconds: f64,
+}
+
+impl From<falcon_core::LatencySummary> for Latency {
+    fn from(l: falcon_core::LatencySummary) -> Self {
+        Self {
+            mean_seconds: l.mean.as_secs_f64(),
+            p95_seconds: l.p95.as_secs_f64(),
+        }
+    }
+}
+
+/// Disk space, and each camera's footage against its quota.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct StorageHealth {
+    /// Every filesystem storage root, sampled once a minute; empty when all
+    /// footage goes to object storage.
+    pub disks: Vec<StorageDisk>,
+    /// Free space (`storage.disk_min_free_bytes`) below which the oldest
+    /// footage is evicted, or, with `storage.disk_evict_enabled` off, the
+    /// disk goes on filling; null without a disk.
+    pub min_free_bytes: Option<u64>,
+    /// When the primary disk's free space reaches `min_free_bytes`; null
+    /// when the primary storage is not a disk.
+    pub disk_forecast: Option<StorageForecast>,
+    /// Every camera, ordered by name.
+    pub cameras: Vec<CameraFootage>,
+}
+
+/// One filesystem storage root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct StorageDisk {
+    pub path: String,
+    /// Null, with `error` set, when the disk could not be read.
+    pub total_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl From<falcon_storage::DiskUsage> for StorageDisk {
+    fn from(d: falcon_storage::DiskUsage) -> Self {
+        let space = d.space.as_ref().ok();
+        Self {
+            path: d.root.display().to_string(),
+            total_bytes: space.map(|s| s.total_bytes),
+            available_bytes: space.map(|s| s.available_bytes),
+            error: d.space.err(),
+        }
+    }
+}
+
+/// One camera's footage and its quota.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct CameraFootage {
+    pub camera_id: Uuid,
+    pub name: String,
+    /// Footage retention decided to keep. The latest quarter of an hour or
+    /// so is not decided yet and not counted, except for a camera whose
+    /// recording settings cannot be read: retention skips it, so all its
+    /// footage stays and is counted.
+    pub kept_bytes: u64,
+    /// Null when the camera has no quota.
+    pub quota_bytes: Option<u64>,
+    /// Footage kept a day, measured over the last one. Null until the
+    /// camera has about two hours of history, and where the footage still
+    /// held does not reach back over that day: deleting it, for the quota
+    /// or for disk space, may have taken part of what was recorded.
+    pub bytes_per_day: Option<f64>,
+    /// When `kept_bytes` reaches `quota_bytes`; null without a quota.
+    pub quota_forecast: Option<StorageForecast>,
+}
+
+/// Where storage is heading at the last day's rate, under the retention
+/// windows in force now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct StorageForecast {
+    pub outcome: ForecastOutcome,
+    /// Set when `outcome` is `fills`.
+    pub fills_at: Option<Timestamp>,
+}
+
+/// Whether storage reaches its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastOutcome {
+    /// `bytes_per_day` is null, so there is nothing to forecast from.
+    Unknown,
+    /// Not within a year: old footage expires as fast as new is recorded.
+    Stable,
+    /// At `fills_at`.
+    Fills,
+    /// Already. The oldest footage is deleted to stay within it, except on
+    /// a disk with `storage.disk_evict_enabled` off, which goes on filling.
+    Full,
 }
 
 /// One administrative action, recorded when it committed.

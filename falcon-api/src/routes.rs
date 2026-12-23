@@ -196,6 +196,10 @@ pub(crate) fn router() -> Router<Api> {
                     camera_groups::delete_camera_group,
                     users::get_user_camera_groups,
                     users::set_user_camera_groups,
+                ])
+                .mount(kynos::routes![
+                    system::camera_health,
+                    system::storage_health
                 ]),
         )
         .mount(kynos::routes![system::version])

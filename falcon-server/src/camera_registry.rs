@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use falcon_core::{
-    CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
-    RecordingCursors, await_with_timeout,
+    CameraConfig, CameraId, CameraStats, Clock, EventBus, GracefulShutdown, HealthSignal,
+    IngestConfig, RecordingCursors, await_with_timeout,
 };
 use falcon_db::Repositories;
 use falcon_ingest::KeyframeBroadcaster;
@@ -92,6 +92,9 @@ pub(crate) struct CameraRegistryDeps {
     /// read from it to stamp `recording_id`/`segment_id` on their events.
     /// One map for the whole process, cloned to both sides.
     pub recording_cursors: RecordingCursors,
+    /// Per-camera measurements behind the health API (adr/0060): `start`
+    /// begins a meter the chain writes to, `stop` ends it.
+    pub stats: CameraStats,
 }
 
 /// A running camera's handles: its chain token (a child of the generation's
@@ -170,6 +173,7 @@ impl CameraRegistry {
         }
         self.deps.hls_registry.register(assembler.clone());
 
+        let meter = self.deps.stats.track(cfg.id);
         let token = self.deps.shutdown.child_token();
         let mut tasks = Vec::new();
 
@@ -245,7 +249,8 @@ impl CameraRegistry {
             // Parts go straight to this camera's assembler, in memory: the
             // live edge serves them while the segment they belong to is
             // still being recorded ([stream/hls] `EXT-X-PART`).
-            .with_parts(assembler.clone()),
+            .with_parts(assembler.clone())
+            .with_meter(meter.clone()),
         );
 
         let supervisor = CameraSupervisor::new(
@@ -258,7 +263,8 @@ impl CameraRegistry {
             self.deps.repos.cameras.clone(),
             self.deps.event_bus.clone(),
             self.deps.clock.clone(),
-        );
+        )
+        .with_meter(meter.clone());
 
         // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
         // motion-mode camera's keyframes feed the decode pump, since
@@ -289,9 +295,14 @@ impl CameraRegistry {
                 .as_ref()
                 .filter(|_| plan.source == AnalysisSource::MainKeyframes)
                 .map(|b| b.subscribe());
-            for (name, factory) in
-                rig.camera_tasks(cfg, substream, keyframes, motion.device.clone(), &token)
-            {
+            for (name, factory) in rig.camera_tasks(
+                cfg,
+                substream,
+                keyframes,
+                motion.device.clone(),
+                &meter,
+                &token,
+            ) {
                 tasks.push(spawn_chain(name, token.clone(), factory));
             }
         }
@@ -426,6 +437,7 @@ impl CameraRegistry {
         }
         self.deps.hls_registry.deregister(id);
         self.deps.motion_gates.remove(id);
+        self.deps.stats.forget(id);
         // CV-side per-camera state (scheduler + audio analyzer maps, shared
         // `cv:camera:{id}` health entry) is forgotten with the chain
         // ([cv/pipeline] camera removal). A rebuild re-creates it lazily
@@ -514,6 +526,7 @@ pub(crate) fn test_registry(
         audio_frames: None,
         cv_cleanup: Arc::default(),
         recording_cursors: RecordingCursors::new(),
+        stats: CameraStats::new(),
     })
 }
 
@@ -610,6 +623,42 @@ mod tests {
             !shutdown.is_shutting_down(),
             "camera lifecycle must not trip process shutdown"
         );
+    }
+
+    /// adr/0060: a running chain reports its stream's rate and its footage,
+    /// and stops being reported once it stops.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_camera_is_measured_until_it_stops() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let id = CameraId::new();
+        infra
+            .insert_camera_row(&testkit::camera_row(id, "measured"))
+            .await
+            .unwrap();
+        assert!(registry.deps.stats.snapshot(id).is_none());
+        registry
+            .start(&fast_camera(id, "measured"), 1)
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = registry.deps.stats.snapshot(id).unwrap();
+            if let (Some(rate), Some(_)) = (snapshot.stream, snapshot.last_footage_at)
+                && rate.frames_per_second > 0.0
+                && rate.bits_per_second > 0.0
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never measured: {snapshot:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        registry.stop(id).await;
+        assert!(registry.deps.stats.snapshot(id).is_none());
     }
 
     /// S70: a removed camera stops cleanly — tasks join, the HLS assembler

@@ -1090,6 +1090,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/camera-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lists what each camera the caller may see is doing right now, ordered by name.
+         * @description Measurements are this server's, in memory, and start again when it does
+         *     or when a camera's settings change: `measured_since` says when. A camera
+         *     this server is not running has none.
+         */
+        get: operations["camera_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/storage-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reads disk space, each camera's footage against its quota, and when either is forecast to run out.
+         * @description Forecasts take the last day's growth and the retention windows in force
+         *     now. Admin-only: it names host paths and counts every camera's footage.
+         *     It reads the whole footage index, so poll it slowly.
+         */
+        get: operations["storage_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -2498,6 +2542,155 @@ export interface components {
          */
         CameraGroupGrants: {
             group_ids: string[];
+        };
+        /**
+         * @description Holes of more than a second in a camera's recorded footage, over the 24
+         *     hours after each ended and never before `measured_since`. Up to 30
+         *     seconds from `measured_since` to the first footage is connecting, not a
+         *     gap.
+         */
+        CameraGaps: {
+            /** Format: uint32 */
+            count: number;
+            /** Format: double */
+            total_seconds: number;
+            /**
+             * @description Nothing has been recorded for over 30 seconds: the last gap counted
+             *     has not ended.
+             */
+            ongoing: boolean;
+        };
+        /** @description A latency's mean and 95th percentile. */
+        Latency: {
+            /** Format: double */
+            mean_seconds: number;
+            /** Format: double */
+            p95_seconds: number;
+        };
+        /**
+         * @description What one camera is doing right now. Every measurement is null while this
+         *     server is not running the camera.
+         */
+        CameraHealth: {
+            /** Format: uuid */
+            camera_id: string;
+            name: string;
+            state: components["schemas"]["CameraState"];
+            state_detail?: string | null;
+            /**
+             * Format: date-time
+             * @description When measuring began: the server's start, or the camera's last
+             *     settings change.
+             */
+            measured_since?: string | null;
+            /**
+             * Format: double
+             * @description Bits per second of the main stream's video and audio, averaged over
+             *     10 seconds; null while the camera is not connected.
+             */
+            bitrate_bps?: number | null;
+            /**
+             * Format: double
+             * @description Video frames per second of the main stream, averaged like
+             *     `bitrate_bps`.
+             */
+            fps?: number | null;
+            gaps?: components["schemas"]["CameraGaps"] | null;
+            /**
+             * Format: date-time
+             * @description End of the newest footage recorded since `measured_since`.
+             */
+            last_footage_at?: string | null;
+            /**
+             * @description From a frame's arrival to the end of its decode for analysis, over
+             *     the last minute; null when none was decoded.
+             */
+            decoder_lag?: components["schemas"]["Latency"] | null;
+            /**
+             * @description From handing a frame to object detection to its result, over the
+             *     last minute; null when none was inferred, as in a still scene.
+             */
+            inference_latency?: components["schemas"]["Latency"] | null;
+        };
+        /** @description One filesystem storage root. */
+        StorageDisk: {
+            path: string;
+            /**
+             * Format: uint64
+             * @description Null, with `error` set, when the disk could not be read.
+             */
+            total_bytes?: number | null;
+            /** Format: uint64 */
+            available_bytes?: number | null;
+            error?: string | null;
+        };
+        /**
+         * @description Whether storage reaches its limit.
+         * @enum {string}
+         */
+        ForecastOutcome: "unknown" | "stable" | "fills" | "full";
+        /**
+         * @description Where storage is heading at the last day's rate, under the retention
+         *     windows in force now.
+         */
+        StorageForecast: {
+            outcome: components["schemas"]["ForecastOutcome"];
+            /**
+             * Format: date-time
+             * @description Set when `outcome` is `fills`.
+             */
+            fills_at?: string | null;
+        };
+        /** @description One camera's footage and its quota. */
+        CameraFootage: {
+            /** Format: uuid */
+            camera_id: string;
+            name: string;
+            /**
+             * Format: uint64
+             * @description Footage retention decided to keep. The latest quarter of an hour or
+             *     so is not decided yet and not counted, except for a camera whose
+             *     recording settings cannot be read: retention skips it, so all its
+             *     footage stays and is counted.
+             */
+            kept_bytes: number;
+            /**
+             * Format: uint64
+             * @description Null when the camera has no quota.
+             */
+            quota_bytes?: number | null;
+            /**
+             * Format: double
+             * @description Footage kept a day, measured over the last one. Null until the
+             *     camera has about two hours of history, and where the footage still
+             *     held does not reach back over that day: deleting it, for the quota
+             *     or for disk space, may have taken part of what was recorded.
+             */
+            bytes_per_day?: number | null;
+            /** @description When `kept_bytes` reaches `quota_bytes`; null without a quota. */
+            quota_forecast?: components["schemas"]["StorageForecast"] | null;
+        };
+        /** @description Disk space, and each camera's footage against its quota. */
+        StorageHealth: {
+            /**
+             * @description Every filesystem storage root, sampled once a minute; empty when all
+             *     footage goes to object storage.
+             */
+            disks: components["schemas"]["StorageDisk"][];
+            /**
+             * Format: uint64
+             * @description Free space (`storage.disk_min_free_bytes`) below which the oldest
+             *     footage is evicted, or, with `storage.disk_evict_enabled` off, the
+             *     disk goes on filling; null without a disk.
+             */
+            min_free_bytes?: number | null;
+            /**
+             * @description When the primary disk's free space reaches `min_free_bytes`; null
+             *     when the primary storage is not a disk.
+             */
+            disk_forecast?: components["schemas"]["StorageForecast"] | null;
+            /** @description Every camera, ordered by name. */
+            cameras: components["schemas"]["CameraFootage"][];
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -15260,6 +15453,275 @@ export interface operations {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/unprocessable";
                     });
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    camera_health: {
+        parameters: {
+            query?: {
+                /** @description Rows to return: 50 when absent, at most 500. */
+                limit?: number;
+                /** @description Rows to skip: 0 when absent. */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CameraHealth"][];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    storage_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageHealth"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
                 };
             };
             /** @description Internal error */

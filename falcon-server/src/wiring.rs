@@ -201,6 +201,7 @@ pub(crate) async fn run_server(
         journal_feed: &journal_feed,
         exports: &exports,
         alerts: &alert_engine,
+        disk_monitor: &disk_monitor,
         reloads: &reloads,
         shutdown: &shutdown,
     };
