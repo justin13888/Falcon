@@ -9,10 +9,10 @@
 //! [`InferenceScheduler`]; while that request is out, later frames still
 //! update the motion background but are not inferred, so a saturated pool
 //! costs this camera analysis rate, never memory. Each result updates the
-//! tracker; every confirmed track seen, bar a stationary one that was only
-//! re-checked (adr/0058), joins the camera's review item with the zones it
-//! counts in (adr/0038), a newly confirmed track becomes one detection event
-//! under that item, and a confirmed `person` track is handed to the face
+//! tracker; every confirmed track matched is offered to the camera's review
+//! item with the zones it counts in (adr/0038), which leaves out a stationary
+//! one that was only re-checked (adr/0058), a newly confirmed track becomes
+//! one detection event under that item, and a confirmed `person` track is handed to the face
 //! stack, cropped, until it is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
@@ -304,17 +304,19 @@ impl CameraAnalyzer {
         let events = state
             .tracker
             .update(pts, &outcome.covered, &outcome.detections);
-        // Every confirmed object active in this frame joins the camera's
-        // review item, with the zones it counts in (adr/0038). This runs
-        // before newly confirmed tracks are reported, so their detections
-        // name the item.
+        // Every confirmed object matched in this frame has its zones
+        // evaluated, active or not: a still one keeps loitering (adr/0038).
+        // This runs before newly confirmed tracks are reported, so their
+        // detections name the item they join.
         let (width, height) = (inflight.frame.width(), inflight.frame.height());
         let seen: Vec<SeenObject> = state
             .tracker
-            .active(pts, &inflight.motion)
-            .map(|t| SeenObject {
+            .sightings(pts, &inflight.motion)
+            .map(|(t, active)| SeenObject {
+                track_id: t.id,
                 label: t.label.clone(),
                 zones: state.zones.evaluate(t, width, height, pts),
+                active,
             })
             .collect();
         let (recording_id, segment_id) = state.emitter.footage(&self.outputs);
@@ -342,6 +344,7 @@ impl CameraAnalyzer {
                 TrackEvent::Lost(track) => {
                     state.face_attempts.remove(&track.id);
                     state.zones.forget(track.id);
+                    state.review.forget(track.id);
                 }
             }
         }

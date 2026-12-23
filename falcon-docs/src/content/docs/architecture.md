@@ -173,7 +173,8 @@ tracked objects and motion
 [ADR 0058](/developer/decisions/0058-detector-regions-from-tracks-and-motion-gated-on/)).
 An object is reported once the median of its latest scores reaches
 `detection.confidence_threshold`; one that stops moving is only re-checked
-now and then, which does not hold its review item open.
+now and then, which does not hold its review item open but still raises an
+alert once it has loitered in a zone for long enough.
 
 ### The event bus
 

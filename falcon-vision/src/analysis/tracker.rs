@@ -11,8 +11,8 @@
 //! What this tracker adds for region-gated inference is **coverage**:
 //! inference only runs on regions, so a track is only counted as missed when
 //! a region that was inferred covers it. The tracker also says where to look
-//! ([`Tracker::looks`]): at every object still moving or not yet confirmed,
-//! and now and then at one that has settled. A parked car stays one live
+//! ([`Tracker::looks`]): at every object still moving, and now and then at one
+//! that has settled, confirmed or not. A parked car stays one live
 //! track, neither inferred on every frame nor lost and re-detected as a new
 //! event the next time something moves near it.
 
@@ -47,8 +47,8 @@ pub struct TrackerConfig {
     pub max_age: Duration,
     /// IoU with where it settled at which a track has not moved.
     pub stationary_iou: f32,
-    /// Matches in a row without moving after which a confirmed track is
-    /// stationary.
+    /// Matches in a row without moving after which a track is stationary,
+    /// confirmed or not.
     pub stationary_hits: u32,
     /// Frames a stationary track goes unobserved before it is re-checked.
     pub recheck_frames: u32,
@@ -119,6 +119,8 @@ struct History {
     still_hits: u32,
     /// Frames since a region that was inferred covered it.
     unobserved: u32,
+    /// The frame that confirmed the track.
+    confirmed_at: Option<Duration>,
 }
 
 impl History {
@@ -128,6 +130,7 @@ impl History {
             settled: det.bbox,
             still_hits: 0,
             unobserved: 0,
+            confirmed_at: None,
         }
     }
 
@@ -188,13 +191,13 @@ impl Tracker {
         &self.tracks
     }
 
-    /// Whether a confirmed track has stopped moving.
+    /// Whether a track has stopped moving. One not confirmed can too, or a
+    /// still object that never scores well enough would be looked for on
+    /// every frame.
     fn is_stationary(&self, track: &Track) -> bool {
-        track.confirmed
-            && self
-                .histories
-                .get(&track.id)
-                .is_some_and(|h| h.still_hits >= self.config.stationary_hits)
+        self.histories
+            .get(&track.id)
+            .is_some_and(|h| h.still_hits >= self.config.stationary_hits)
     }
 
     /// Where to look for the tracked objects in the next frame, given where
@@ -222,19 +225,25 @@ impl Tracker {
         looks
     }
 
-    /// The confirmed tracks matched at `pts` that show activity, given where
-    /// that frame had `motion`: a stationary object that nothing moved over
-    /// was only re-checked, which is no activity (adr/0058).
-    pub(crate) fn active<'a>(
+    /// The confirmed tracks matched at `pts`, each with whether it shows
+    /// activity, given where that frame had `motion`. A stationary object
+    /// that nothing moved over was only re-checked, which is no activity,
+    /// except in the frame that confirms it (adr/0058).
+    pub(crate) fn sightings<'a>(
         &'a self,
         pts: Duration,
         motion: &'a [PixelRect],
-    ) -> impl Iterator<Item = &'a Track> {
-        self.tracks.iter().filter(move |t| {
-            t.confirmed
-                && t.last_seen == pts
-                && (!self.is_stationary(t) || motion.iter().any(|m| overlaps(m, &rect_of(&t.bbox))))
-        })
+    ) -> impl Iterator<Item = (&'a Track, bool)> {
+        self.tracks
+            .iter()
+            .filter(move |t| t.confirmed && t.last_seen == pts)
+            .map(move |t| {
+                let confirmed_at = self.histories.get(&t.id).and_then(|h| h.confirmed_at);
+                let active = confirmed_at == Some(pts)
+                    || !self.is_stationary(t)
+                    || motion.iter().any(|m| overlaps(m, &rect_of(&t.bbox)));
+                (t, active)
+            })
     }
 
     /// Fold one inference result into the tracks. `covered` are the regions
@@ -372,6 +381,7 @@ impl Tracker {
                 && history.median_score() >= self.config.high_confidence
             {
                 track.confirmed = true;
+                history.confirmed_at = Some(pts);
                 events.push(TrackEvent::Confirmed(track.clone()));
             }
         }

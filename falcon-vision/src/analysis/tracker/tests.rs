@@ -126,6 +126,11 @@ fn confirmation_waits_for_the_median_score() {
     );
 }
 
+/// How many confirmed tracks show activity in the frame at `pts`.
+fn active(t: &Tracker, pts: Duration, motion: &[PixelRect]) -> usize {
+    t.sightings(pts, motion).filter(|(_, a)| *a).count()
+}
+
 /// A tracker holding one confirmed, stationary car, after frame `at(11)`.
 fn parked(config: TrackerConfig) -> (Tracker, Detection) {
     let mut t = Tracker::new(config);
@@ -220,17 +225,18 @@ fn motion_over_a_stationary_object_looks_at_it_now() {
 fn a_rechecked_object_is_not_active() {
     let (mut t, car) = parked(TrackerConfig::default());
     t.update(at(20), &whole_frame(), &[car]);
-    assert_eq!(t.active(at(20), &[]).count(), 0);
-    assert_eq!(t.active(at(20), &[AWAY]).count(), 0);
-    assert_eq!(t.active(at(20), &[NEAR_CAR]).count(), 1);
+    assert_eq!(active(&t, at(20), &[]), 0);
+    assert_eq!(active(&t, at(20), &[AWAY]), 0);
+    assert_eq!(t.sightings(at(20), &[]).count(), 1, "matched all the same");
+    assert_eq!(active(&t, at(20), &[NEAR_CAR]), 1);
     assert_eq!(
-        t.active(at(19), &[NEAR_CAR]).count(),
+        active(&t, at(19), &[NEAR_CAR]),
         0,
         "matched in another frame"
     );
     let moved = det("car", 0.9, bbox(122.0, 100.0, 50.0));
     t.update(at(21), &whole_frame(), &[moved]);
-    assert_eq!(t.active(at(21), &[]).count(), 1);
+    assert_eq!(active(&t, at(21), &[]), 1);
 }
 
 /// adr/0047: an item opens with a confirmed object. One that stayed still
@@ -247,7 +253,7 @@ fn an_object_is_active_in_the_frame_that_confirms_it() {
             &whole_frame(),
             &[det("person", score, bbox(10.0, 10.0, 50.0))],
         );
-        frames.push((confirmed(&events), t.active(at(f), &[]).count()));
+        frames.push((confirmed(&events), active(&t, at(f), &[])));
     }
     let mut expected = vec![(0, 0); 14];
     expected[12] = (1, 1);
