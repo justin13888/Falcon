@@ -169,8 +169,10 @@ detections
    │
    ▼ (if face_enabled)
    9. FaceDetector::detect_faces → take(max_faces_per_frame)
+      → on the first face of a person: record a sighting, publish FaceSeenEvent
       → align_face (warp by the five landmarks) → FaceEmbedder::embed
       → FaceMatcher::match_face
+      → once enough frames agree (face.md): settle the sighting
       → FaceRepo::record_match THEN publish FaceMatchEvent ── falcon_cv_face_matches_total
 ```
 
@@ -405,7 +407,7 @@ will not decode degrades `cv:camera:{id}` once
 | `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:243`) |
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
 | `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | keyframe skipped by the codec gate (`note_unsupported_codec` — backend cannot decode the codec at all, D7; not a decode failure) |
-| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
+| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `face_sighting`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
 | `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | per-keyframe decode wall time (`decoder.rs` `TimedDecoder`) |
 | `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:320`) |

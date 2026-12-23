@@ -57,6 +57,8 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
 | `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
 | `GET /api/review/search`, `GET /api/review/summary`, `PUT`/`DELETE /api/review/{review_item_id}/reviewed` | main | `falcon-api/src/routes/review/search.rs` | `view`; granted cameras only | review items by what was in them; see [Review search](#review-search-adr0069) |
+| `GET /api/faces/sightings` | main | `falcon-api/src/routes/faces.rs` | `view`; granted cameras only | every face seen, by label; see [cv/face](../cv/face.md) |
+| `/api/faces/unassigned` | main | `falcon-api/src/routes/faces/unassigned.rs` | `admin` | faces kept to enroll people from; see [cv/face](../cv/face.md) |
 | `GET /api/cameras/{id}/activity` | main | `camera_activity` | `view`; granted cameras only | how much moved and what was active over a range; see [Motion activity](#motion-activity-adr0070) |
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
@@ -210,6 +212,7 @@ the item that grouped it. An item must pass every filter sent.
 | Filter | Passes |
 |---|---|
 | `camera_id`, `group_id`, `label`, `zone`, `identity_id` | any value of the parameter, repeated for several: `label=person&label=car` |
+| `face` | a face seen during the item has this label: `known`, `unknown` or `cant_tell`; repeats |
 | `min_score` | a label of the item scored at least this; with `label`, one of the labels named |
 | `severity`, `since`, `until`, `bookmarked`, `false_positive` | as `GET /api/review` |
 | `reviewed` | the caller's own mark, set with `PUT /api/review/{review_item_id}/reviewed` |
