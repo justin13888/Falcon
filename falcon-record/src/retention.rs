@@ -10,7 +10,7 @@ mod policies;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -38,6 +38,9 @@ const EVICTION_BATCH: u32 = 2;
 /// under extreme pressure; the next tick continues. Sixteen chunks a minute
 /// outpaces the footage eight cameras write.
 const EVICTION_PASS_CAP: usize = 16;
+/// Chunks that may fail to delete before a pass gives up until the next
+/// tick: past this many it is the store that fails, not the chunks.
+const EVICTION_MAX_FAILURES: usize = 16;
 /// The shortest time a sealed chunk waits before it is tiered, so the
 /// review items around it, and its neighbours' motion marks, have been
 /// reported (adr/0044).
@@ -348,8 +351,12 @@ impl RetentionSweeper {
             .watermark_bytes
             .saturating_add(ev.config.hysteresis_bytes);
         let mut evicted = 0usize;
-        while evicted < EVICTION_PASS_CAP {
-            let batch = self.chunks.list_eviction_candidates(EVICTION_BATCH).await?;
+        // Listed first again, so each listing asks for as many more.
+        let mut failed = HashSet::new();
+        while evicted < EVICTION_PASS_CAP && failed.len() < EVICTION_MAX_FAILURES {
+            let limit = EVICTION_BATCH.saturating_add(u32::try_from(failed.len()).unwrap_or(0));
+            let mut batch = self.chunks.list_eviction_candidates(limit).await?;
+            batch.retain(|chunk| !failed.contains(&chunk.storage_key));
             if batch.is_empty() {
                 error!(
                     "disk below watermark but no evictable chunks remain \
@@ -368,6 +375,7 @@ impl RetentionSweeper {
                     Err(e) => {
                         warn!(error = %e, storage_key = %chunk.storage_key,
                             "failed to evict chunk; will retry");
+                        failed.insert(chunk.storage_key);
                         continue;
                     }
                 }
