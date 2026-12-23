@@ -219,7 +219,8 @@ pub(crate) fn router() -> Router<Api> {
                     review::search::summarize_review_items,
                     review::search::mark_review_item_reviewed,
                     review::search::clear_review_item_reviewed,
-                ]),
+                ])
+                .mount(kynos::routes![recordings::camera_activity,]),
         )
         .mount(kynos::routes![system::version])
 }

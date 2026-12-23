@@ -98,6 +98,56 @@ pub struct ReviewItemRow {
     pub false_positive_at: Option<Timestamp>,
 }
 
+/// What analysis saw of one camera in one bucket of time (adr/0070).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivityBucketRow {
+    pub camera_id: CameraId,
+    /// When the bucket starts: a multiple of [`Self::SECONDS`] since the
+    /// Unix epoch.
+    pub started_at: Timestamp,
+    /// The largest share of the unmasked frame that moved in any one frame,
+    /// 0 to 1.
+    pub motion_area: f32,
+    /// The labels of the objects active in it, sorted and unique.
+    pub labels: Vec<String>,
+}
+
+impl ActivityBucketRow {
+    /// How long a stored bucket is.
+    pub const SECONDS: u32 = 10;
+
+    /// The bucket `at` falls in, counted from the Unix epoch.
+    #[must_use]
+    pub fn index(at: Timestamp) -> i64 {
+        let bucket = i128::from(Self::SECONDS) * 1_000_000_000;
+        // A timestamp's seconds fit an `i64`, so a tenth of them do.
+        i64::try_from(at.as_nanosecond().div_euclid(bucket)).unwrap_or(i64::MAX)
+    }
+
+    /// The last bucket that starts before `end`: the one an exclusive end
+    /// closes.
+    #[must_use]
+    pub fn last_index(end: Timestamp) -> i64 {
+        let index = Self::index(end);
+        if Self::start(index) < end {
+            index
+        } else {
+            index - 1
+        }
+    }
+
+    /// When bucket `index` starts, held to the range of a timestamp.
+    #[must_use]
+    pub fn start(index: i64) -> Timestamp {
+        let second = index.saturating_mul(i64::from(Self::SECONDS));
+        Timestamp::from_second(second).unwrap_or(if index < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        })
+    }
+}
+
 /// What a still frame shows (adr/0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,4 +283,47 @@ pub struct FaceMatchRow {
     pub similarity: f32,
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// Buckets tile time: an instant is in the one it indexes and in no
+        /// other, on either side of the epoch.
+        #[test]
+        fn a_bucket_holds_the_instants_it_indexes(
+            second in -10_000_000_000i64..10_000_000_000,
+            nanosecond in 0i32..1_000_000_000,
+        ) {
+            let at = Timestamp::from_second(second).unwrap()
+                + jiff::SignedDuration::new(0, nanosecond);
+            let index = ActivityBucketRow::index(at);
+            prop_assert!(ActivityBucketRow::start(index) <= at);
+            prop_assert!(at < ActivityBucketRow::start(index + 1));
+        }
+
+        /// An exclusive end belongs to the bucket before it when it is on a
+        /// boundary, and to its own otherwise.
+        #[test]
+        fn an_exclusive_end_closes_the_bucket_before_it(index in -1_000_000i64..1_000_000) {
+            let start = ActivityBucketRow::start(index);
+            prop_assert_eq!(ActivityBucketRow::last_index(start), index - 1);
+            let inside = start + jiff::SignedDuration::from_nanos(1);
+            prop_assert_eq!(ActivityBucketRow::last_index(inside), index);
+        }
+    }
+
+    #[test]
+    fn the_ends_of_time_have_a_bucket() {
+        for at in [Timestamp::MIN, Timestamp::MAX] {
+            let index = ActivityBucketRow::index(at);
+            assert!(ActivityBucketRow::start(index) <= at);
+            assert!(at <= ActivityBucketRow::start(index + 1));
+        }
+    }
 }

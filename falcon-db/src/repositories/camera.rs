@@ -281,6 +281,12 @@ impl CameraRepo for SqlxCameraRepo {
                     },
                     _ => DbError::Sqlx(e),
                 })?;
+            // The cascade took its chunks, and the activity rows live only as
+            // long as those do (adr/0070).
+            sqlx::query("DELETE FROM activity_buckets WHERE camera_id = $1")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
         });
         Ok(())

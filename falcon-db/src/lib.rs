@@ -13,6 +13,7 @@ mod types;
 
 pub use error::DbError;
 pub use pool::{Backend, Pool};
+pub use repositories::{ActivityRepo, SqlxActivityRepo};
 pub use repositories::{
     AdminGuarded, AlertChannelRepo, AlertNotificationRepo, AlertOutboxRepo, AlertRuleRepo,
     ArmingRepo, SqlxAlertChannelRepo, SqlxAlertNotificationRepo, SqlxAlertOutboxRepo,
@@ -45,6 +46,8 @@ pub use types::{
     parse_camera_db_state,
 };
 
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockActivityRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::MockCameraGroupRepo;
 #[cfg(any(test, feature = "mocks"))]

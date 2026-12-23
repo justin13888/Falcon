@@ -1,9 +1,10 @@
-//! Recordings, their segments, and a camera's playback timeline.
+//! Recordings, their segments, a camera's playback timeline and its
+//! motion-activity series.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use falcon_core::{CameraId, RecordingId};
+use falcon_core::{ActivityBucketRow, CameraId, RecordingId};
 use falcon_db::{Segment as DbSegment, SegmentWindow};
 use jiff::{SignedDuration, Timestamp};
 use kynos::prelude::*;
@@ -16,7 +17,8 @@ use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Caller, View, principal};
 use crate::types::{
-    PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, Segment,
+    ActivityBucket, ActivitySeries, PlaybackGap, PlaybackRecording, PlaybackSegment,
+    PlaybackTimeline, Recording, Segment,
 };
 
 /// What `/recordings/{recording_id}` captures.
@@ -36,6 +38,54 @@ pub(crate) struct TimelineQuery {
     pub limit: Option<u32>,
     /// Segments to skip: 0 when absent.
     pub offset: Option<u32>,
+}
+
+/// The range and resolution of an activity series.
+#[derive(Debug, Schema, QueryParams)]
+pub(crate) struct ActivityQuery {
+    /// Start of the range, inclusive.
+    pub from: Timestamp,
+    /// End of the range, exclusive; after `from`.
+    pub to: Timestamp,
+    /// Seconds each bucket covers, rounded up to a multiple of 10. When
+    /// absent, the finest that needs no more than about 1000 buckets. One
+    /// that needs more than 5000 is refused.
+    pub resolution: Option<u32>,
+}
+
+/// Buckets an activity series aims for when no resolution is requested:
+/// about one for each pixel across a screen.
+const DEFAULT_ACTIVITY_BUCKETS: i64 = 1000;
+/// The most buckets an activity series returns.
+const MAX_ACTIVITY_BUCKETS: i64 = 5000;
+
+/// How many stored buckets each returned one covers, for `[from, to)` at
+/// `resolution` seconds.
+fn activity_width(
+    from: Timestamp,
+    to: Timestamp,
+    resolution: Option<u32>,
+) -> Result<u32, ApiError> {
+    if from >= to {
+        return Err(ApiError::BadRequest(
+            "invalid range: from must be before to".into(),
+        ));
+    }
+    let first = ActivityBucketRow::index(from);
+    let last = ActivityBucketRow::last_index(to);
+    let width = match resolution {
+        Some(seconds) => seconds.div_ceil(ActivityBucketRow::SECONDS).max(1),
+        // At least one bucket in all of time, so this fits.
+        None => u32::try_from((last - first) / DEFAULT_ACTIVITY_BUCKETS + 1).unwrap_or(u32::MAX),
+    };
+    let returned = last.div_euclid(i64::from(width)) - first.div_euclid(i64::from(width)) + 1;
+    if returned > MAX_ACTIVITY_BUCKETS {
+        return Err(ApiError::BadRequest(format!(
+            "resolution too fine: the range takes {returned} buckets and at most \
+             {MAX_ACTIVITY_BUCKETS} are returned"
+        )));
+    }
+    Ok(width)
 }
 
 /// A hole must be longer than this to become a [`PlaybackGap`], absorbing
@@ -250,6 +300,37 @@ pub(crate) async fn playback_timeline(
     }))
 }
 
+/// How much moved, and which objects were active, over `[from, to)`: each
+/// bucket holds the most activity in it, so a coarse series hides nothing.
+/// Use `/timeline` for the footage itself.
+#[kynos::get("/cameras/{camera_id}/activity")]
+pub(crate) async fn camera_activity(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Json<ActivitySeries>, ApiError> {
+    require_camera(&principal(caller.into_inner()), path.camera_id.into())?;
+    let ActivityQuery {
+        from,
+        to,
+        resolution,
+    } = query;
+    let width = activity_width(from, to, resolution)?;
+    let rows = api
+        .repositories
+        .activity
+        .series(path.camera_id.into(), from, to, width)
+        .await?;
+    Ok(Json(ActivitySeries {
+        camera_id: path.camera_id,
+        from,
+        to,
+        bucket_seconds: u64::from(width) * u64::from(ActivityBucketRow::SECONDS),
+        buckets: rows.into_iter().map(ActivityBucket::from).collect(),
+    }))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -282,6 +363,32 @@ mod tests {
         }
         let end = segment_end(&seg(start, 2.5));
         assert_eq!(end.duration_since(start), SignedDuration::from_millis(2500));
+    }
+
+    #[test]
+    fn a_resolution_rounds_up_and_defaults_to_about_a_thousand_buckets() {
+        let from = ActivityBucketRow::start(180_000_000);
+        let to = |seconds| from + SignedDuration::from_secs(seconds);
+        for (seconds, resolution, width) in [
+            (60, Some(0), 1),
+            (60, Some(10), 1),
+            (60, Some(11), 2),
+            (60, Some(3600), 360),
+            (60, None, 1),
+            (10_000, None, 1),
+            (10_001, None, 2),
+            (86_400, None, 9),
+            (50_000, Some(1), 1),
+        ] {
+            assert_eq!(
+                activity_width(from, to(seconds), resolution).unwrap(),
+                width,
+                "{seconds} s at {resolution:?}"
+            );
+        }
+        assert!(activity_width(from, to(50_001), Some(1)).is_err());
+        assert!(activity_width(from, from, None).is_err());
+        activity_width(Timestamp::MIN, Timestamp::MAX, None).unwrap();
     }
 
     #[test]

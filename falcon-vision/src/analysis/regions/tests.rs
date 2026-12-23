@@ -272,6 +272,57 @@ fn a_person_filling_a_small_unmasked_view_is_motion() {
     assert_eq!(c.detector.lightswitch_resets(), 0);
 }
 
+/// The motion area is the share of what can be seen that moved: masking half
+/// the frame doubles it, and two objects far apart add up without the gap
+/// between them.
+#[test]
+fn the_motion_area_is_the_moving_share_of_the_unmasked_frame() {
+    let area = |masked: Option<Vec<bool>>, squares: &[(u32, u32, u32)]| {
+        let mut c = Camera::new(immediate());
+        c.masked = masked;
+        c.sees(&scene(60));
+        let luma = squares
+            .iter()
+            .fold(scene(60), |luma, s| with_square(luma, *s, 250));
+        c.sees(&luma);
+        c.detector.motion_area()
+    };
+    let one = area(None, &[(400, 100, 80)]);
+    let square = 80.0 * 80.0 / (W * H) as f32;
+    // Cells the square only touches count whole.
+    assert!((square..square * 2.0).contains(&one), "{one} of {square}");
+
+    let left: Vec<bool> = (0..W * H).map(|i| i % W < W / 2).collect();
+    let half = area(Some(left.clone()), &[(400, 100, 80)]);
+    assert!((half / one - 2.0).abs() < 0.1, "{half} against {one}");
+    assert!(area(Some(left), &[(100, 100, 80)]).abs() < f32::EPSILON);
+
+    let two = area(None, &[(400, 100, 80), (80, 100, 80)]);
+    assert!((two / one - 2.0).abs() < 0.2, "{two} against {one}");
+}
+
+/// What is not reported as motion is no activity: not the learning, not a
+/// light switched on, not a first frame of change; nor is it remembered.
+#[test]
+fn an_unreported_change_has_no_motion_area() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    let still = |c: &Camera| c.detector.motion_area().abs() < f32::EPSILON;
+    c.calibrate(&scene(60));
+    let walker = |i: u32| with_square(scene(60), (40 + i * 60, 160, 40), 250);
+    c.sees(&walker(0));
+    assert!(still(&c), "one frame of change");
+    c.sees(&walker(1));
+    assert!(!still(&c));
+    c.sees(&scene(60));
+    assert!(still(&c), "motion ended");
+    c.sees(&walker(2));
+    c.sees(&walker(3));
+    assert!(!still(&c));
+    c.sees(&scene(180));
+    assert_eq!(c.detector.lightswitch_resets(), 1);
+    assert!(still(&c), "a light switched on");
+}
+
 /// An object put down is reported for the static time and no longer, and
 /// something moving past it afterwards still is.
 #[test]

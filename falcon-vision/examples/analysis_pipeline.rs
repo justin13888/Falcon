@@ -35,10 +35,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow, DetectionSink, EventBus,
-    FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, HealthRegistry,
-    MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink, StillRow, StillStore,
-    WallClock, ZoneConfig,
+    ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow,
+    DetectionSink, EventBus, FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId,
+    FaceMatchRow, HealthRegistry, MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink,
+    StillRow, StillStore, WallClock, ZoneConfig,
 };
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
@@ -119,6 +119,15 @@ impl DetectionSink for PrintingSink {
         Ok(())
     }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
+        Ok(())
+    }
+    async fn record_activity(&self, row: &ActivityBucketRow) -> Result<(), PortError> {
+        println!(
+            "activity from {}: {:.1}% of the frame moved, {:?} active",
+            row.started_at,
+            row.motion_area * 100.0,
+            row.labels
+        );
         Ok(())
     }
 }

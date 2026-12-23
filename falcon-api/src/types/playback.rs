@@ -1,5 +1,6 @@
-//! Recordings, segments and the playback timeline.
+//! Recordings, segments, the playback timeline and the activity series.
 
+use falcon_core::ActivityBucketRow;
 use falcon_db::Segment as DbSegment;
 use jiff::Timestamp;
 use kynos::prelude::*;
@@ -136,4 +137,44 @@ pub struct PlaybackGap {
     pub from: Timestamp,
     pub to: Timestamp,
     pub duration_seconds: f64,
+}
+
+/// Where the activity is in a range of a camera's time, for drawing a heat
+/// strip along its timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct ActivitySeries {
+    pub camera_id: Uuid,
+    /// The requested range, echoed.
+    pub from: Timestamp,
+    pub to: Timestamp,
+    /// How long each bucket is: the requested resolution rounded up to a
+    /// multiple of 10, or the one chosen when none was requested.
+    pub bucket_seconds: u64,
+    /// The buckets with any part analysed, oldest first. One missing was not
+    /// analysed at all, or its footage is gone.
+    pub buckets: Vec<ActivityBucket>,
+}
+
+/// The most activity analysis saw in one bucket of time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct ActivityBucket {
+    /// When it starts: a multiple of `bucket_seconds` since the Unix epoch,
+    /// so the first may start before the range.
+    pub started_at: Timestamp,
+    /// The largest share of the unmasked frame that moved in any one frame,
+    /// 0 to 1. Motion a camera's own detector reports without saying where
+    /// is 1.
+    pub motion_area: f32,
+    /// The labels of the objects active in it, sorted.
+    pub labels: Vec<String>,
+}
+
+impl From<ActivityBucketRow> for ActivityBucket {
+    fn from(r: ActivityBucketRow) -> Self {
+        Self {
+            started_at: r.started_at,
+            motion_area: r.motion_area,
+            labels: r.labels,
+        }
+    }
 }
