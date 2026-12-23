@@ -9,7 +9,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use falcon_api::PROBLEM_BASE;
+use falcon_api::{AuthSettings, PROBLEM_BASE};
 use falcon_core::{
     CameraGroupId, CameraId, DetectionEventRow, EventId, FaceEnrollmentId, FaceIdentity,
     FaceIdentityId, FaceMatchRow, ReviewItemId, ReviewItemRow, ReviewSeverity,
@@ -17,7 +17,7 @@ use falcon_core::{
 use falcon_db::{CameraGroup, Role};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use support::{Harness, OPERATOR, VIEWER};
+use support::{Harness, OPERATOR, Options, VIEWER};
 
 fn item(camera_id: CameraId, at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
     ReviewItemRow {
@@ -572,5 +572,33 @@ async fn reviewed_is_each_users_own() {
         .send()
         .await
         .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+    h.client.assert_conformance();
+}
+
+/// Without authentication the caller has no account to keep a mark for:
+/// setting or clearing one is refused, and every item is unreviewed.
+#[tokio::test]
+async fn a_caller_without_an_account_has_no_reviewed_mark() {
+    let h = Harness::with(Options {
+        settings: AuthSettings {
+            enforced: false,
+            ..AuthSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let camera = h.camera("a").await;
+    let row = item(camera, Timestamp::now(), ReviewSeverity::Alert);
+    h.infra.repos.reviews.upsert(&row).await.unwrap();
+    let path = format!("/api/review/{}/reviewed", row.id);
+    for res in [
+        h.client.put(&path).bearer("anything").send().await,
+        h.client.delete(&path).bearer("anything").send().await,
+    ] {
+        res.assert_problem(403, &format!("{PROBLEM_BASE}forbidden"));
+    }
+    let all = [row.id.to_string()];
+    assert_eq!(search(&h, "anything", "reviewed=false").await, all);
+    assert!(search(&h, "anything", "reviewed=true").await.is_empty());
     h.client.assert_conformance();
 }
