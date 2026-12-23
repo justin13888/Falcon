@@ -54,9 +54,9 @@ lasted as long as the rule asks.
 |---|---|---|
 | `camera_offline` | a running camera delivered no video for `camera_offline_seconds` (`10`–`86400`, default 30), whatever the cause | video arrives |
 | `camera_online` | video arrives after an outage that long | |
-| `recording_gap` | a camera delivers video, and none of it was stored for 30 s | footage is stored |
+| `recording_gap` | a camera delivers video, and none of it was stored for 30 s | footage is stored, or the camera restarts |
 | `storage_failure` | a `storage:*` [health component](../core/event-bus.md) degrades, except the two of eviction | it recovers |
-| `footage_evicted` | a disk or quota limit deleted footage early ([stream/retention](../stream/retention.md)) | that limit's health recovers |
+| `footage_evicted` | a disk or quota limit deleted footage early ([stream/retention](../stream/retention.md)) | that limit's health recovers, or degrades anew after a settings change |
 | `replication_lag` | the oldest live operation a replica is owed is `replication_lag_seconds` old (`60`–`2592000`, default 3600); backfill does not count | it is under a minute old |
 
 - Faults raise alerts in every arming mode, `off` included, unless the rule

@@ -183,7 +183,8 @@ fn before(now: Timestamp, ago: Duration) -> Timestamp {
 struct Camera {
     /// When it was last running.
     seen_at: Timestamp,
-    /// When it was first seen to deliver since it was last silent.
+    /// When it was first seen to deliver since it was last silent or, if a
+    /// check saw that, restarting.
     delivering_since: Option<Timestamp>,
     outage: Option<Open>,
     gap: Option<Open>,
@@ -312,7 +313,10 @@ impl FaultMonitor {
                 .unwrap_or_default();
         }
         if delivery.last_frame_ago.is_none() {
-            // Just started: nothing is known of it yet.
+            // Just started: nothing is known of it yet, and what was known
+            // of its last run says nothing of this one's footage.
+            camera.delivering_since = None;
+            camera.gap = None;
             return Vec::new();
         }
 
@@ -327,8 +331,11 @@ impl FaultMonitor {
                 raised.extend(end);
             }
         }
-        // Nothing can have been stored of the time it was silent.
-        let from = *camera.delivering_since.get_or_insert(now);
+        // Nothing can have been stored of the time it was silent, and a
+        // camera that restarted since the last check, to deliver at once,
+        // knows only of the footage stored since.
+        let from =
+            (*camera.delivering_since.get_or_insert(now)).max(before(now, delivery.running_for));
         let stored_until = delivery.last_footage_at.map_or(from, |at| at.max(from));
         if between(stored_until, now) < GAP_AFTER {
             camera.gap = None;
@@ -416,7 +423,6 @@ impl FaultMonitor {
             status,
             detail,
         } = health;
-        let up = status == HealthStatus::Up;
         let mut state = self.state.lock().await;
         // Eviction is told of by what it deletes; its health says when an
         // occurrence of it is over.
@@ -427,12 +433,12 @@ impl FaultMonitor {
             _ => return Vec::new(),
         };
         if let Some(limit) = limit {
-            if up {
-                state.evictions.remove(&limit);
-            }
+            // Its health also degrades anew: a settings change replaces the
+            // sweeper, and one replaced mid-spell never reports recovery.
+            state.evictions.remove(&limit);
             return Vec::new();
         }
-        if up {
+        if status == HealthStatus::Up {
             state.stores.remove(&component);
             return Vec::new();
         }
