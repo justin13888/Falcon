@@ -75,9 +75,15 @@ async fn a_range_is_held_listed_and_released() {
     let other = hold_range(&h, back, ADMIN).await;
 
     assert_eq!(list(&h, "", VIEWER).await, [other.clone(), hold.clone()]);
-    assert_eq!(list(&h, "?limit=1&offset=1", VIEWER).await, [hold.clone()]);
+    assert_eq!(
+        list(&h, "?limit=1&offset=1", VIEWER).await,
+        std::slice::from_ref(&hold)
+    );
     let of_front = format!("?camera_id={front}");
-    assert_eq!(list(&h, &of_front, VIEWER).await, [hold.clone()]);
+    assert_eq!(
+        list(&h, &of_front, VIEWER).await,
+        std::slice::from_ref(&hold)
+    );
     let path = format!("/api/holds/{}", hold["id"].as_str().unwrap());
     let res = h.client.get(&path).bearer(VIEWER).send().await;
     res.assert_status(200);
@@ -255,7 +261,11 @@ async fn a_camera_with_held_footage_cannot_be_deleted() {
         .hold_export(export, range, "user:a", lease)
         .await
         .unwrap();
-    assert_eq!(list(&h, "", ADMIN).await, [hold.clone()], "not a person's");
+    assert_eq!(
+        list(&h, "", ADMIN).await,
+        std::slice::from_ref(&hold),
+        "not a person's"
+    );
 
     let path = format!("/api/cameras/{camera}");
     let delete = || h.client.delete(&path).bearer(ADMIN).send();
