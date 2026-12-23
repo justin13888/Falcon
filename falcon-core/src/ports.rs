@@ -15,9 +15,9 @@ use bytes::Bytes;
 
 use crate::records::{
     ActivityBucketRow, AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity,
-    FaceMatchRow, ReviewItemRow, StillRow,
+    FaceMatchRow, FaceSightingRow, ReviewItemRow, StillRow, UnassignedFace,
 };
-use crate::{CameraId, FaceIdentityId, ReviewItemId};
+use crate::{CameraId, FaceIdentityId, ReviewItemId, UnassignedFaceId};
 
 /// A failure inside a port's adapter, carried opaquely to the caller.
 ///
@@ -42,7 +42,8 @@ impl PortError {
 }
 
 /// Where the vision subsystem writes what it found: object detections,
-/// face matches, classified sound events and the motion-activity series.
+/// faces seen and matched, classified sound events and the motion-activity
+/// series.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait DetectionSink: Send + Sync + 'static {
@@ -50,6 +51,9 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn insert_detection(&self, row: &DetectionEventRow) -> Result<(), PortError>;
     /// Persist one face match.
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
+    /// Persist a face sighting, or the label a stored one settled on. A
+    /// settled label is never taken back, so writes may arrive out of order.
+    async fn record_face_sighting(&self, row: &FaceSightingRow) -> Result<(), PortError>;
     /// Persist one classified sound event.
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
     /// Persist one activity bucket (adr/0070), merging it into what is
@@ -85,6 +89,20 @@ pub trait StillStore: Send + Sync + 'static {
     async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError>;
     /// The JPEG of a stored still, or `None` when its object is gone.
     async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError>;
+}
+
+/// Where the faces of people not recognised are kept for a while (adr/0074):
+/// analysis stores them and the API shows them to administrators.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait FaceMemory: Send + Sync + 'static {
+    /// Keep `face` and the JPEG of its aligned crop, sealed. A failure keeps
+    /// nothing.
+    async fn remember(&self, face: &UnassignedFace, jpeg: Bytes) -> Result<(), PortError>;
+    /// Every face kept and not expired, newest first.
+    async fn list(&self) -> Result<Vec<UnassignedFace>, PortError>;
+    /// The JPEG of a face kept and not expired.
+    async fn thumbnail(&self, id: UnassignedFaceId) -> Result<Option<Bytes>, PortError>;
 }
 
 /// The enrolled faces the vision subsystem matches against.

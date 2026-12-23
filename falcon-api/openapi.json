@@ -33899,6 +33899,97 @@
         ],
         "description": "Footage of a camera deleted before its recording settings would have,\nbecause its store was filling up (adr/0066)."
       },
+      "FaceLabel": {
+        "type": "string",
+        "enum": [
+          "known",
+          "unknown",
+          "cant_tell"
+        ],
+        "description": "What is known about whose face was seen."
+      },
+      "FaceSighting": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "camera_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recording_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The footage it came from: a hint to resolve, never a guarantee the\nsegment still exists, since retention may have deleted it."
+          },
+          "segment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "review_item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The review item open when the face was first seen."
+          },
+          "label": {
+            "$ref": "#/components/schemas/FaceLabel"
+          },
+          "identity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Whose face it is, when `label` is `known`."
+          },
+          "identity_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "How sure the detector was that it is a face, 0 to 1."
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the face was first seen."
+          },
+          "bbox": {
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 4,
+            "description": "`[x_min, y_min, x_max, y_max]` in source-frame pixels."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "camera_id",
+          "label",
+          "confidence",
+          "occurred_at",
+          "bbox"
+        ],
+        "description": "A person whose face was seen, recognised or not. Recorded when the face\nis first seen, as `cant_tell`; the label is settled at most once."
+      },
       "StreamEvent": {
         "oneOf": [
           {
@@ -34056,6 +34147,24 @@
               "kind"
             ],
             "description": "A full store gave up some of a camera's footage early (adr/0066)."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceSighting"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "face_seen"
+              }
+            },
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "description": "A person's face was first seen, or its label was settled (adr/0074).\nThe sighting's id tells the two apart from another person's."
           }
         ],
         "description": "One event on `GET /api/events/stream`. `kind` is also the SSE `event`\nname, so a browser listener and a client parsing the data agree.",

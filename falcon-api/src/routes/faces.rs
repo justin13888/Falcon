@@ -158,7 +158,7 @@ pub(crate) async fn enroll_face(
         .collect();
     api.repositories
         .faces
-        .enroll(created.as_ref(), &enrollments)
+        .enroll(created.as_ref(), &enrollments, &[])
         .await?;
     refresh_matcher(&api, "enroll_face").await;
     record_audit(

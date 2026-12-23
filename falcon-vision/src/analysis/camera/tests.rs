@@ -8,8 +8,8 @@ use bytes::Bytes;
 use falcon_core::{
     ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats,
     DetectionEventRow, DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId,
-    FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId,
-    ReviewSeverity, ReviewSink, StillStore, WallClock,
+    FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, FaceSightingRow, PortError,
+    ReviewItemId, ReviewSeverity, ReviewSink, StillStore, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
@@ -69,6 +69,8 @@ impl BatchDetector for BrightPersonDetector {
 struct MemorySink {
     detections: Mutex<Vec<DetectionEventRow>>,
     faces: Mutex<Vec<FaceMatchRow>>,
+    /// Every face sighting written, in order.
+    sightings: Mutex<Vec<FaceSightingRow>>,
     /// Review items by id, as the last upsert left them.
     reviews: Mutex<Vec<ReviewItemRow>>,
     /// Upserts to fail before the sink starts accepting them.
@@ -125,6 +127,10 @@ impl DetectionSink for MemorySink {
     }
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError> {
         self.faces.lock().push(row.clone());
+        Ok(())
+    }
+    async fn record_face_sighting(&self, row: &FaceSightingRow) -> Result<(), PortError> {
+        self.sightings.lock().push(row.clone());
         Ok(())
     }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {

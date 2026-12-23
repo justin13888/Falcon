@@ -37,8 +37,8 @@ use bytes::Bytes;
 use falcon_core::{
     ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow,
     DetectionSink, EventBus, FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId,
-    FaceMatchRow, HealthRegistry, MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink,
-    StillRow, StillStore, WallClock, ZoneConfig,
+    FaceMatchRow, FaceSightingRow, HealthRegistry, MaskConfig, PortError, ReviewItemId,
+    ReviewItemRow, ReviewSink, StillRow, StillStore, WallClock, ZoneConfig,
 };
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
@@ -116,6 +116,9 @@ impl DetectionSink for PrintingSink {
         Ok(())
     }
     async fn record_face_match(&self, _row: &FaceMatchRow) -> Result<(), PortError> {
+        Ok(())
+    }
+    async fn record_face_sighting(&self, _row: &FaceSightingRow) -> Result<(), PortError> {
         Ok(())
     }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {

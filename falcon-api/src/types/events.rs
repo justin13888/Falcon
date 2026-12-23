@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::alerts::AlertNotification;
 use super::cameras::CameraState;
-use super::faces::FaceMatch;
+use super::faces::{FaceMatch, FaceSighting};
 use super::review::ReviewItem;
 use super::system::HealthStatus;
 
@@ -207,6 +207,12 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: FootageEvicted,
     },
+    /// A person's face was first seen, or its label was settled (adr/0074).
+    /// The sighting's id tells the two apart from another person's.
+    FaceSeen {
+        #[serde(flatten)]
+        event: FaceSighting,
+    },
 }
 
 impl StreamEvent {
@@ -223,6 +229,7 @@ impl StreamEvent {
             Self::ReviewItem { .. } => "review_item",
             Self::Alert { .. } => "alert",
             Self::FootageEvicted { .. } => "footage_evicted",
+            Self::FaceSeen { .. } => "face_seen",
         }
     }
 
@@ -247,6 +254,7 @@ impl StreamEvent {
             Self::ReviewItem { event } => Some(event.camera_id),
             Self::Alert { event } => event.camera_id,
             Self::FootageEvicted { event } => Some(event.camera_id),
+            Self::FaceSeen { event } => Some(event.camera_id),
             Self::SystemHealth { .. } => None,
         }
     }
@@ -314,6 +322,7 @@ impl StreamEvent {
                     at,
                 },
             },
+            EventPayload::FaceSeen(seen) => Self::FaceSeen { event: seen.into() },
             EventPayload::Lagged { .. } => return None,
         })
     }

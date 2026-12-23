@@ -31,6 +31,9 @@ pub use repositories::{
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
+pub use repositories::{
+    FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
+};
 pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
@@ -38,6 +41,7 @@ pub use repositories::{
 pub use repositories::{ReviewCursor, ReviewDay, ReviewedItem};
 pub use repositories::{SqlxStillRepo, StillFilter, StillRepo};
 pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
+pub use repositories::{SqlxUnassignedFaceRepo, UnassignedFaceRepo, UnassignedFaceRow};
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
     DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink,
@@ -67,3 +71,5 @@ pub use repositories::{
 pub use repositories::{
     MockDataKeyRepo, MockReplicationRepo, MockSettingsRepo, MockStillRepo, MockStoreIdentityRepo,
 };
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::{MockFaceSightingRepo, MockUnassignedFaceRepo};

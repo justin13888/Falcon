@@ -17,8 +17,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
-    StillId,
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, FaceSightingId, RecordingId, ReviewItemId,
+    SegmentId, StillId, UnassignedFaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +283,74 @@ pub struct FaceMatchRow {
     pub similarity: f32,
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
+}
+
+/// What is known about whose face was seen (adr/0074).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceLabel {
+    /// An enrolled person's, by several frames and none against.
+    Known,
+    /// Nobody enrolled, by as many.
+    Unknown,
+    /// Neither: too poor a view, too few frames or frames that disagree.
+    CantTell,
+}
+
+impl FaceLabel {
+    /// The stored and wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Known => "known",
+            Self::Unknown => "unknown",
+            Self::CantTell => "cant_tell",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "known" => Some(Self::Known),
+            "unknown" => Some(Self::Unknown),
+            "cant_tell" => Some(Self::CantTell),
+            _ => None,
+        }
+    }
+}
+
+/// One tracked person's face having been seen (adr/0074), recognised or
+/// not. It holds nothing the face could be recognised by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceSightingRow {
+    pub id: FaceSightingId,
+    pub camera_id: CameraId,
+    /// The footage being recorded when the face was first seen, as a hint
+    /// like a detection's.
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    /// The camera's review item open when the face was first seen, if any.
+    pub review_item_id: Option<ReviewItemId>,
+    /// When the face was first seen.
+    pub occurred_at: Timestamp,
+    pub label: FaceLabel,
+    /// Whose it is; `Some` exactly when `label` is [`FaceLabel::Known`].
+    pub identity_id: Option<FaceIdentityId>,
+    /// The detector's, that it is a face.
+    pub confidence: f32,
+    pub bbox: [f32; 4],
+}
+
+/// A face kept so that somebody may be enrolled from it later (adr/0074).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnassignedFace {
+    pub id: UnassignedFaceId,
+    /// The sighting it is the best view of.
+    pub sighting_id: FaceSightingId,
+    pub camera_id: CameraId,
+    pub seen_at: Timestamp,
+    pub embedding: Vec<f32>,
 }
 
 #[cfg(test)]

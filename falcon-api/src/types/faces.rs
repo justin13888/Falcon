@@ -1,6 +1,6 @@
 //! Enrolled faces and the matches against them.
 
-use falcon_core::{EventId, FaceMatchEvent};
+use falcon_core::{EventId, FaceMatchEvent, FaceSeenEvent};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,81 @@ impl FaceMatch {
             similarity: m.similarity,
             occurred_at,
             bbox: m.bbox,
+        }
+    }
+}
+
+/// What is known about whose face was seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceLabel {
+    /// An enrolled person's: several frames agree and none says otherwise.
+    Known,
+    /// Nobody enrolled, by as many frames.
+    Unknown,
+    /// Too poor a view, too few frames, or frames that disagree.
+    CantTell,
+}
+
+impl From<falcon_core::FaceLabel> for FaceLabel {
+    fn from(label: falcon_core::FaceLabel) -> Self {
+        match label {
+            falcon_core::FaceLabel::Known => Self::Known,
+            falcon_core::FaceLabel::Unknown => Self::Unknown,
+            falcon_core::FaceLabel::CantTell => Self::CantTell,
+        }
+    }
+}
+
+impl From<FaceLabel> for falcon_core::FaceLabel {
+    fn from(label: FaceLabel) -> Self {
+        match label {
+            FaceLabel::Known => Self::Known,
+            FaceLabel::Unknown => Self::Unknown,
+            FaceLabel::CantTell => Self::CantTell,
+        }
+    }
+}
+
+/// A person whose face was seen, recognised or not. Recorded when the face
+/// is first seen, as `cant_tell`; the label is settled at most once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FaceSighting {
+    pub id: Uuid,
+    pub camera_id: Uuid,
+    /// The footage it came from: a hint to resolve, never a guarantee the
+    /// segment still exists, since retention may have deleted it.
+    pub recording_id: Option<Uuid>,
+    pub segment_id: Option<Uuid>,
+    /// The review item open when the face was first seen.
+    pub review_item_id: Option<Uuid>,
+    pub label: FaceLabel,
+    /// Whose face it is, when `label` is `known`.
+    pub identity_id: Option<Uuid>,
+    pub identity_name: Option<String>,
+    /// How sure the detector was that it is a face, 0 to 1.
+    pub confidence: f32,
+    /// When the face was first seen.
+    pub occurred_at: Timestamp,
+    /// `[x_min, y_min, x_max, y_max]` in source-frame pixels.
+    pub bbox: [f32; 4],
+}
+
+impl From<FaceSeenEvent> for FaceSighting {
+    fn from(seen: FaceSeenEvent) -> Self {
+        let s = seen.sighting;
+        Self {
+            id: s.id.as_uuid(),
+            camera_id: s.camera_id.as_uuid(),
+            recording_id: s.recording_id.map(|id| id.as_uuid()),
+            segment_id: s.segment_id.map(|id| id.as_uuid()),
+            review_item_id: s.review_item_id.map(|id| id.as_uuid()),
+            label: s.label.into(),
+            identity_id: s.identity_id.map(|id| id.as_uuid()),
+            identity_name: seen.identity_name,
+            confidence: s.confidence,
+            occurred_at: s.occurred_at,
+            bbox: s.bbox,
         }
     }
 }

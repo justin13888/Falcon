@@ -2137,6 +2137,53 @@ export interface components {
             at: string;
         };
         /**
+         * @description What is known about whose face was seen.
+         * @enum {string}
+         */
+        FaceLabel: "known" | "unknown" | "cant_tell";
+        /**
+         * @description A person whose face was seen, recognised or not. Recorded when the face
+         *     is first seen, as `cant_tell`; the label is settled at most once.
+         */
+        FaceSighting: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            camera_id: string;
+            /**
+             * Format: uuid
+             * @description The footage it came from: a hint to resolve, never a guarantee the
+             *     segment still exists, since retention may have deleted it.
+             */
+            recording_id?: string | null;
+            /** Format: uuid */
+            segment_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The review item open when the face was first seen.
+             */
+            review_item_id?: string | null;
+            label: components["schemas"]["FaceLabel"];
+            /**
+             * Format: uuid
+             * @description Whose face it is, when `label` is `known`.
+             */
+            identity_id?: string | null;
+            identity_name?: string | null;
+            /**
+             * Format: float
+             * @description How sure the detector was that it is a face, 0 to 1.
+             */
+            confidence: number;
+            /**
+             * Format: date-time
+             * @description When the face was first seen.
+             */
+            occurred_at: string;
+            /** @description `[x_min, y_min, x_max, y_max]` in source-frame pixels. */
+            bbox: number[];
+        };
+        /**
          * @description One event on `GET /api/events/stream`. `kind` is also the SSE `event`
          *     name, so a browser listener and a client parsing the data agree.
          */
@@ -2167,7 +2214,10 @@ export interface components {
         } & components["schemas"]["AlertNotification"]) | ({
             /** @constant */
             kind: "footage_evicted";
-        } & components["schemas"]["FootageEvicted"]);
+        } & components["schemas"]["FootageEvicted"]) | ({
+            /** @constant */
+            kind: "face_seen";
+        } & components["schemas"]["FaceSighting"]);
         /** @description A person faces are matched against. */
         FaceIdentity: {
             /** Format: uuid */
