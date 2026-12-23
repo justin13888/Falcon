@@ -27,6 +27,11 @@ use background::{Background, Plane};
 pub(crate) use geometry::full_frame_tiles;
 use geometry::{components, merge_regions};
 
+/// Smallest share of the frame's cells that must be unmasked for a change
+/// over most of them to be taken as lighting. In less than this, such as a
+/// doorway left by a large mask, one person can fill most of what is seen.
+const MIN_LIGHTSWITCH_VIEW: f32 = 0.2;
+
 /// Tuning for [`MotionRegionDetector`]. Times are media time, so they hold
 /// at any analysis rate.
 #[derive(Debug, Clone)]
@@ -61,7 +66,8 @@ pub struct MotionRegionConfig {
     pub background_time: Duration,
     /// Share of the unmasked cells that must be active at once for the
     /// change to be lighting, not motion, and the background to start over
-    /// (`detection.motion_lightswitch_fraction`).
+    /// (`detection.motion_lightswitch_fraction`). With under a fifth of the
+    /// frame unmasked, every change is motion.
     pub lightswitch_fraction: f32,
     /// Smallest region side in frame pixels: the detector's input size, so
     /// a crop is downscaled or kept, never upscaled.
@@ -154,7 +160,7 @@ impl MotionRegionDetector {
             self.config.cell,
             self.config.cell_fraction,
         );
-        if grid.active_share() >= self.config.lightswitch_fraction {
+        if grid.is_lightswitch(self.config.lightswitch_fraction) {
             self.lightswitch_resets += 1;
             self.start_over(frame, &plane, masked);
             return Vec::new();
@@ -268,10 +274,13 @@ impl CellGrid {
         }
     }
 
-    /// Active cells as a share of the visible ones.
-    fn active_share(&self) -> f32 {
+    /// Whether at least `fraction` of the visible cells are active, and
+    /// enough of the frame is visible for that to mean lighting.
+    fn is_lightswitch(&self, fraction: f32) -> bool {
         let active = self.active.iter().filter(|a| **a).count();
-        active as f32 / self.visible.max(1) as f32
+        let visible = self.visible as f32;
+        visible >= MIN_LIGHTSWITCH_VIEW * self.active.len() as f32
+            && active as f32 >= fraction * visible
     }
 }
 

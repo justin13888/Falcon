@@ -14,6 +14,7 @@ decision {
   "Unchanged pixels follow the scene with a 20 s time constant; changed ones leave the background alone until they have changed without a break for `motion_static_time` (10 s), then replace it."
   "The background is learnt fast for `motion_calibration` (1 s of media time) at the start and after every reset, and no region is reported until then."
   "When `motion_lightswitch_fraction` (0.6) of the unmasked cells change in one frame, the change is lighting: no region is reported, the background starts over, and a per-camera counter records it."
+  "With less than a fifth of the frame unmasked nothing is taken as lighting, because one person can fill most of so small a view."
   "Contrast normalisation clips to rolling 4th and 96th percentile levels and stretches, but only ever raises the change needed: from the camera's `motion_luma_threshold` in a flat scene to twice it at full contrast."
   "The clip leaves headroom beyond each level, so an object brighter than the whole scene still counts in front of its brightest surface."
   "Regions are reported from the second consecutive frame with motion (`motion_min_frames`)."
@@ -22,6 +23,7 @@ decision {
 consequences {
   "Noise that stays below `motion_luma_threshold` cannot yield a region at any contrast, which a property test asserts."
   "A camera is blind to luma motion for a second after it starts and after each lighting change; one whose lighting never settles stays blind, visible only in the counter."
+  "Behind a mask over more than four fifths of the frame, a light switched on is reported as motion until it is absorbed; elsewhere, an object filling the lightswitch share of the unmasked view is still taken for lighting."
   "Something that stops moving costs inference for at most ten seconds, and is reported again for as long when it leaves."
   "A camera analysed from main-stream keyframes needs motion in two of them; `motion_min_frames = 1` undoes that."
   "The defaults come from the tools above and synthetic scenes, not from measurements on real cameras."

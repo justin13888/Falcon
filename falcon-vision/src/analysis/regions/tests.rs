@@ -191,6 +191,18 @@ fn a_brightness_step_is_recognised_around_a_mask() {
     assert_eq!(c.detector.lightswitch_resets(), 0);
 }
 
+/// Someone filling a doorway, all that a large mask leaves, is motion and
+/// not a light.
+#[test]
+fn a_person_filling_a_small_unmasked_view_is_motion() {
+    let mut c = Camera::new(immediate());
+    c.masked = Some((0..W * H).map(|i| i % W < W * 7 / 8).collect());
+    c.sees(&scene(60));
+    let person = with_square(scene(60), (W * 7 / 8, 40, H - 40), 250);
+    assert!(!c.sees(&person).is_empty());
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
 /// An object put down is reported for the static time and no longer, and
 /// something moving past it afterwards still is.
 #[test]

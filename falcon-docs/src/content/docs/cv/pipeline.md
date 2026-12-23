@@ -39,7 +39,9 @@ For each sampled frame:
    compared with a background that follows the scene slowly.
 2. A change over `motion_lightswitch_fraction` of the unmasked frame is
    lighting: nothing is reported, the background starts over, and
-   `falcon_vision_motion_lightswitch_resets_total` counts it.
+   `falcon_vision_motion_lightswitch_resets_total` counts it. When masks
+   leave less than a fifth of the frame, one person can fill that much of
+   it, so every change there is motion.
 3. For `motion_calibration` after a start or a reset, the background only
    learns.
 4. Change that stays put for `motion_static_time` becomes background.

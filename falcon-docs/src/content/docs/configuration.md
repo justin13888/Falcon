@@ -235,7 +235,7 @@ load with an error naming the keys.
 | `motion_frame_height` | `100` | `[50, 720]` | rows a frame is averaged down to before motion is looked for, as near as an integer factor comes; more finds smaller objects and lets more noise through ([cv/pipeline](cv/pipeline.md#motion-regions)) |
 | `motion_contrast_normalization` | `true` | — | ask for a larger luma change in a contrasty scene, up to twice the camera's `motion_luma_threshold`, and ignore change beyond the scene's light and dark extremes; `false` applies the threshold as it is |
 | `motion_calibration` | `1s` | `≤ 60s` | how long the motion background is learnt, with no motion reported, when analysis starts and after a lighting change |
-| `motion_lightswitch_fraction` | `0.6` | `[0.1, 1.0]` | share of the unmasked frame that must change at once to be lighting: nothing is reported and calibration starts again |
+| `motion_lightswitch_fraction` | `0.6` | `[0.1, 1.0]` | share of the unmasked frame that must change at once to be lighting: nothing is reported and calibration starts again. Not applied when masks leave less than a fifth of the frame |
 | `motion_static_time` | `10s` | `[1s, 1h]` | change that stays put this long becomes background and stops triggering inference |
 | `motion_min_frames` | `2` | `[1, 30]` | consecutive analysed frames with motion before inference; set `1` where cameras are analysed from main-stream keyframes, which are seconds apart |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
