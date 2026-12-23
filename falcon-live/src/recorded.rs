@@ -145,7 +145,7 @@ impl RecordedHls {
     ) -> Result<Option<(String, FragmentRange)>, LiveError> {
         // Point read on the unique (recording_id, sequence) index — bounded
         // query cost at any playback depth, so VOD seeks arbitrarily far back
-        // resolve without a window-style scan cap (stream/hls.md D3, D6).
+        // resolve without a window-style scan cap (stream/hls.md D6).
         Ok(self
             .segments_repo
             .get_by_recording_and_sequence(recording_id, sequence)

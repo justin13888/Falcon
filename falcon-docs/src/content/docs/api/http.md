@@ -60,7 +60,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0017) |
-| `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
+| `GET /streams/{camera_id}/…` | main | merged HLS router | a [stream token](auth.md#stream-tokens) for the camera | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 | `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
 
 Ungated routes return 404, not 403, when disabled (D3) — including
@@ -341,8 +341,8 @@ only 500-class leftovers like `ApiError::Internal` still convert through
 
 - **A1** — TLS is terminated upstream (reverse proxy / ingress); Falcon
   binds plain HTTP.
-- **A2** — `/metrics` and `/streams/*` are network-trusted: neither is
-  authenticated, so the operator scopes them via network policy (the
+- **A2** — `/metrics` is network-trusted: it is not
+  authenticated, so the operator scopes it via network policy (the
   development stack's Prometheus relies on unauthenticated `/metrics`,
   [operations/deployment](../operations/deployment.md)).
 - **A3** — Request bodies are small (GraphQL documents), and no body-size

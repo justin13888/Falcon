@@ -136,8 +136,10 @@ through hls.js.
 
 GraphQL `{ cameras { id name state stateDetail } }` drives a responsive
 grid; one muted, autoplaying `<video>` per camera on
-`/streams/{id}/master.m3u8` (relative URLs — same origin through any
-reverse proxy, A1). Cameras in a non-`streaming` state render their
+the substream's live URL, the detail view on the main stream's
+(relative URLs — same origin through any reverse proxy, A1). `src/lib/live.ts`
+asks for the URL, puts the current stream token on every media request and
+renews it at half its life ([../api/auth.md](../api/auth.md)). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
 element; each tile links to the camera's detail and playback views. A
 readiness strip polls every 5 s and renders one chip per check —
@@ -380,8 +382,8 @@ Admin gating reads `GET /api/me`'s `permissions` once the auth state
 settles, and the user is forgotten whenever it is not signed in.
 
 Under `dev-noauth` (`auth.enabled = false`) the login flow is skipped
-entirely and every request goes out unauthenticated. `/readyz` and
-`/streams/*` need no token by design ([../api/http.md](../api/http.md) A2).
+entirely and every request goes out unauthenticated. `/readyz`
+needs no token by design.
 
 ## Decisions
 
@@ -452,10 +454,9 @@ entirely and every request goes out unauthenticated. `/readyz` and
   frontend never needs CORS against Falcon. It *does* need CORS against the
   **IdP** for the PKCE token exchange — an operator-side IdP configuration
   ([../api/auth.md](../api/auth.md) A5), not a Falcon concern.
-- **A2** — Live playback latency is plain-HLS latency
-  ([../stream/hls.md](../stream/hls.md) D1) until LL-HLS lands; the
-  frontend needs no change for it (hls.js negotiates LL-HLS from the
-  playlist).
+- **A2** — Live view plays as LL-HLS, which hls.js negotiates from the
+  playlist; `mise run e2e:live` measures it with this player
+  ([../operations/testing.md](../operations/testing.md) "Live latency").
 - **A3** — Target browsers are current evergreen desktop and mobile
   browsers with MSE (or native HLS on Safari/iOS). No IE, no polyfill
   budget; the build targets baseline-modern ES.

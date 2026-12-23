@@ -29,10 +29,11 @@ do and ships the compose one literally.
    exist to remove; its read timeout must exceed Falcon's 6 s
    blocking-reload cap and, for SSE, the stream's keepalive interval.
 3. **No edge-added caching of live playlists, no edge-added CORS.**
-   Falcon sends `Cache-Control: no-cache` on playlists and owns CORS via
+   Falcon sends `Cache-Control: no-store` on live media and owns CORS via
    `server.cors_allow_origins` ([../api/http.md](../api/http.md)); an edge
    that injects `Access-Control-Allow-Origin: *` silently widens it.
-   Segments (`…​.m4s`) carry `max-age` and may be cached.
+   Recorded segments carry a private `max-age`, for the player's own cache:
+   a shared cache would answer requests whose token Falcon would refuse.
 4. **The ops listener is never proxied.** `/metrics` is served only on
    `server.ops_bind` (default `:9464`), unauthenticated by design
    ([../api/http.md](../api/http.md) A2). Scrape it on the private network;
@@ -41,7 +42,10 @@ do and ships the compose one literally.
 5. **`X-Forwarded-For` reaches Falcon from an address
    `server.trusted_proxies` names** ([../api/http.md](../api/http.md) A4),
    or client IPs never appear in Falcon's audit and sign-in-failure logs.
-6. **The client-facing listener should speak HTTP/2.** A low-latency
+6. **Access logs drop the query of `/streams/*`.** It carries a stream token
+   ([../api/auth.md](../api/auth.md)), which opens one camera for up to
+   10 minutes. Caddy logs no requests unless told to.
+7. **The client-facing listener should speak HTTP/2.** A low-latency
    player keeps a blocking playlist reload parked while fetching parts, so
    it needs more concurrent requests per camera than HTTP/1.1's
    per-origin connection limit gives. Caddy and every current ingress
@@ -81,7 +85,7 @@ byte-identically**; a change to one is a change to both, doc first.
 ```
 
 Caddy has no response timeout by default and proxies with upstream
-keepalive, so invariants 2 and 6 need nothing more. Compose trusts the
+keepalive, so invariants 2 and 7 need nothing more. Compose trusts the
 network Caddy connects from by pinning it (`172.29.0.0/16`) and setting
 `FALCON_SERVER__TRUSTED_PROXIES` to match.
 

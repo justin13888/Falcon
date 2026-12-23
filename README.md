@@ -59,7 +59,8 @@ Then:
   bundled dex): `http://localhost:3000/ui`
 - Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0017)
 - Metrics, on the ops listener only: `curl localhost:9464/metrics`
-- HLS (per camera): `ffplay http://localhost:3000/streams/<camera_id>/master.m3u8`
+- Live view (per camera): `GET /api/cameras/<camera_id>/live` answers a signed
+  `master_url` for `ffplay` or any HLS player
 
 Object and face detection use the ORT-backed detectors when the ONNX model
 files named in the `detection` / `face` settings are present; absent a

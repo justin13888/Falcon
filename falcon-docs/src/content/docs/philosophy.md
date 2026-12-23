@@ -122,7 +122,7 @@ and commits. The standing choices:
 | GraphQL (async-graphql) | REST+OpenAPI | [api/graphql](api/graphql.md) |
 | `jiff` for time | `chrono` (open RUSTSEC advisory; deprecated by Kynos and spargen) | [core/ids-and-time](core/ids-and-time.md) D5 |
 | `zeroize`-backed `SecretKey` | `secrecy` | [storage/encryption](storage/encryption.md) D8 |
-| Plain HLS for live latency; LL-HLS planned and tracked, but explicitly not this design generation | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
+| LL-HLS for live latency | WebRTC, LL-DASH | adr/0066 |
 | CPU-only OpenH264 decode, for analysis only | hardware decode (adr/0013); any encoder | [cv/pipeline](cv/pipeline.md) D4 |
 | No H.265 analysis decode path | ffmpeg FFI, libde265 FFI (each argued in-process, on its own terms) | [cv/pipeline](cv/pipeline.md) D7 |
 

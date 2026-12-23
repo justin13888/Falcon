@@ -585,14 +585,12 @@ nothing in the H.265 or audio design below relaxes it.
     the H.264 path keeps its `avc1` structural brand.
   - The sample-entry choice follows `StreamParameters.video_codec`;
     `codec_info_from_init` in [hls.md](hls.md) reads it back out.
-- **Media segment** = optional `styp` + one or more `moof` + `mdat` pairs.
-  A segment is cut into **parts** of about `part_duration`
-  ([hls.md](hls.md) `EXT-X-PART`), and the object the recorder stores is the
-  **byte-exact concatenation of those parts in order** — the first part carries the segment's `styp`, later
-  parts are bare `moof`+`mdat`. A segment short enough to fit in one part is
-  the degenerate case and is byte-identical to the pre-LL-HLS output.
+- **Media segment** = optional `styp` + `moof` + `mdat`. The recorder stores
+  a segment as one fragment. The live path runs the same muxer and cuts
+  segments into LL-HLS **parts**, each a fragment of its own
+  ([hls.md](hls.md) "Low latency"); those are never stored (adr/0066).
   - `mfhd.sequence_number` comes from **one monotonic per-recording fragment
-    counter**, incremented once per part, that `init_segment` resets to 0 at
+    counter**, incremented once per fragment, that `init_segment` resets to 0 at
     the start of each recording (mfhd is 1-based, so the first fragment is
     1). *(Generalized from the earlier pin, `recorder segment sequence + 1`,
     when segments gained parts: with one part per segment the two are the
