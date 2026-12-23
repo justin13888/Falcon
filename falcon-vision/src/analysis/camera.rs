@@ -10,10 +10,10 @@
 //! update the motion background but are not inferred, so a saturated pool
 //! costs this camera analysis rate, never memory. Each result updates the
 //! tracker; every confirmed track seen, bar a stationary one that was only
-//! re-checked (adr/0058), joins the camera's review item with the zones it counts in (adr/0038), a newly
-//! confirmed track becomes one detection event under that item, and a
-//! confirmed `person` track is handed to the face stack, cropped, until it
-//! is matched or out of attempts.
+//! re-checked (adr/0058), joins the camera's review item with the zones it
+//! counts in (adr/0038), a newly confirmed track becomes one detection event
+//! under that item, and a confirmed `person` track is handed to the face
+//! stack, cropped, until it is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference nor the face stack (adr/0038).
