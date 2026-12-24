@@ -1,6 +1,7 @@
 //! The admin CLI against a running server, both the compiled `falcon`
-//! binary (adr/0077): sign in as a local account, manage cameras and accounts, and
-//! sign out.
+//! binary (adr/0077): sign in as a local account, manage cameras and accounts,
+//! export footage, and sign out; and the commands that stay local, on the
+//! same server.
 
 #![cfg(unix)]
 #![allow(
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use falcon_core::{AuthConfig, KeyVaultConfig};
+use falcon_core::{AuthConfig, FalconConfig, KeyVaultConfig, StorageBackendConfig};
 use serde_json::Value;
 use testkit::ConfigBuilder;
 
@@ -54,6 +55,7 @@ fn refused(output: &Output) -> String {
 /// A server with an admin account, `root`, killed when the test ends.
 struct Site {
     dir: tempfile::TempDir,
+    settings: FalconConfig,
     config: PathBuf,
     base: String,
     child: Option<Child>,
@@ -68,8 +70,7 @@ impl Drop for Site {
 impl Site {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("master.key");
-        std::fs::write(&key, [42; 32]).unwrap();
+        std::fs::write(dir.path().join("master.key"), [42; 32]).unwrap();
         let bind = format!("127.0.0.1:{}", free_port());
         let base = format!("http://{bind}");
         let mut config = ConfigBuilder::in_memory()
@@ -86,15 +87,17 @@ impl Site {
         config.auth = AuthConfig::default();
         config.storage.chunk_duration = Duration::from_secs(2);
         config.storage.encryption.enabled = true;
-        config.storage.encryption.key_vault = KeyVaultConfig::File { path: key };
-        let path = dir.path().join("falcon.toml");
-        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        config.storage.replicas = vec![StorageBackendConfig::Filesystem {
+            root: dir.path().join("replica"),
+        }];
         let mut site = Self {
+            config: dir.path().join("falcon.toml"),
             dir,
-            config: path,
+            settings: config,
             base,
             child: None,
         };
+        site.configure("master.key");
         ok(&site
             .local(&["admin", "create", "root", "--password-env", "ROOT_PASSWORD"])
             .output()
@@ -126,6 +129,15 @@ impl Site {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+
+    /// Write the server's configuration, its master key in `key`.
+    fn configure(&self, key: &str) {
+        let mut config = self.settings.clone();
+        config.storage.encryption.key_vault = KeyVaultConfig::File {
+            path: self.dir.path().join(key),
+        };
+        std::fs::write(&self.config, toml::to_string(&config).unwrap()).unwrap();
     }
 
     /// `falcon` on the server's own machine, with its configuration.
@@ -372,4 +384,76 @@ async fn accounts_are_managed_and_see_the_cameras_they_are_granted() {
     assert!(error.contains("no account is named"), "{error}");
     let error = refused(&site.remote("admin", &["users", "delete", "root"]));
     assert!(error.contains("the server answered 4"), "{error}");
+}
+
+/// Whether `file` starts as an MP4 does.
+fn is_mp4(file: &std::path::Path) -> bool {
+    std::fs::read(file).unwrap().get(4..8) == Some(b"ftyp".as_slice())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn footage_is_exported_and_outlives_a_key_rotated_beside_it() {
+    let mut site = Site::start().await;
+    ok(&site.login("admin", "root", "ROOT_PASSWORD"));
+    let url = "synthetic://front/stream?fps=10&keyframe_every=5";
+    ok(&site.remote("admin", &["cameras", "add", "Front", url]));
+    let from = jiff::Timestamp::now().to_string();
+    let to = (jiff::Timestamp::now() + Duration::from_secs(3600)).to_string();
+    let range = ["--from", from.as_str(), "--to", to.as_str()];
+    let clip = site.dir.path().join("clip.mp4");
+    let clip = clip.to_str().unwrap();
+
+    // Nothing is exported from before there is footage.
+    let create = [&["export", "create", "Front"], range.as_slice()].concat();
+    let to_file = [create.as_slice(), &["--output", clip]].concat();
+    until("footage to export", async || {
+        site.remote("admin", &to_file).status.success()
+    })
+    .await;
+    assert!(is_mp4(clip.as_ref()));
+    let error = refused(&site.remote("admin", &to_file));
+    assert!(error.contains("--force"), "{error}");
+
+    // In steps: queue a timelapse, then download it over the first.
+    let job = site.json("admin", &[create.as_slice(), &["--speed", "2"]].concat());
+    assert_eq!(job["timelapse"]["speed"], 2);
+    let id = job["id"].as_str().unwrap();
+    std::fs::write(clip, "not an mp4").unwrap();
+    let download = ["export", "download", id, "--output", clip, "--force"];
+    ok(&site.remote("admin", &download));
+    assert!(is_mp4(clip.as_ref()));
+    let size = std::fs::metadata(clip).unwrap().len();
+    assert_eq!(
+        site.json("admin", &["export", "show", id])["size_bytes"],
+        size
+    );
+    let listed = ok(&site.remote("admin", &["export", "list"]));
+    assert!(listed.contains(id) && listed.contains("ready"), "{listed}");
+    ok(&site.remote("admin", &["export", "delete", id]));
+    let error = refused(&site.remote("admin", &["export", "show", id]));
+    assert!(error.contains("404"), "{error}");
+
+    // The local commands: `backup verify` beside the running server, and
+    // `keys rotate` between two runs of it.
+    until("the replica to be complete", async || {
+        let verify = site.local(&["backup", "verify"]).output().unwrap();
+        verify.status.success()
+    })
+    .await;
+    site.stop();
+    std::fs::write(site.dir.path().join("newer.key"), [7; 32]).unwrap();
+    site.configure("newer.key");
+    let old = site.dir.path().join("master.key");
+    let rotated = site
+        .local(&["keys", "rotate", "--old-key-file", old.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(ok(&rotated).contains("re-wrapped"), "{rotated:?}");
+    std::fs::remove_file(old).unwrap();
+    site.serve().await;
+
+    // The session outlives the restart, and footage sealed before opens.
+    let to_file = [to_file.as_slice(), &["--force"]].concat();
+    ok(&site.remote("admin", &to_file));
+    assert!(is_mp4(clip.as_ref()));
 }

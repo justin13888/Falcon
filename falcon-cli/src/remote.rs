@@ -1,6 +1,6 @@
 //! The admin commands that talk to a running server through its REST API
 //! (adr/0077): `falcon login`, `falcon logout`,
-//! `falcon cameras` and `falcon users`.
+//! `falcon cameras`, `falcon users` and `falcon export`.
 //!
 //! Every request goes through `falcon-client`, so a change to the API
 //! reaches these commands as a compile error. Nothing here reads a server's
@@ -15,6 +15,7 @@
 mod api;
 mod args;
 mod cameras;
+mod export;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -25,10 +26,11 @@ use std::future::Future;
 use eyre::Result;
 
 pub use args::{
-    CameraChangeArgs, CamerasArgs, CamerasCommand, LoginArgs, MotionSourceArg, RemoteArgs,
-    UsersArgs, UsersCommand,
+    CameraChangeArgs, CamerasArgs, CamerasCommand, DestinationArgs, ExportArgs, ExportCommand,
+    LoginArgs, MotionSourceArg, RemoteArgs, UsersArgs, UsersCommand,
 };
 pub use cameras::cameras;
+pub use export::export;
 pub use session::{login, logout};
 pub use users::users;
 

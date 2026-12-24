@@ -54,6 +54,7 @@ fn main() -> Result<()> {
         Command::Logout => falcon_cli::remote::logout(),
         Command::Cameras(cameras_args) => falcon_cli::remote::cameras(cameras_args),
         Command::Users(users_args) => falcon_cli::remote::users(users_args),
+        Command::Export(export_args) => falcon_cli::remote::export(export_args),
         Command::Models(models_args) => falcon_cli::models::run(models_args),
     }
 }

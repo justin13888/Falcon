@@ -3,7 +3,7 @@ title: "Server runtime: CLI, entrypoint, signals"
 status: draft
 ---
 
-**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`
+**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`, `falcon-cli/src/remote.rs`, `falcon-cli/src/remote/*.rs`
 **Related:** [server/wiring](wiring.md), [configuration](../configuration.md), [core/observability](../core/observability.md), [core/shutdown](../core/shutdown.md), [operations/deployment](../operations/deployment.md)
 
 ## Purpose
@@ -39,6 +39,7 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 | `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML for `config import` with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
 | `admin create <username>` | create a local account (admin by default) directly in the database after migrating; password from `--password-env VAR` or the first stdin line ([api/auth](../api/auth.md)) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
+| `login`, `logout`, `cameras`, `users`, `export` | administer a running server through its API ([below](#admin-commands-against-a-running-server)) | **current-thread** | none; warnings and progress go to stderr |
 | `healthcheck` | HTTP GET the server's own `/livez` on the ops listener; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
@@ -51,6 +52,42 @@ refuses to install it outside one
 ([core/observability](../core/observability.md) A2). Logging is still live
 for everything wiring does; a panic during runtime construction is
 reported by `color_eyre`'s hook rather than the tracing subscriber.
+
+### Admin commands against a running server
+
+```
+falcon login --server https://falcon.example.com alice
+falcon cameras list
+falcon export create Front --from 2026-12-01T08:00:00Z --to 2026-12-01T08:10:00Z --output front.mp4
+falcon logout
+```
+
+These go through `falcon-client`, so they work from any machine that reaches
+the server and are held to the caller's role and grants. They read neither
+`--config` nor the database (adr/0077). `keys`, `models`, `backup`, `store`
+and `admin` are the opposite: they run on the server's own machine and have
+no API.
+
+| Command | Does |
+|---|---|
+| `login USERNAME [--server URL] [--password-env VAR]` | sign in with a local account's password and save the session; without `--password-env` the password is asked for with echo off, or read from the first line of stdin |
+| `logout` | end the session on the server, then delete it here |
+| `cameras list \| show \| add \| update \| remove` | every camera setting has an option; zones, masks and recording modes do not. `remove` deletes the footage too, so it needs `--yes` |
+| `users list \| show \| create \| update \| delete \| sign-out` | accounts; `users grant` and `users revoke` change the cameras an account may see, while camera-group grants stay in the API |
+| `export create \| list \| show \| download \| delete` | [export jobs](../stream/hls.md). With `--output`, `create` waits for the job and downloads it; the file appears only once whole |
+
+- A camera or an account is named by its name or its id.
+- `--json` prints the API's JSON.
+- `--server URL` and `--token-env VAR` replace the saved session, for scripts
+  and for OIDC accounts, which have no password. Do not name the variable
+  `FALCON_*`: the server reads those as configuration.
+- The session is in `falcon/session.json` under `$XDG_CONFIG_HOME` or
+  `~/.config`, mode 0600, for up to `auth.session_ttl`. It is sent only to
+  the server that issued it, and `--server` with another address is refused.
+- Plain HTTP to another machine works with a warning on stderr.
+
+Exit status: `0` done, `1` refused or failed with the server's reason on
+stderr, `2` arguments clap rejects.
 
 ### `discover`
 

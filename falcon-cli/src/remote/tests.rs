@@ -7,8 +7,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::api::{body, fields, printable, table};
-use super::args::{CameraChangeArgs, MotionSourceArg, RemoteArgs};
+use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs};
 use super::cameras::{addition, update};
+use super::export::Destination;
 use super::session::{Session, credential, in_clear, load, save};
 
 fn url(text: &str) -> Url {
@@ -235,4 +236,37 @@ fn a_camera_request_carries_what_was_given_and_nothing_else() {
     );
     let bare = update(CameraChangeArgs::default()).unwrap();
     assert_eq!(serde_json::to_value(bare).unwrap(), serde_json::json!({}));
+}
+
+#[test]
+fn a_download_appears_whole_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str, force| {
+        Destination::open(DestinationArgs {
+            output: dir.path().join(name),
+            force,
+        })
+    };
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    let short = open("clip.mp4", false).unwrap().finish(3, Some(4));
+    assert!(short.unwrap_err().to_string().contains("3 of 4 bytes"));
+    assert_eq!(names(), 0, "nothing is left of a short download");
+
+    // Another program takes the name while the download runs.
+    let late = open("clip.mp4", false).unwrap();
+    std::fs::write(dir.path().join("clip.mp4"), "theirs").unwrap();
+    assert!(late.finish(0, Some(0)).is_err());
+    let refused = open("clip.mp4", false).unwrap_err().to_string();
+    assert!(refused.contains("--force"), "{refused}");
+    let clip = dir.path().join("clip.mp4");
+    assert_eq!(std::fs::read_to_string(&clip).unwrap(), "theirs");
+
+    open("clip.mp4", true).unwrap().finish(0, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&clip).unwrap(), "");
+    assert_eq!(names(), 1);
+
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    assert!(open("folder", true).is_err());
+    assert!(open("missing/clip.mp4", false).is_err());
 }

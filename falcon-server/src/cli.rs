@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use falcon_cli::remote::{CamerasArgs, LoginArgs, UsersArgs};
+use falcon_cli::remote::{CamerasArgs, ExportArgs, LoginArgs, UsersArgs};
 use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs, ModelsArgs};
 
 use crate::backup::BackupCommand;
@@ -106,6 +106,9 @@ pub(crate) enum Command {
     /// Manage the accounts of a running server and the cameras each may
     /// see. `falcon admin create` makes the first.
     Users(UsersArgs),
+    /// Make an MP4 of a camera's footage on a running server and download
+    /// it.
+    Export(ExportArgs),
     /// Install the pinned ONNX models: `falcon models fetch` downloads each
     /// from the built-in manifest and installs it only once its SHA-256
     /// matches (adr/0055).

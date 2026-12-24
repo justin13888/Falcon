@@ -1,7 +1,11 @@
 //! Arguments of the commands that talk to a running server.
 
+use std::path::PathBuf;
+
 use clap::{Args, Subcommand, ValueEnum};
+use jiff::Timestamp;
 use url::Url;
+use uuid::Uuid;
 
 use crate::args::{RoleArg, TransportArg};
 
@@ -264,4 +268,78 @@ pub enum UsersCommand {
         #[arg(value_name = "CAMERA", required = true)]
         cameras: Vec<String>,
     },
+}
+
+/// Arguments for `falcon export`.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    #[command(flatten)]
+    pub remote: RemoteArgs,
+
+    #[command(subcommand)]
+    pub command: ExportCommand,
+}
+
+/// What `falcon export` does. `<EXPORT>` is an export job's id.
+#[derive(Debug, Subcommand)]
+pub enum ExportCommand {
+    /// Make an MP4 of a camera's footage, at most 6 hours of it. With
+    /// `--output` it waits for the job and downloads the file; without, it
+    /// prints the job for `falcon export download`.
+    Create {
+        /// The camera's name or its id.
+        #[arg(value_name = "CAMERA")]
+        camera: String,
+        /// Start of the range, e.g. `2026-12-01T08:00:00Z`.
+        #[arg(long, value_name = "TIME")]
+        from: Timestamp,
+        /// End of the range. The file may start and end up to one fragment
+        /// outside it.
+        #[arg(long, value_name = "TIME")]
+        to: Timestamp,
+        /// Make a timelapse that plays this many times faster.
+        #[arg(long, value_name = "TIMES", conflicts_with = "duration")]
+        speed: Option<u32>,
+        /// Make a timelapse that plays for this many seconds.
+        #[arg(long, value_name = "SECONDS")]
+        duration: Option<u32>,
+        /// Where to write the MP4.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Replace the file if it exists.
+        #[arg(long, requires = "output")]
+        force: bool,
+    },
+    /// List the export jobs the server still holds: they are forgotten an
+    /// hour after they finish, and when it restarts.
+    List,
+    /// Show one export job.
+    Show {
+        #[arg(value_name = "EXPORT")]
+        export: Uuid,
+    },
+    /// Download an export, waiting for its job if it is not ready.
+    Download {
+        #[arg(value_name = "EXPORT")]
+        export: Uuid,
+        #[command(flatten)]
+        destination: DestinationArgs,
+    },
+    /// Forget an export job, cancelling it if it has not finished.
+    Delete {
+        #[arg(value_name = "EXPORT")]
+        export: Uuid,
+    },
+}
+
+/// Where a download goes.
+#[derive(Debug, Args)]
+pub struct DestinationArgs {
+    /// Where to write the MP4.
+    #[arg(long, value_name = "FILE")]
+    pub output: PathBuf,
+
+    /// Replace the file if it exists.
+    #[arg(long)]
+    pub force: bool,
 }
