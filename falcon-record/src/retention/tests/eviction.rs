@@ -403,6 +403,43 @@ async fn a_store_quota_bounds_all_footage() {
     assert_eq!(f.chunks.sealed_bytes().await.unwrap(), 400);
 }
 
+/// Issue #46: of several servers on one database only the one on duty
+/// deletes footage. Off duty, neither a sweep nor an eviction does anything.
+#[tokio::test]
+async fn only_a_server_on_duty_sweeps_and_evicts() {
+    let f = Fixture::new().await;
+    let (swept, evicted) = (f.camera().await, f.camera().await);
+    // Past its window, and the last footage eviction would turn to.
+    let old = f.sealed(swept, 0, Timestamp::now() - days(10)).await;
+    let key = &old.0.storage_key;
+    f.chunks.set_tier(key, ChunkTier::Event).await.unwrap();
+    let recent = f.tiered(evicted, &[ChunkTier::Continuous; 2]).await;
+    let left = async || {
+        let recent = survivors(&f, &recent).await;
+        (f.exists(&old).await, recent[0], recent[1])
+    };
+    for (on_duty, expected) in [(false, (true, true, true)), (true, (false, false, true))] {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        // Both timers are due at once. Asked for the second time it stops
+        // after that turn, which it finishes.
+        let (cancel, asked) = (CancellationToken::new(), AtomicUsize::new(0));
+        let sweeper = f
+            .sweeper(vec![(swept.0, settings(RecordingMode::Continuous, 1, 1))])
+            .with_store_quota(CHUNK * 3 / 2, config(Duration::ZERO), bus)
+            .while_on_duty({
+                let cancel = cancel.clone();
+                move || {
+                    if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                        cancel.cancel();
+                    }
+                    on_duty
+                }
+            });
+        sweeper.run(cancel).await.unwrap();
+        assert_eq!(left().await, expected, "on duty: {on_duty}");
+    }
+}
+
 /// Eviction under a quota goes on past its start by the hysteresis, but by
 /// no more than a tenth of the quota, or the default margin would empty a
 /// small one.

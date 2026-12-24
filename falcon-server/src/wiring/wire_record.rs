@@ -191,3 +191,89 @@ pub(super) fn spawn_chunk_sweeper(
         }
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use falcon_core::ReplicaId;
+    use falcon_db::{Chunk, ChunkState, ChunkTier};
+    use falcon_storage::{ContentType, StorageKey};
+    use jiff::{SignedDuration, Timestamp};
+    use testkit::{ConfigBuilder, TestInfra};
+
+    use super::*;
+
+    /// Issue #46: of two servers on one database only the one that leads
+    /// sweeps, and the other does once it leads.
+    #[tokio::test]
+    async fn only_the_leading_server_sweeps() {
+        let infra = TestInfra::new().await.unwrap();
+        let (chunks, storage) = (&infra.repos.chunks, &infra.storage);
+        let camera_id = infra.insert_camera("porch").await.unwrap();
+        let ended_at = Timestamp::now();
+        let started_at = ended_at - SignedDuration::from_mins(1);
+        let recording = infra.repos.recordings.start(camera_id, started_at).await;
+        let key = StorageKey::new("cameras/porch/chunk").unwrap();
+        let chunk = Chunk {
+            storage_key: key.as_str().to_owned(),
+            recording_id: recording.unwrap().id,
+            camera_id,
+            started_at,
+            ended_at: started_at,
+            size_bytes: 0,
+            state: ChunkState::Open,
+            motion: false,
+            tier: ChunkTier::Pending,
+        };
+        chunks.open(&chunk).await.unwrap();
+        let bytes = vec![0; 100].into();
+        let stored = storage.put(&key, bytes, ContentType::octet_stream()).await;
+        stored.unwrap();
+        chunks
+            .seal(key.as_str(), ended_at, 100, false)
+            .await
+            .unwrap();
+        let left = async || chunks.get(key.as_str()).await.unwrap().is_some();
+
+        // Over its quota, so whoever sweeps evicts the chunk at once.
+        let mut config = ConfigBuilder::in_memory().build();
+        config.storage.store_quota_bytes = 50;
+        let member = || {
+            let leases = infra.repos.camera_leases.clone();
+            Cluster::shared(leases, ReplicaId::new(), None, Duration::from_secs(60))
+        };
+        let (a, b) = (member(), member());
+        a.beat_now().await;
+        b.beat_now().await;
+        a.beat_now().await;
+        let (leading, other) = if a.share().leads { (a, b) } else { (b, a) };
+        assert!(leading.share().leads && !other.share().leads);
+
+        let shutdown = GracefulShutdown::new();
+        let sweep = |cluster, shutdown| {
+            let stores = StoreIdentities::default();
+            let (repos, bus) = (&infra.repos, &infra.bus);
+            spawn_retention_sweeper(
+                &config, storage, &stores, repos, &None, bus, cluster, shutdown,
+            )
+        };
+        let idle = sweep(&other, &shutdown);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(left().await, "it does not lead");
+        shutdown.trigger();
+        idle.await.unwrap();
+
+        leading.leave_now().await;
+        other.beat_now().await;
+        assert!(other.share().leads);
+        let shutdown = GracefulShutdown::new();
+        let busy = sweep(&other, &shutdown);
+        while left().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        shutdown.trigger();
+        busy.await.unwrap();
+    }
+}

@@ -60,6 +60,13 @@ impl Server {
                 .unwrap(),
         )
     }
+
+    /// Ask it to stop, as an orchestrator does.
+    fn terminate(&self) {
+        let pid = self.0.id().to_string();
+        let asked = Command::new("kill").args(["-TERM", &pid]).status();
+        assert!(asked.unwrap().success());
+    }
 }
 
 impl Drop for Server {
@@ -248,6 +255,36 @@ mod postgres {
         gaps(footage).into_iter().fold(0.0, f64::max)
     }
 
+    /// No two servers ever recorded the camera at once.
+    fn assert_no_overlap(camera: CameraId, footage: &[Segment]) {
+        for (gap, pair) in gaps(footage).iter().zip(footage.windows(2)) {
+            let [a, b] = pair else { unreachable!() };
+            assert!(
+                a.recording_id == b.recording_id || *gap > -0.25,
+                "{camera}: recordings overlap by {gap}s"
+            );
+        }
+    }
+
+    /// The configurations of two servers sharing `database`, `lease` long
+    /// leases and `chunk` long chunks, each with the address it is reached at.
+    fn pair(
+        dir: &Path,
+        database: &PostgresDatabase,
+        issuer: &MockIssuer,
+        (lease, chunk): (Duration, Duration),
+    ) -> [(PathBuf, String); 2] {
+        ["first", "second"].map(|name| {
+            let mut config = configure(dir, name, &database.url(), issuer);
+            config.cluster.replicas = 2;
+            config.cluster.lease_ttl = lease;
+            config.cluster.advertise_host = Some("127.0.0.1".into());
+            config.storage.chunk_duration = chunk;
+            let address = config.peer_origin().unwrap().to_string();
+            (write(dir, name, &config), address)
+        })
+    }
+
     struct Client {
         http: reqwest::Client,
         base: String,
@@ -255,6 +292,35 @@ mod postgres {
     }
 
     impl Client {
+        fn new(address: &str, issuer: &MockIssuer) -> Self {
+            Self {
+                http: reqwest::Client::new(),
+                base: address.trim_end_matches('/').to_owned(),
+                bearer: testkit::signed_token(&issuer.issuer_url(), "falcon", "e2e", &["admin"]),
+            }
+        }
+
+        /// The state and failure of an export job, once it has finished.
+        async fn export(&self, camera: CameraId, from: Timestamp, to: Timestamp) -> String {
+            let submitted = self
+                .http
+                .post(format!("{}/api/cameras/{camera}/exports", self.base))
+                .bearer_auth(&self.bearer)
+                .json(&serde_json::json!({ "from": from, "to": to }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(submitted.status(), 202);
+            let mut job: serde_json::Value = submitted.json().await.unwrap();
+            let path = format!("/api/exports/{}", job["id"].as_str().unwrap());
+            until("the export to finish", async || {
+                job = self.get(&path).await.json().await.unwrap();
+                !job["finished_at"].is_null()
+            })
+            .await;
+            job.to_string()
+        }
+
         async fn get(&self, path: &str) -> reqwest::Response {
             let request = self.http.get(format!("{}{path}", self.base));
             request.bearer_auth(&self.bearer).send().await.unwrap()
@@ -298,14 +364,8 @@ mod postgres {
         let issuer = MockIssuer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let database = PostgresDatabase::create().await;
-        let [first, second] = ["first", "second"].map(|name| {
-            let mut config = configure(dir.path(), name, &database.url(), &issuer);
-            config.cluster.replicas = 2;
-            config.cluster.lease_ttl = LEASE;
-            config.cluster.advertise_host = Some("127.0.0.1".into());
-            let address = config.peer_origin().unwrap().to_string();
-            (write(dir.path(), name, &config), address)
-        });
+        let times = (LEASE, Duration::from_secs(2));
+        let [first, second] = pair(dir.path(), &database, &issuer, times);
         let cameras: Vec<CameraId> = (0..4).map(|_| CameraId::new()).collect();
         import(&first.0, &cameras);
         let cluster = Observer::new(database.url()).await;
@@ -323,14 +383,9 @@ mod postgres {
         cluster.records_past(&cameras, Timestamp::now()).await;
 
         // Either answers for a camera the other records.
-        let client = |address: &str| Client {
-            http: reqwest::Client::new(),
-            base: address.trim_end_matches('/').to_owned(),
-            bearer: testkit::signed_token(&issuer.issuer_url(), "falcon", "e2e", &["admin"]),
-        };
         let shares = cluster.shares().await;
         let theirs = *shares[&first.1].first().unwrap();
-        let at_second = client(&second.1);
+        let at_second = Client::new(&second.1, &issuer);
         let live = at_second
             .media(&format!("/api/cameras/{theirs}/live"), "playlist_url")
             .await;
@@ -408,16 +463,75 @@ mod postgres {
         }
 
         println!("taken over after {taken:?}; missing at worst, in seconds: {missing:?}");
-        // No two servers ever recorded a camera at once.
         for camera in &cameras {
-            let footage = cluster.footage(*camera).await;
-            for (gap, pair) in gaps(&footage).iter().zip(footage.windows(2)) {
-                let [a, b] = pair else { unreachable!() };
-                assert!(
-                    a.recording_id == b.recording_id || *gap > -0.25,
-                    "{camera}: recordings overlap by {gap}s"
-                );
-            }
+            assert_no_overlap(*camera, &cluster.footage(*camera).await);
         }
+    }
+
+    /// Issue #46: while two servers run, a clip asked of the one that does
+    /// not record the camera holds the footage only the other can read, and
+    /// an export says it cannot. One that is asked to stop stores all it
+    /// recorded and hands its camera over at once, not when its lease ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_server_hands_its_camera_over_at_once() {
+        const LONG_LEASE: Duration = Duration::from_secs(30);
+        // Longer than the test: what is recorded stays in the spool.
+        const LONG_CHUNK: Duration = Duration::from_secs(300);
+
+        let issuer = MockIssuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let database = PostgresDatabase::create().await;
+        let times = (LONG_LEASE, LONG_CHUNK);
+        let [first, second] = pair(dir.path(), &database, &issuer, times);
+        let cameras = [CameraId::new(), CameraId::new()];
+        import(&first.0, &cameras);
+        let cluster = Observer::new(database.url()).await;
+        let mut stopping = Server::start(&first.0);
+        until("the first server to record both", async || {
+            cluster.sizes().await == [2]
+        })
+        .await;
+        let _peer = Server::start(&second.0);
+        until("one camera each", async || cluster.sizes().await == [1, 1]).await;
+        cluster.records_past(&cameras, Timestamp::now()).await;
+
+        let theirs = *cluster.shares().await[&first.1].first().unwrap();
+        let to = cluster.footage(theirs).await.last().unwrap().started_at;
+        let clip = format!("/api/cameras/{theirs}/clip?from={}&to={to}", cluster.since);
+        let [recorder, other] = [&first, &second].map(|(_, at)| Client::new(at, &issuer));
+        let (whole, passed_on) = (recorder.get(&clip).await, other.get(&clip).await);
+        assert_eq!(whole.status(), 200);
+        assert_eq!(passed_on.status(), 200);
+        let whole = whole.bytes().await.unwrap();
+        assert!(!whole.is_empty());
+        assert_eq!(whole, passed_on.bytes().await.unwrap());
+        let ready = recorder.export(theirs, cluster.since, to).await;
+        assert!(ready.contains(r#""ready""#), "{ready}");
+        let refused = other.export(theirs, cluster.since, to).await;
+        assert!(refused.contains("still being recorded"), "{refused}");
+
+        let stopped_at = Timestamp::now();
+        stopping.terminate();
+        let taken = until("the other server to have both", async || {
+            cluster.shares().await.get(&second.1).map(BTreeSet::len) == Some(2)
+        })
+        .await;
+        // At its last beat before stopping the lease had 20 s or more left.
+        assert!(
+            taken < LONG_LEASE / 2,
+            "taken over after {taken:?}, with leases of {LONG_LEASE:?}"
+        );
+        cluster.records_past(&cameras, stopped_at).await;
+        assert!(stopping.0.wait().unwrap().success());
+        let open = cluster.repos.chunks.list_open(1_000).await.unwrap();
+        let left = open
+            .iter()
+            .find(|open| open.chunk.camera_id == theirs && open.chunk.started_at < stopped_at);
+        assert!(left.is_none(), "not stored: {left:?}");
+        let footage = cluster.footage(theirs).await;
+        assert_no_overlap(theirs, &footage);
+        // Nothing is missing but the handover.
+        let bound = taken.as_secs_f64() + 5.0;
+        assert!(widest(&footage) < bound, "{:?}", gaps(&footage));
     }
 }

@@ -121,6 +121,48 @@ async fn a_camera_taken_again_is_not_given_back() {
     assert!(a.share().owns(surplus) && !b.share().owns(surplus));
 }
 
+/// Issue #46: a server shutting down takes no more cameras but keeps the
+/// ones it has until it is told its chains have stopped. Then it gives them
+/// up at once, long before their leases end.
+#[tokio::test]
+async fn a_stopping_server_keeps_its_leases_until_its_chains_have_stopped() {
+    let infra = TestInfra::new().await.unwrap();
+    let first = infra.insert_camera("first").await.unwrap();
+    let (stopping, peer) = (member(&infra, None), member(&infra, None));
+    let (closing, leaving) = (CancellationToken::new(), CancellationToken::new());
+    let keeper = {
+        let (cluster, closing, leaving) = (stopping.clone(), closing.clone(), leaving.clone());
+        tokio::spawn(async move { cluster.run(health(), closing, leaving).await })
+    };
+    let mut share = stopping.watch();
+    share.wait_for(|share| share.owns(first)).await.unwrap();
+
+    closing.cancel();
+    let second = infra.insert_camera("second").await.unwrap();
+    // Let it beat again, and see that it did by what it hears of.
+    peer.beat_now().await;
+    assert_eq!(owned(&peer), BTreeSet::from([second]));
+    stopping.heard(Signal::Leases);
+    share
+        .wait_for(|share| share.owner(second) == Owner::Peer(None))
+        .await
+        .unwrap();
+    peer.leave_now().await;
+    stopping.heard(Signal::Leases);
+    share
+        .wait_for(|share| share.owner(second) == Owner::Nobody)
+        .await
+        .unwrap();
+    assert_eq!(owned(&stopping), BTreeSet::from([first]), "takes no more");
+
+    peer.beat_now().await;
+    assert!(!peer.share().owns(first), "it may still be recording");
+    leaving.cancel();
+    keeper.await.unwrap();
+    peer.beat_now().await;
+    assert_eq!(owned(&peer), BTreeSet::from([first, second]));
+}
+
 /// A database that answers until told not to.
 struct Silenced {
     camera: CameraId,
