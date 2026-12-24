@@ -45,7 +45,9 @@
       onEvent("detection", (event) => add([event], false)),
       onEvent("audio", (event) => add([event], true)),
     ];
-    return () => stops.forEach((stop) => stop());
+    return () => {
+      for (const stop of stops) stop();
+    };
   });
 </script>
 

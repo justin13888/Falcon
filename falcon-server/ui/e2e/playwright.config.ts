@@ -7,7 +7,7 @@ export default defineConfig({
   testMatch: "*.spec.ts",
   outputDir: "results",
   fullyParallel: true,
-  forbidOnly: !!process.env["CI"],
+  forbidOnly: !!process.env.CI,
   // A flake is a defect to fix, never one to hide.
   retries: 0,
   reporter: "list",

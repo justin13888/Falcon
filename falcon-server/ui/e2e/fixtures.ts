@@ -44,6 +44,7 @@ export async function settled(page: Page): Promise<void> {
 }
 
 export const test = base.extend<{ api: FakeApi }>({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's needs from it.
   api: async ({}, use) => {
     const api = new FakeApi();
     await api.start();

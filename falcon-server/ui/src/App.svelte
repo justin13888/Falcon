@@ -90,7 +90,7 @@
     });
     return () => {
       ended = true;
-      stops.forEach((stop) => stop());
+      for (const stop of stops) stop();
     };
   });
 

@@ -4,8 +4,8 @@
 # benchmarks. pr-title.yml checks the PR title, which master keeps.
 #
 # The `check`, `adr`, `commits`, `ci`, `docs-site` and `ui` jobs together
-# are `mise run check`, and `ui` adds `mise run ui:e2e`. mise.toml is the contract, this file is its CI
-# enactment, and they must not drift.
+# are `mise run check`, and `ui` adds `mise run ui:e2e`. mise.toml is the
+# contract, this file is its CI enactment, and they must not drift.
 #
 # On a pull request, the `changes` job skips the gate groups the change
 # cannot reach (.github/ci/changes.sh, asserted by `mise run ci:test`). A
