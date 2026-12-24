@@ -22,10 +22,10 @@ unmaintained = "workspace"
 unsound = "workspace"
 yanked = "deny"
 # Every entry is debt with an owner, never a waiver: these are the
-# advisories and yanked versions the lockfile held when this policy landed,
-# each removed by the dependency upgrade in #25, which must leave this list
-# empty. A new advisory fails the tier until it is fixed or listed here with
-# the issue that removes it.
+# advisories the lockfile held when this policy landed, each removed by the
+# dependency upgrade in #25, which must leave this list empty. A new advisory
+# fails the tier until it is fixed or listed here with the issue that
+# removes it.
 ignore = [
     { id = "RUSTSEC-2024-0421", reason = "idna: removed by the upgrade in #25" },
     { id = "RUSTSEC-2025-0047", reason = "slab: removed by the upgrade in #25" },
@@ -50,8 +50,6 @@ ignore = [
     { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys: removed by the upgrade in #25" },
     { id = "RUSTSEC-2026-0486", reason = "rustix: removed by the upgrade in #25" },
     { id = "RUSTSEC-2026-0543", reason = "chrono: removed by the upgrade in #25" },
-    { crate = "slab@0.4.10", reason = "yanked: removed by the upgrade in #25" },
-    { crate = "spin@0.9.8", reason = "yanked: removed by the upgrade in #25" },
 ]
 
 [licenses]
