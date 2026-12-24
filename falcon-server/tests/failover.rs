@@ -1,0 +1,423 @@
+//! Several servers on one database, through the `falcon` binary (adr/0075):
+//! two on PostgreSQL share the cameras, answer for each other's, and one
+//! takes over when the other is killed; a second on SQLite is refused.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use falcon_core::{CameraId, FalconConfig, KeyVaultConfig};
+use testkit::{ConfigBuilder, MockIssuer, synthetic_camera_config, write_import};
+
+const WAIT: Duration = Duration::from_secs(60);
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Poll `done` until it holds; returns how long that took.
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) -> Duration {
+    let start = Instant::now();
+    while !done().await {
+        assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    start.elapsed()
+}
+
+/// The binary on `config`, without what nextest tells the tests: it refuses
+/// a `FALCON_` variable it does not know.
+fn falcon(config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_falcon"));
+    command.arg("--config").arg(config);
+    command.env_remove("FALCON_TEST_POSTGRES_SOCKET_DIR");
+    command
+}
+
+/// A server process, killed without warning when dropped.
+struct Server(Child);
+
+impl Server {
+    fn start(config: &Path) -> Self {
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(config.with_extension("log"))
+            .unwrap();
+        Self(
+            falcon(config)
+                .arg("serve")
+                .stdout(log)
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn import(config: &Path, cameras: &[CameraId]) {
+    let cameras: Vec<_> = cameras
+        .iter()
+        .map(|id| {
+            let mut camera = synthetic_camera_config(*id);
+            camera.url = "synthetic://test/stream?fps=20&keyframe_every=5"
+                .parse()
+                .unwrap();
+            camera.segment_duration_seconds = 1.0;
+            camera.detection_enabled = false;
+            camera
+        })
+        .collect();
+    let file = write_import(config.with_extension("cameras.toml"), &cameras, None);
+    let done = falcon(config)
+        .args(["config", "import"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// A server's configuration, with footage in `dir`/segments and a spool of
+/// its own.
+fn configure(dir: &Path, name: &str, database: &str, issuer: &MockIssuer) -> FalconConfig {
+    let key = dir.join("master.key");
+    std::fs::write(&key, [42; 32]).unwrap();
+    let bind = format!("127.0.0.1:{}", free_port());
+    let mut config = ConfigBuilder::in_memory()
+        .with_auth(issuer.issuer_url().parse().unwrap(), "falcon")
+        .bind(&bind)
+        .ops_bind(format!("127.0.0.1:{}", free_port()))
+        .public_origin(format!("http://{bind}").parse().unwrap())
+        .storage_filesystem(dir.join("segments"))
+        .database_url(database)
+        .build();
+    config.storage.spool_dir = dir.join(format!("spool-{name}"));
+    config.storage.chunk_duration = Duration::from_secs(2);
+    config.storage.encryption.enabled = true;
+    config.storage.encryption.key_vault = KeyVaultConfig::File { path: key };
+    config
+}
+
+fn write(dir: &Path, name: &str, config: &FalconConfig) -> PathBuf {
+    let path = dir.join(format!("{name}.toml"));
+    std::fs::write(&path, toml::to_string(config).unwrap()).unwrap();
+    path
+}
+
+/// Issue #46: SQLite serves one server. The second is told why, and the
+/// first is unharmed; the file is free again once the first is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_server_on_sqlite_is_refused() {
+    let issuer = MockIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let database = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("falcon.sqlite").display()
+    );
+    let first = configure(dir.path(), "first", &database, &issuer);
+    let second = configure(dir.path(), "second", &database, &issuer);
+    let livez = format!("http://{}/livez", first.server.bind);
+    let alive = async || reqwest::get(&livez).await.is_ok_and(|r| r.status() == 200);
+    let (first, second) = (
+        write(dir.path(), "first", &first),
+        write(dir.path(), "second", &second),
+    );
+    let serve = |config: &Path| {
+        let done = falcon(config)
+            .arg("serve")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(!done.status.success(), "{done:?}");
+        String::from_utf8_lossy(&done.stderr).into_owned()
+    };
+
+    let running = Server::start(&first);
+    until("the first server", &alive).await;
+    let refused = serve(&second);
+    assert!(refused.contains("another falcon serves"), "{refused}");
+    assert!(alive().await);
+    drop(running);
+
+    // A configuration that says so is refused before anything is touched.
+    let mut two = configure(dir.path(), "two", &database, &issuer);
+    two.cluster.replicas = 2;
+    let refused = serve(&write(dir.path(), "two", &two));
+    assert!(refused.contains("cluster.replicas is 2"), "{refused}");
+}
+
+mod postgres {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use falcon_core::{DatabaseConfig, ReplicaId};
+    use falcon_db::{Pool, Repositories, Segment, SegmentWindow};
+    use jiff::{SignedDuration, Timestamp};
+    use testkit::PostgresDatabase;
+
+    use super::*;
+
+    const LEASE: Duration = Duration::from_secs(3);
+
+    /// The cluster as its database has it.
+    struct Observer {
+        repos: Repositories,
+        since: Timestamp,
+    }
+
+    impl Observer {
+        async fn new(url: String) -> Self {
+            let config = DatabaseConfig {
+                url,
+                max_connections: 2,
+                ..DatabaseConfig::default()
+            };
+            Self {
+                repos: Repositories::from_pool(Pool::connect(&config).await.unwrap()),
+                since: Timestamp::now(),
+            }
+        }
+
+        /// The cameras each server records, by the address it is reached at.
+        async fn shares(&self) -> BTreeMap<String, BTreeSet<CameraId>> {
+            let view = self.repos.camera_leases.view(ReplicaId::new()).await;
+            let mut shares = BTreeMap::<_, BTreeSet<_>>::new();
+            for (camera, address) in view.unwrap().elsewhere {
+                shares.entry(address.unwrap()).or_default().insert(camera);
+            }
+            shares
+        }
+
+        async fn sizes(&self) -> Vec<usize> {
+            self.shares().await.values().map(BTreeSet::len).collect()
+        }
+
+        /// The camera's footage, as every timeline and playlist lists it.
+        async fn footage(&self, camera: CameraId) -> Vec<Segment> {
+            let window = SegmentWindow {
+                from: self.since,
+                to: Timestamp::now() + SignedDuration::from_hours(1),
+            };
+            let segments = &self.repos.segments;
+            segments
+                .list_for_camera_in_window(camera, window, 10_000, 0)
+                .await
+                .unwrap()
+        }
+
+        async fn records_past(&self, cameras: &[CameraId], from: Timestamp) {
+            until("every camera to be recorded", async || {
+                for camera in cameras {
+                    let footage = self.footage(*camera).await;
+                    if footage.iter().filter(|s| s.started_at > from).count() < 2 {
+                        return false;
+                    }
+                }
+                true
+            })
+            .await;
+        }
+    }
+
+    /// Seconds from the end of each segment to the start of the next:
+    /// negative where two overlap.
+    fn gaps(footage: &[Segment]) -> Vec<f64> {
+        let pairs = footage.iter().zip(footage.iter().skip(1));
+        pairs
+            .map(|(a, b)| {
+                let apart = b.started_at.duration_since(a.started_at);
+                apart.as_secs_f64() - a.duration_seconds
+            })
+            .collect()
+    }
+
+    fn widest(footage: &[Segment]) -> f64 {
+        gaps(footage).into_iter().fold(0.0, f64::max)
+    }
+
+    struct Client {
+        http: reqwest::Client,
+        base: String,
+        bearer: String,
+    }
+
+    impl Client {
+        async fn get(&self, path: &str) -> reqwest::Response {
+            let request = self.http.get(format!("{}{path}", self.base));
+            request.bearer_auth(&self.bearer).send().await.unwrap()
+        }
+
+        /// The path and query of the URL the API hands a player in `field`.
+        async fn media(&self, path: &str, field: &str) -> String {
+            let answer = self.get(path).await;
+            assert_eq!(answer.status(), 200, "{path}");
+            let answer: serde_json::Value = answer.json().await.unwrap();
+            let url: url::Url = answer[field].as_str().unwrap().parse().unwrap();
+            format!("{}?{}", url.path(), url.query().unwrap())
+        }
+
+        /// Play a playlist and every URI in it.
+        async fn plays(&self, playlist: &str) -> bool {
+            let answer = self.get(playlist).await;
+            if answer.status() != 200 {
+                return false;
+            }
+            let text = answer.text().await.unwrap();
+            let (folder, _) = playlist.split_once('?').unwrap();
+            let folder = folder.rsplit_once('/').unwrap().0;
+            let mut played = 0;
+            for uri in text.lines().filter(|line| !line.starts_with('#')) {
+                if self.get(&format!("{folder}/{uri}")).await.status() != 200 {
+                    return false;
+                }
+                played += 1;
+            }
+            played > 0
+        }
+    }
+
+    /// Issue #46, the chaos test: of two servers one is killed with
+    /// SIGKILL. The other has every camera within the lease, no footage
+    /// overlaps, and what is missing is bounded by the lease and the chunk
+    /// the dead one was writing, which comes back with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_killed_server_is_taken_over_within_the_lease() {
+        let issuer = MockIssuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let database = PostgresDatabase::create().await;
+        let [first, second] = ["first", "second"].map(|name| {
+            let mut config = configure(dir.path(), name, &database.url(), &issuer);
+            config.cluster.replicas = 2;
+            config.cluster.lease_ttl = LEASE;
+            config.cluster.advertise_host = Some("127.0.0.1".into());
+            let address = config.peer_origin().unwrap().to_string();
+            (write(dir.path(), name, &config), address)
+        });
+        let cameras: Vec<CameraId> = (0..4).map(|_| CameraId::new()).collect();
+        import(&first.0, &cameras);
+        let cluster = Observer::new(database.url()).await;
+
+        let doomed = Server::start(&first.0);
+        until("the first server to record them all", async || {
+            cluster.sizes().await == [4]
+        })
+        .await;
+        let _survivor = Server::start(&second.0);
+        until("an even share each", async || {
+            cluster.sizes().await == [2, 2]
+        })
+        .await;
+        cluster.records_past(&cameras, Timestamp::now()).await;
+
+        // Either answers for a camera the other records.
+        let client = |address: &str| Client {
+            http: reqwest::Client::new(),
+            base: address.trim_end_matches('/').to_owned(),
+            bearer: testkit::signed_token(&issuer.issuer_url(), "falcon", "e2e", &["admin"]),
+        };
+        let shares = cluster.shares().await;
+        let theirs = *shares[&first.1].first().unwrap();
+        let at_second = client(&second.1);
+        let live = at_second
+            .media(&format!("/api/cameras/{theirs}/live"), "playlist_url")
+            .await;
+        until("live view through the other server", async || {
+            at_second.get(&live).await.status() == 200
+        })
+        .await;
+        let mut events = at_second.get("/api/events/stream").await;
+        let told = async {
+            let mut heard = String::new();
+            loop {
+                let more = events.chunk().await.unwrap().expect("the stream goes on");
+                heard.push_str(&String::from_utf8_lossy(&more));
+                let mut lines = heard.lines();
+                if lines.any(|l| l.contains("segment") && l.contains(&theirs.to_string())) {
+                    break;
+                }
+            }
+        };
+        let told = tokio::time::timeout(WAIT, told).await;
+        assert!(told.is_ok(), "the other server's events are not streamed");
+        drop(events);
+
+        // SIGKILL.
+        let killed_at = Timestamp::now();
+        drop(doomed);
+        let taken = until("the survivor to have every camera", async || {
+            cluster.shares().await.get(&second.1).map(BTreeSet::len) == Some(4)
+        })
+        .await;
+        assert!(
+            taken < LEASE + Duration::from_secs(1),
+            "taken over after {taken:?}, with leases of {LEASE:?}"
+        );
+        cluster.records_past(&cameras, killed_at).await;
+        // The lease, the chunk being written with the segment after it, and
+        // time for a busy machine to start four cameras.
+        let bound = LEASE.as_secs_f64() + 2.0 + 2.0 + 3.0;
+        let mut missing = BTreeMap::new();
+        for camera in &cameras {
+            let footage = cluster.footage(*camera).await;
+            assert!(widest(&footage) < bound, "{camera}: {:?}", gaps(&footage));
+            missing.insert(*camera, widest(&footage));
+        }
+        // What is listed plays, whoever recorded it.
+        let to = Timestamp::now();
+        let window = format!("from={:.3}&to={to:.3}", cluster.since);
+        let vod = at_second
+            .media(
+                &format!("/api/cameras/{theirs}/timeline?{window}"),
+                "vod_playlist_url",
+            )
+            .await;
+        until("the footage of both servers to play", async || {
+            at_second.plays(&vod).await
+        })
+        .await;
+
+        // It comes back, with the footage it had not stored, and gets its
+        // share again.
+        let _back = Server::start(&first.0);
+        until("an even share each again", async || {
+            cluster.sizes().await == [2, 2]
+        })
+        .await;
+        cluster.records_past(&cameras, Timestamp::now()).await;
+        until("the dead server's last chunks to be sealed", async || {
+            let open = cluster.repos.chunks.list_open(1_000).await.unwrap();
+            !open.iter().any(|open| open.chunk.started_at < killed_at)
+        })
+        .await;
+        for camera in &shares[&first.1] {
+            let footage = cluster.footage(*camera).await;
+            assert!(widest(&footage) <= missing[camera], "{camera}");
+        }
+
+        println!("taken over after {taken:?}; missing at worst, in seconds: {missing:?}");
+        // No two servers ever recorded a camera at once.
+        for camera in &cameras {
+            let footage = cluster.footage(*camera).await;
+            for (gap, pair) in gaps(&footage).iter().zip(footage.windows(2)) {
+                let [a, b] = pair else { unreachable!() };
+                assert!(
+                    a.recording_id == b.recording_id || *gap > -0.25,
+                    "{camera}: recordings overlap by {gap}s"
+                );
+            }
+        }
+    }
+}

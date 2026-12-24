@@ -12,6 +12,8 @@ use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::cluster::Cluster;
+
 /// Start the `retention-sweeper` task, with eviction for the primary disk
 /// (`storage.disk_evict_enabled`) and for `storage.store_quota_bytes`.
 pub(super) fn spawn_retention_sweeper(
@@ -21,16 +23,15 @@ pub(super) fn spawn_retention_sweeper(
     repos: &Repositories,
     disk_monitor: &Option<Arc<DiskMonitor>>,
     event_bus: &Arc<dyn EventBus>,
+    cluster: &Arc<Cluster>,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
-    let sweeper = Arc::new(retention_sweeper(
-        config,
-        storage,
-        stores,
-        repos,
-        disk_monitor,
-        event_bus,
-    ));
+    let duty = cluster.clone();
+    let sweeper = retention_sweeper(config, storage, stores, repos, disk_monitor, event_bus)
+        // One of several servers sweeps for all: two would delete twice the
+        // footage a full store needs gone (adr/0075).
+        .while_on_duty(move || duty.share().leads);
+    let sweeper = Arc::new(sweeper);
     let sweep_cancel = shutdown.child_token();
     spawn_supervised("retention-sweeper", shutdown.clone(), move || {
         let (sweeper, cancel) = (sweeper.clone(), sweep_cancel.clone());

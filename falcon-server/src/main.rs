@@ -6,6 +6,7 @@ mod admin;
 mod backup;
 mod camera_registry;
 mod cli;
+mod cluster;
 mod config_import;
 mod discovery_backend;
 mod face_memory;

@@ -28,11 +28,15 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
-        let infra = TestInfra::new().await.unwrap();
+        Self::beside(TestInfra::new().await.unwrap(), Cluster::alone())
+    }
+
+    /// A server with `cluster`'s place on `infra`'s database.
+    fn beside(infra: TestInfra, cluster: Arc<Cluster>) -> Self {
         let shutdown = GracefulShutdown::new();
         let registry = test_registry(&infra, &shutdown, None);
-        let reconciler =
-            Reconciler::new(registry, infra.repos.clone(), credential_sealer(Some(KEY)));
+        let sealer = credential_sealer(Some(KEY));
+        let reconciler = Reconciler::new(registry, infra.repos.clone(), sealer, cluster);
         Self {
             infra,
             shutdown,
@@ -374,4 +378,98 @@ async fn a_stored_camera_runs_its_own_settings() {
     );
     assert_eq!(built.settings(), cfg.settings());
     assert_eq!(built.identity(), cfg.identity());
+}
+
+/// Issue #46: of two servers on one database each camera runs on exactly
+/// one. It moves when the shares change, only once its chain has stopped,
+/// its footage plays from both, and a deletion made through either stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn servers_hand_cameras_over_and_serve_each_others_footage() {
+    let infra = TestInfra::new().await.unwrap();
+    let member = || {
+        let leases = infra.repos.camera_leases.clone();
+        let ttl = Duration::from_secs(60);
+        Cluster::shared(leases, falcon_core::ReplicaId::new(), None, ttl)
+    };
+    let a = Rig::beside(infra.clone(), member());
+    let b = Rig::beside(infra.clone(), member());
+    let (front, back) = (fast_camera("front"), fast_camera("back"));
+    a.store(&front).await;
+    a.store(&back).await;
+    let running = async |rig: &Rig| -> HashSet<CameraId> {
+        let running = rig.reconciler.registry().running_revisions().await;
+        running.into_keys().collect()
+    };
+
+    a.reconciler.cluster.beat_now().await;
+    assert_eq!(a.reconciler.reconcile_all().await.unwrap(), 0);
+    assert_eq!(running(&a).await, HashSet::from([front.id, back.id]));
+
+    // B joins; A stops one of them and only then lets go of it.
+    b.reconciler.cluster.beat_now().await;
+    a.reconciler.cluster.beat_now().await;
+    b.reconciler.cluster.beat_now().await;
+    b.reconciler.reconcile_all().await.unwrap();
+    assert!(running(&b).await.is_empty(), "A still runs both");
+    a.reconciler.reconcile_all().await.unwrap();
+    b.reconciler.cluster.beat_now().await;
+    b.reconciler.reconcile_all().await.unwrap();
+    let (on_a, on_b) = (running(&a).await, running(&b).await);
+    assert_eq!((on_a.len(), on_b.len()), (1, 1));
+    assert!(on_a.is_disjoint(&on_b));
+    let moved = *on_b.iter().next().unwrap();
+    for rig in [&a, &b] {
+        for id in [front.id, back.id] {
+            assert!(rig.reconciler.registry().serves(id), "{id} plays from both");
+        }
+    }
+
+    // Deleted through A, which does not run it.
+    infra.repos.cameras.delete(moved).await.unwrap();
+    assert_eq!(a.reconciler.apply(moved).await.unwrap(), Applied::Elsewhere);
+    b.reconciler.reconcile_all().await.unwrap();
+    a.reconciler.reconcile_all().await.unwrap();
+    assert!(running(&b).await.is_empty());
+    for rig in [&a, &b] {
+        assert!(!rig.reconciler.registry().serves(moved));
+        rig.reconciler.registry().stop_all().await;
+        rig.shutdown.trigger();
+    }
+}
+
+/// Issue #46: a camera this server loses stops at once, before and without
+/// a reconcile, and runs again when it is this server's again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_camera_stops_at_once() {
+    let infra = TestInfra::new().await.unwrap();
+    let leases = infra.repos.camera_leases.clone();
+    let ttl = Duration::from_secs(60);
+    let cluster = Cluster::shared(leases, falcon_core::ReplicaId::new(), None, ttl);
+    let rig = Rig::beside(infra, cluster.clone());
+    let cfg = fast_camera("porch");
+    rig.store(&cfg).await;
+    cluster.beat_now().await;
+    rig.reconciler.reconcile_all().await.unwrap();
+    rig.records_past(cfg.id, 0).await;
+    let guard = rig
+        .reconciler
+        .spawn_guard(&rig.shutdown, rig.shutdown.child_token());
+
+    cluster.fence_now();
+    // Wait for the guard, then see that nothing more is written.
+    while rig.running(cfg.id).await == Some(1) {
+        tokio::task::yield_now().await;
+    }
+    rig.reconciler.reconcile_all().await.unwrap();
+    assert_eq!(rig.running(cfg.id).await, None);
+    let written = rig.segments(cfg.id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.segments(cfg.id).await, written);
+
+    cluster.beat_now().await;
+    rig.reconciler.reconcile_all().await.unwrap();
+    rig.records_past(cfg.id, written).await;
+    rig.reconciler.registry().stop_all().await;
+    rig.shutdown.trigger();
+    guard.await.unwrap();
 }

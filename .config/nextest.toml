@@ -4,7 +4,8 @@
 # computed at run time (the PostgreSQL socket directory below).
 experimental = ["setup-scripts"]
 
-# The falcon-db contract suite's PostgreSQL tests share one server per run
+# The falcon-db contract suite's PostgreSQL tests, and falcon-server's of
+# several servers on one database, share one server per run
 # (.config/nextest/postgres-server.sh), each on a database of its own. Bound
 # how many run at once so a full workspace run does not migrate a database
 # per core at the same moment.
@@ -17,9 +18,9 @@ command = { command-line = ".config/nextest/postgres-server.sh", relative-to = "
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.scripts]]
-filter = 'package(falcon-db) & test(/::postgres::/)'
+filter = '(package(falcon-db) | package(falcon-server)) & test(/(^|::)postgres::/)'
 setup = 'postgres-server'
 
 [[profile.default.overrides]]
-filter = 'package(falcon-db) & test(/::postgres::/)'
+filter = '(package(falcon-db) | package(falcon-server)) & test(/(^|::)postgres::/)'
 test-group = 'postgres'

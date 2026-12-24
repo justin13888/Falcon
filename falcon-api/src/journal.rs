@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::{EventPayload, EventStream};
-use falcon_db::{EventJournalRepo, JournalEntry};
+use falcon_db::{DbError, EventJournalRepo, JournalEntry};
 use jiff::{SignedDuration, Timestamp};
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt as _;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -23,6 +24,13 @@ pub const JOURNAL_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
 /// How often the writer prunes entries older than [`JOURNAL_RETENTION`].
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// How often the journal is read for other servers' events when no signal
+/// says there are any.
+const TAIL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Rows of the journal read at once.
+const TAIL_PAGE: u32 = 500;
 
 /// Per-subscriber backlog of the live feed. A stream that falls this far
 /// behind reads the gap back from the journal instead.
@@ -105,6 +113,52 @@ pub async fn run_journal_writer(
     info!("event journal writer stopped");
 }
 
+/// Publish on `feed` every event other servers journal, from after `seen`
+/// on, until `cancel` fires (adr/0075). `wake` says there may be more; the
+/// journal is also read every [`TAIL_INTERVAL`], so a lost wake-up delays an
+/// event and loses none.
+///
+/// This server's own events come by twice, once from
+/// [`run_journal_writer`]: an event stream passes over what it has sent.
+///
+/// # Errors
+///
+/// The journal could not be read. `seen` tells where to go on from.
+pub async fn tail_journal(
+    journal: Arc<dyn EventJournalRepo>,
+    feed: JournalFeed,
+    wake: Arc<Notify>,
+    seen: Arc<Mutex<Option<u64>>>,
+    cancel: CancellationToken,
+) -> Result<(), DbError> {
+    let mut seen = seen.lock().await;
+    let mut cursor = match *seen {
+        Some(cursor) => cursor,
+        None => journal.latest_seq().await?,
+    };
+    *seen = Some(cursor);
+    let mut poll = tokio::time::interval(TAIL_INTERVAL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return Ok(()),
+            () = wake.notified() => {}
+            _ = poll.tick() => {}
+        }
+        loop {
+            let page = journal.list_after(cursor, TAIL_PAGE).await?;
+            for entry in page.entries {
+                feed.publish(entry);
+            }
+            cursor = page.scanned_to;
+            *seen = Some(cursor);
+            if page.rows < TAIL_PAGE {
+                break;
+            }
+        }
+    }
+}
+
 async fn prune_expired(journal: &dyn EventJournalRepo) {
     let Ok(cutoff) = Timestamp::now().checked_sub(JOURNAL_RETENTION) else {
         return;
@@ -130,6 +184,42 @@ mod tests {
             status: HealthStatus::Up,
             detail: None,
         }))
+    }
+
+    /// Issue #46: what another server journals reaches this one's streams,
+    /// in order, also after the tail failed and started again.
+    #[tokio::test]
+    async fn another_servers_events_reach_the_feed() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let journal: Arc<dyn EventJournalRepo> = Arc::new(SqlxEventJournalRepo::new(pool));
+        journal.append(&health("before")).await.unwrap();
+        let feed = JournalFeed::new(16);
+        let mut live = feed.subscribe();
+        let wake = Arc::new(Notify::new());
+        let seen = Arc::new(Mutex::new(Some(journal.latest_seq().await.unwrap())));
+        for round in ["first", "second"] {
+            // The first is journaled while nobody tails.
+            let missed = health(round);
+            journal.append(&missed).await.unwrap();
+            let cancel = CancellationToken::new();
+            let tail = tokio::spawn(tail_journal(
+                journal.clone(),
+                feed.clone(),
+                wake.clone(),
+                seen.clone(),
+                cancel.clone(),
+            ));
+            assert_eq!(live.recv().await.unwrap().event.id, missed.id);
+            for _ in 0..2 {
+                let event = health(round);
+                let seq = journal.append(&event).await.unwrap();
+                wake.notify_one();
+                let entry = live.recv().await.unwrap();
+                assert_eq!((entry.seq, entry.event.id), (seq, event.id));
+            }
+            cancel.cancel();
+            tail.await.unwrap().unwrap();
+        }
     }
 
     /// Each event is appended, then published with the `seq` it was

@@ -128,6 +128,7 @@ pub struct RetentionSweeper {
     /// camera a sweep's budget ran out before, so no camera's backlog
     /// starves the cameras after it.
     next_start: AtomicUsize,
+    on_duty: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl std::fmt::Debug for RetentionSweeper {
@@ -214,6 +215,7 @@ impl RetentionSweeper {
             limits: Vec::new(),
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
+            on_duty: Box::new(|| true),
         }
     }
 
@@ -240,6 +242,14 @@ impl RetentionSweeper {
         self
     }
 
+    /// Have [`Self::run`] do nothing while `on_duty` says no: of several
+    /// servers on one database, only one sweeps (adr/0075).
+    #[must_use]
+    pub fn while_on_duty(mut self, on_duty: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.on_duty = Box::new(on_duty);
+        self
+    }
+
     /// Run the sweeper until `cancel` fires.
     #[instrument(skip_all)]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), RecordError> {
@@ -260,11 +270,17 @@ impl RetentionSweeper {
                     return Ok(());
                 }
                 _ = ticker.tick() => {
+                    if !(self.on_duty)() {
+                        continue;
+                    }
                     if let Err(e) = self.sweep_once().await {
                         error!(error = %e, "retention sweep failed");
                     }
                 }
                 _ = pressure_ticker.tick(), if !self.limits.is_empty() => {
+                    if !(self.on_duty)() {
+                        continue;
+                    }
                     if let Err(e) = self.evict_if_pressured().await {
                         error!(error = %e, "eviction pass failed");
                     }

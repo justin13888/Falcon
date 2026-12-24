@@ -7,7 +7,7 @@
 //! rebuilds and stops chains to match the cameras stored in the database
 //! (adr/0046), at boot, after each API write, and on its poll.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use falcon_core::{
@@ -102,10 +102,14 @@ pub(crate) struct CameraRegistryDeps {
     pub snapshots: Arc<Snapshots>,
 }
 
+/// The revision of a chain that was ended; stored ones count from 1.
+const HALTED: i64 = i64::MIN;
+
 /// A running camera's handles: its chain token (a child of the generation's
 /// shutdown token), every task spawned for it, and the stored configuration
 /// revision it was built from.
 struct CameraChain {
+    /// [`HALTED`] once it was ended ahead of its teardown.
     revision: i64,
     token: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
@@ -114,6 +118,9 @@ struct CameraChain {
 pub(crate) struct CameraRegistry {
     deps: CameraRegistryDeps,
     chains: Mutex<HashMap<CameraId, CameraChain>>,
+    /// Cameras another server records, whose stored footage this one serves
+    /// (adr/0075).
+    recorded_only: parking_lot::Mutex<HashSet<CameraId>>,
 }
 
 impl CameraRegistry {
@@ -121,6 +128,7 @@ impl CameraRegistry {
         Arc::new(Self {
             deps,
             chains: Mutex::new(HashMap::new()),
+            recorded_only: parking_lot::Mutex::default(),
         })
     }
 
@@ -160,13 +168,8 @@ impl CameraRegistry {
             tasks.push(spawn_chain(name, token.clone(), factory));
         }
         let (ingest, substream) = (live.main, live.analysed_substream);
-        let recorded = RecordedHls::new(
-            cfg.id,
-            self.deps.media.clone(),
-            self.deps.repos.segments.clone(),
-            self.deps.repos.recordings.clone(),
-            self.deps.hls_registry.cache(),
-        );
+        let recorded = self.recorded(cfg.id);
+        self.recorded_only.lock().remove(&cfg.id);
         self.deps
             .hls_registry
             .register(Arc::new(live.streams.into_iter().fold(
@@ -360,6 +363,44 @@ impl CameraRegistry {
         Ok(())
     }
 
+    fn recorded(&self, id: CameraId) -> RecordedHls {
+        RecordedHls::new(
+            id,
+            self.deps.media.clone(),
+            self.deps.repos.segments.clone(),
+            self.deps.repos.recordings.clone(),
+            self.deps.hls_registry.cache(),
+        )
+    }
+
+    /// Serve the stored footage of `ids`, cameras other servers record, and
+    /// of no other camera that is not running here.
+    pub(crate) fn serve_recorded(&self, ids: HashSet<CameraId>) {
+        let mut served = self.recorded_only.lock();
+        for gone in served.difference(&ids) {
+            self.deps.hls_registry.deregister(*gone);
+        }
+        for id in ids.difference(&served) {
+            self.deps
+                .hls_registry
+                .register(Arc::new(HlsAssembler::new(*id, self.recorded(*id))));
+        }
+        *served = ids;
+    }
+
+    /// End every chain `keep` does not name, at once and without waiting for
+    /// it: this server lost the right to record it (adr/0075). [`Self::stop`]
+    /// still clears up after each, and until then a chain ended here has no
+    /// revision the store could name.
+    pub(crate) async fn halt(&self, keep: impl Fn(CameraId) -> bool) {
+        for (id, chain) in self.chains.lock().await.iter_mut() {
+            if !keep(*id) {
+                chain.token.cancel();
+                chain.revision = HALTED;
+            }
+        }
+    }
+
     /// Teardown-then-rebuild — not in-place mutation (server/wiring.md): the
     /// old chain is cancelled and awaited, then a fresh chain is built from
     /// `cfg`. The rebuild is a recording boundary, not a data loss.
@@ -424,6 +465,12 @@ impl CameraRegistry {
         self.chains.lock().await.len()
     }
 
+    /// Whether `id`'s footage plays from here.
+    #[cfg(test)]
+    pub(crate) fn serves(&self, id: CameraId) -> bool {
+        self.deps.hls_registry.get(id).is_some()
+    }
+
     /// Whether `id` currently has a running chain.
     #[cfg(test)]
     pub(crate) async fn is_running(&self, id: CameraId) -> bool {
@@ -434,9 +481,9 @@ impl CameraRegistry {
     /// registry: the end of a runtime generation (adr/0046).
     pub(crate) async fn stop_all(&self) {
         let ids: Vec<CameraId> = self.chains.lock().await.keys().copied().collect();
-        for id in ids {
-            self.stop(id).await;
-        }
+        // Together: another server may be waiting for all of them.
+        futures::future::join_all(ids.into_iter().map(|id| self.stop(id))).await;
+        self.serve_recorded(HashSet::new());
     }
 
     /// Hand every remaining chain's join handles to the process-wide drain.

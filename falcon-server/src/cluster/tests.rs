@@ -1,0 +1,196 @@
+#![allow(clippy::unwrap_used)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use falcon_core::{BroadcastEventBus, EventBus};
+use falcon_db::ClusterView;
+use testkit::TestInfra;
+
+use super::*;
+
+const TTL: Duration = Duration::from_secs(60);
+
+/// A server on `infra`'s database that others reach at `address`. The
+/// leases work the same on SQLite, which only a test shares.
+pub(super) fn member(infra: &TestInfra, address: Option<Url>) -> Arc<Cluster> {
+    let leases = infra.repos.camera_leases.clone();
+    Cluster::shared(leases, ReplicaId::new(), address, TTL)
+}
+
+impl Cluster {
+    pub(crate) async fn beat_now(&self) -> Duration {
+        self.beat(self.member.as_ref().unwrap(), false)
+            .await
+            .unwrap()
+    }
+
+    pub(crate) fn fence_now(&self) {
+        self.fence();
+    }
+
+    pub(crate) async fn leave_now(&self) {
+        let member = self.member.as_ref().unwrap();
+        member.leases.leave(member.me).await.unwrap();
+    }
+}
+
+fn owned(cluster: &Cluster) -> BTreeSet<CameraId> {
+    cluster.share().owned.clone().unwrap()
+}
+
+fn health() -> Arc<HealthSignal> {
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    Arc::new(HealthSignal::new("cluster:leases", bus))
+}
+
+/// Issue #46: servers come to an even share each, never recording a camera
+/// another still does, and take over when one leaves.
+#[tokio::test]
+async fn servers_share_the_cameras_evenly() {
+    let infra = TestInfra::new().await.unwrap();
+    let mut cameras = BTreeSet::new();
+    for n in 0..5 {
+        cameras.insert(infra.insert_camera(&format!("c{n}")).await.unwrap());
+    }
+    let (a, b) = (member(&infra, None), member(&infra, None));
+    a.beat_now().await;
+    assert_eq!(owned(&a), cameras, "alone, it records them all");
+
+    // The newcomer gets nothing before the other has stopped recording it.
+    b.beat_now().await;
+    assert!(owned(&b).is_empty());
+    a.beat_now().await;
+    let surplus: Vec<CameraId> = a.share().surplus().collect();
+    assert_eq!((owned(&a).len(), surplus.len()), (3, 2));
+    b.beat_now().await;
+    assert!(owned(&b).is_empty(), "their chains have not stopped yet");
+    for id in &surplus {
+        assert!(!a.share().owns(*id));
+        a.give_back(*id).await.unwrap();
+    }
+    b.beat_now().await;
+    assert_eq!(owned(&b), surplus.iter().copied().collect());
+    assert!(a.share().leads ^ b.share().leads, "one of them leads");
+    let first = surplus.first().unwrap();
+    assert_eq!(b.share().owner(*first), Owner::Me);
+    a.beat_now().await;
+    assert_eq!(a.share().owner(*first), Owner::Peer(None));
+
+    a.leave_now().await;
+    b.beat_now().await;
+    assert_eq!(owned(&b), cameras);
+    assert!(b.share().leads);
+}
+
+/// A camera added through a server is that server's while it has room, and
+/// otherwise left to the others.
+#[tokio::test]
+async fn a_new_camera_is_taken_where_there_is_room() {
+    let infra = TestInfra::new().await.unwrap();
+    let (a, b) = (member(&infra, None), member(&infra, None));
+    a.beat_now().await;
+    b.beat_now().await;
+    let first = infra.insert_camera("first").await.unwrap();
+    assert!(a.take(first).await.unwrap());
+    assert!(!b.take(first).await.unwrap(), "the other server's");
+    let second = infra.insert_camera("second").await.unwrap();
+    assert!(!a.take(second).await.unwrap(), "it has its share");
+    assert!(b.take(second).await.unwrap());
+    assert!(a.share().owns(first) && b.share().owns(second));
+}
+
+/// A database that answers until told not to.
+struct Silenced {
+    camera: CameraId,
+    silent: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl CameraLeaseRepo for Silenced {
+    async fn heartbeat(
+        &self,
+        _: ReplicaId,
+        _: Option<String>,
+        _: Duration,
+    ) -> Result<Vec<CameraId>, DbError> {
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(vec![self.camera])
+    }
+    async fn acquire(&self, _: ReplicaId, _: Duration, _: u32) -> Result<Vec<CameraId>, DbError> {
+        Ok(Vec::new())
+    }
+    async fn claim(&self, _: ReplicaId, _: Duration, _: CameraId) -> Result<bool, DbError> {
+        Ok(false)
+    }
+    async fn release(&self, _: ReplicaId, _: CameraId) -> Result<(), DbError> {
+        Ok(())
+    }
+    async fn leave(&self, _: ReplicaId) -> Result<(), DbError> {
+        Ok(())
+    }
+    async fn view(&self, _: ReplicaId) -> Result<ClusterView, DbError> {
+        Ok(ClusterView {
+            cameras: 1,
+            replicas: 1,
+            ..ClusterView::default()
+        })
+    }
+    async fn announce_cameras(&self) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+/// Issue #46: a server that loses the database, even one that hangs rather
+/// than fails, stops recording before its lease can end, and goes on once
+/// the database is back.
+#[tokio::test(start_paused = true)]
+async fn a_server_out_of_touch_stops_before_its_lease_ends() {
+    let database = Arc::new(Silenced {
+        camera: CameraId::new(),
+        silent: AtomicBool::new(false),
+    });
+    let cluster = Cluster::shared(database.clone(), ReplicaId::new(), None, TTL);
+    let mut share = cluster.watch();
+    let leaving = CancellationToken::new();
+    let keeper = {
+        let (cluster, leaving) = (cluster.clone(), leaving.clone());
+        let health = health();
+        tokio::spawn(async move { cluster.run(health, CancellationToken::new(), leaving).await })
+    };
+    share
+        .wait_for(|share| share.owns(database.camera))
+        .await
+        .unwrap();
+    // It renews as long as the database answers.
+    tokio::time::sleep(TTL * 5).await;
+    assert!(cluster.share().owns(database.camera));
+
+    database.silent.store(true, Ordering::SeqCst);
+    let lost_at = Instant::now();
+    share
+        .wait_for(|share| !share.owns(database.camera))
+        .await
+        .unwrap();
+    assert!(!cluster.share().current);
+    // Its last renewal was at the latest just now.
+    assert!(lost_at.elapsed() < TTL, "{:?}", lost_at.elapsed());
+
+    database.silent.store(false, Ordering::SeqCst);
+    share
+        .wait_for(|share| share.owns(database.camera))
+        .await
+        .unwrap();
+    leaving.cancel();
+    keeper.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_that_is_alone_records_everything() {
+    let cluster = Cluster::alone();
+    let camera = CameraId::new();
+    assert!(cluster.share().owns(camera) && cluster.share().leads);
+    assert!(cluster.take(camera).await.unwrap());
+    assert_eq!(cluster.share().owner(camera), Owner::Me);
+}
