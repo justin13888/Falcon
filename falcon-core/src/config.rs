@@ -227,6 +227,8 @@ pub struct ConfigImport {
     _storage: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "database")]
     _database: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "cluster")]
+    _cluster: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "auth")]
     _auth: Option<serde::de::IgnoredAny>,
 }
