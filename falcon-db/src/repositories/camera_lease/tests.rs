@@ -351,6 +351,85 @@ async fn only_unowned_reviews_are_closed(pool: Pool) {
     assert_eq!(reviews.close_open(Some(owned), None).await.unwrap(), 1);
 }
 
+mod lock_order {
+    mod postgres {
+        use super::super::*;
+        use crate::testing::TestDb;
+
+        /// Run `call` for a replica whose leases are stored in the reverse of
+        /// the order of their ids, while another transaction holds the first
+        /// of them. While it waits for that one it must hold none after it:
+        /// `acquire` takes them in id order, and would wait for it in turn.
+        async fn waits_holding_no_later_lease<F, T>(
+            call: impl FnOnce(SqlxCameraLeaseRepo, ReplicaId) -> F,
+        ) -> (T, [CameraId; 2])
+        where
+            F: Future<Output = Result<T, DbError>> + Send + 'static,
+            T: Send + 'static,
+        {
+            let db = TestDb::postgres().await;
+            let repo = SqlxCameraLeaseRepo::new(db.pool.clone());
+            let me = ReplicaId::new();
+            let mut ids = [store_camera(&db.pool).await, store_camera(&db.pool).await];
+            ids.sort_by_key(ToString::to_string);
+            let [first, later] = ids;
+            for camera in [later, first] {
+                assert!(repo.claim(me, TTL, camera).await.unwrap());
+            }
+
+            let Inner::Postgres(pool) = db.pool.inner() else {
+                panic!("not a PostgreSQL pool");
+            };
+            let lock = "SELECT 1 FROM camera_leases WHERE camera_id = $1 FOR UPDATE NOWAIT";
+            let mut other = pool.begin().await.unwrap();
+            sqlx::query(lock)
+                .bind(first.to_string())
+                .execute(&mut *other)
+                .await
+                .unwrap();
+            let call = tokio::spawn(call(repo, me));
+            let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                         AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+            let blocked = async {
+                while !sqlx::query_scalar::<_, bool>(waits)
+                    .fetch_one(&mut *other)
+                    .await
+                    .unwrap()
+                {
+                    assert!(!call.is_finished(), "it did not wait for the first lease");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(30), blocked)
+                .await
+                .expect("it neither finished nor waited for the first lease");
+            let taken = sqlx::query(lock)
+                .bind(later.to_string())
+                .execute(&mut *other)
+                .await;
+            assert!(taken.is_ok(), "it holds the later lease: {taken:?}");
+            other.rollback().await.unwrap();
+            (call.await.unwrap().unwrap(), [first, later])
+        }
+
+        /// Issue #139: a heartbeat that locked its leases in the order it
+        /// found them deadlocked with another replica's `acquire`.
+        #[tokio::test]
+        async fn a_heartbeat_locks_leases_in_id_order() {
+            let (held, both) = waits_holding_no_later_lease(|repo, me| async move {
+                repo.heartbeat(me, None, TTL).await
+            })
+            .await;
+            assert_eq!(HashSet::from(both), held.into_iter().collect());
+        }
+
+        #[tokio::test]
+        async fn leaving_locks_leases_in_id_order() {
+            waits_holding_no_later_lease(|repo, me| async move { repo.leave(me).await }).await;
+        }
+    }
+}
+
 mod postgres_signals {
     mod postgres {
         use crate::repositories::{EventJournalRepo as _, SqlxEventJournalRepo};
