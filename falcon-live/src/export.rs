@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use falcon_core::{CameraId, ClipBody, ClipRange, PortError, RecordingId, Timelapse};
-use falcon_db::{RecordingRepo, Segment, SegmentRepo, SegmentWindow};
+use falcon_db::{ChunkRepo, ChunkState, RecordingRepo, Segment, SegmentRepo, SegmentWindow};
 use falcon_storage::{ChunkStore, FragmentRange, StorageError, StorageKey};
 use jiff::SignedDuration;
 use metrics::counter;
@@ -49,10 +49,24 @@ struct FragmentRef {
     range: FragmentRange,
 }
 
+impl FragmentRef {
+    fn of(row: &Segment) -> Result<Self, StorageError> {
+        Ok(Self {
+            key: StorageKey::new(row.storage_key.clone())?,
+            camera: row.camera_id,
+            range: FragmentRange {
+                offset: row.byte_offset,
+                len: row.size_bytes,
+            },
+        })
+    }
+}
+
 /// Reads a camera's stored footage for export.
 #[derive(Clone)]
 pub struct Exporter {
     media: Arc<ChunkStore>,
+    chunks: Arc<dyn ChunkRepo>,
     segments: Arc<dyn SegmentRepo>,
     recordings: Arc<dyn RecordingRepo>,
 }
@@ -72,11 +86,13 @@ impl Exporter {
     #[must_use]
     pub fn new(
         media: Arc<ChunkStore>,
+        chunks: Arc<dyn ChunkRepo>,
         segments: Arc<dyn SegmentRepo>,
         recordings: Arc<dyn RecordingRepo>,
     ) -> Self {
         Self {
             media,
+            chunks,
             segments,
             recordings,
         }
@@ -130,12 +146,53 @@ impl Exporter {
         Ok(Init::parse(&bytes).ok())
     }
 
+    /// A fragment's bytes, or `None` when retention deleted it.
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::StillRecording`] when it is in another server's spool.
+    async fn read(&self, fragment: &FragmentRef) -> Result<Option<Bytes>, LiveError> {
+        // Twice: a chunk may be sealed, and so stored, between a look for its
+        // bytes and one at its row.
+        for _ in 0..2 {
+            let read = self
+                .media
+                .read_fragment(&fragment.key, fragment.camera, fragment.range)
+                .await;
+            match read {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(StorageError::NotFound { .. }) => {}
+                Err(e) => return Err(e.into()),
+            }
+            match self.chunks.get(fragment.key.as_str()).await? {
+                None => return Ok(None),
+                Some(chunk) if chunk.state == ChunkState::Open => {
+                    return Err(LiveError::StillRecording);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Fail when `newest`, the last fragment of a range, is another server's
+    /// to read. Only the end of a camera's footage can be, and finding out
+    /// first spares reading all before it.
+    async fn check_end(&self, newest: &Segment) -> Result<(), LiveError> {
+        let chunk = self.chunks.get(&newest.storage_key).await?;
+        if chunk.is_some_and(|chunk| chunk.state == ChunkState::Open) {
+            self.read(&FragmentRef::of(newest)?).await?;
+        }
+        Ok(())
+    }
+
     /// Scan `range` and lay its clip, or its `timelapse`, out. `None` when the range holds no
     /// footage, or `cancelled` was set before the scan ended.
     ///
     /// A recording whose init segment is missing or unreadable, and a
     /// fragment deleted by retention or not parseable, are skipped and
-    /// counted; any other read failure fails the scan.
+    /// counted; any other read failure fails the scan, a fragment only
+    /// another server can read yet included.
     pub(crate) async fn scan(
         &self,
         range: ClipRange,
@@ -146,6 +203,9 @@ impl Exporter {
         let rows = self.fragments(range).await?;
         let total = rows.len() as u64;
         progress(0, total);
+        if let Some(newest) = rows.last() {
+            self.check_end(newest).await?;
+        }
         let mut builder = ClipBuilder::new(timelapse);
         let mut fragments: Vec<FragmentRef> = Vec::new();
         let mut current: Option<(RecordingId, bool)> = None;
@@ -165,20 +225,9 @@ impl Exporter {
                 current = Some((row.recording_id, init.is_some()));
             }
             if current.is_some_and(|(_, ok)| ok) {
-                let fragment = FragmentRef {
-                    key: StorageKey::new(row.storage_key.clone())?,
-                    camera: row.camera_id,
-                    range: FragmentRange {
-                        offset: row.byte_offset,
-                        len: row.size_bytes,
-                    },
-                };
-                match self
-                    .media
-                    .read_fragment(&fragment.key, fragment.camera, fragment.range)
-                    .await
-                {
-                    Ok(bytes) => match builder.add_fragment(fragments.len(), &bytes) {
+                let fragment = FragmentRef::of(row)?;
+                match self.read(&fragment).await? {
+                    Some(bytes) => match builder.add_fragment(fragments.len(), &bytes) {
                         Ok(()) => {
                             fragment.key.as_str().hash(&mut hasher);
                             fragment.range.offset.hash(&mut hasher);
@@ -191,10 +240,9 @@ impl Exporter {
                                 .increment(1);
                         }
                     },
-                    Err(StorageError::NotFound { .. }) => {
+                    None => {
                         counter!("falcon_export_skipped_total", "reason" => "deleted").increment(1);
                     }
-                    Err(e) => return Err(e.into()),
                 }
             }
             progress(scanned, total);

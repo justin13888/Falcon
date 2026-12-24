@@ -11,10 +11,9 @@
 #                (e2e/backing.yaml): both replicas ready with the database
 #                and storage checks ok; a PDB allowing one disruption; the
 #                Service keeps answering while a replica is deleted, and the
-#                Deployment returns to two ready replicas.
-#
-# Per-camera lease takeover across replicas is not asserted here: leases
-# (adr/0007) are not implemented yet.
+#                Deployment returns to two ready replicas. Two cameras are
+#                recorded by one replica each; when a pod is killed the other
+#                records both within the lease (adr/0075).
 #
 # FALCON_E2E_IMAGE names an image already built (CI builds it with the
 # layer cache); otherwise deploy/Dockerfile is built as falcon:e2e.
@@ -183,6 +182,56 @@ grep -q '"storage":"ok"' <<<"$ready" || die "storage check: $ready"
 k -n "$ns" get networkpolicy ha-falcon >/dev/null || die "no NetworkPolicy"
 eventually "the PDB does not allow one disruption" \
   jsonpath_is "$ns" pdb/ha-falcon .status.disruptionsAllowed 1
+
+# metric POD NAME: the sum of a metric's samples on one pod.
+metric() {
+  local ip
+  ip="$(k -n "$ns" get pod "$1" -o jsonpath='{.status.podIP}')"
+  get "$ns" "http://$ip:9464/metrics" | awk -v name="$2" '$1 ~ "^" name { n += $NF } END { print n + 0 }'
+}
+ha_pods() { k -n "$ns" get pod -l app.kubernetes.io/instance=ha -o jsonpath='{.items[*].metadata.name}'; }
+# leases: how many cameras each replica holds, sorted, as PostgreSQL has it.
+leases() {
+  k -n "$ns" exec deploy/postgres -- psql -U falcon -d falcon -tAc \
+    "SELECT COALESCE(string_agg(n::text, ' ' ORDER BY n), '') FROM (SELECT count(*) AS n FROM camera_leases
+     WHERE expires_at > extract(epoch from now()) * 1000 GROUP BY holder) AS held"
+}
+leases_are() { [[ $(leases) == "$1" ]]; }
+
+step "HA: each camera is recorded by one replica"
+for n in 1 2; do
+  cat <<TOML
+[cameras.ha$n]
+id = "0192f7b8-7c80-7000-8000-0000000000a$n"
+name = "ha$n"
+url = "synthetic://ha$n?fps=10&keyframe_every=10"
+recording = { continuous_days = 1 }
+detection_enabled = false
+face_enabled = false
+TOML
+done | k -n "$ns" exec -i deploy/ha-falcon -- falcon config import /dev/stdin
+eventually "the replicas do not hold one camera each" leases_are "1 1"
+for pod in $(ha_pods); do
+  records() { (($(metric "$pod" falcon_recorder_frames_recorded_total) > 0)); }
+  eventually "$pod records nothing" records
+done
+
+step "HA: a killed replica's camera is taken over within the lease"
+read -r victim survivor <<<"$(ha_pods)"
+k -n "$ns" delete pod "$victim" --grace-period=0 --force --wait=false
+# cluster.lease_ttl is 15 s; its replacement may already share with the
+# survivor by the time this looks, so what counts is that no camera waits.
+sleep 17
+unowned() {
+  k -n "$ns" exec deploy/postgres -- psql -U falcon -d falcon -tAc \
+    "SELECT count(*) FROM cameras c WHERE NOT EXISTS (SELECT 1 FROM camera_leases l
+     WHERE l.camera_id = c.id AND l.expires_at > extract(epoch from now()) * 1000)"
+}
+[[ $(unowned) == 0 ]] || die "a camera has no owner after the lease ended"
+records() { (($(metric "$survivor" falcon_recorder_frames_recorded_total) > 0)); }
+eventually "the survivor records nothing" records
+k -n "$ns" rollout status deploy/ha-falcon --timeout=5m
+eventually "not back to one camera each" leases_are "1 1"
 
 step "HA: the Service keeps answering while a replica goes"
 victim="$(k -n "$ns" get pod -l app.kubernetes.io/instance=ha -o jsonpath='{.items[0].metadata.name}')"

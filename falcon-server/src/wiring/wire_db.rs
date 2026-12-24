@@ -3,32 +3,62 @@
 
 use std::sync::Arc;
 
-use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
-use falcon_db::{Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity};
+use falcon_core::{
+    EventBus, FalconConfig, GracefulShutdown, HealthSignal, ReplicaId, spawn_supervised,
+};
+use falcon_db::{
+    Backend, InstanceLock, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
+};
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
-use tracing::warn;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
 
 use super::WiringError;
+use crate::cluster::Cluster;
 
 /// Interval between `falcon_db_pool_connections` gauge samples for the
 /// `db-pool-metrics` task ([core/observability] catalog). Two atomic reads;
 /// cadence matches the other samplers.
 const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The database, and this server's place among the ones on it.
+pub(super) struct Database {
+    pub(super) pool: Pool,
+    pub(super) repos: Repositories,
+    pub(super) cluster: Arc<Cluster>,
+    pub(super) metrics_handle: JoinHandle<()>,
+    /// Keeps every other server off a SQLite file while this one runs.
+    pub(super) instance_lock: Option<InstanceLock>,
+}
+
 /// Connect (and, with `database.auto_migrate`, migrate) the pool and start
-/// its gauge sampler.
+/// its gauge sampler. On SQLite this takes the instance lock first, so a
+/// second server changes nothing; on PostgreSQL this server is one of
+/// several, under a new id (adr/0075).
 pub(super) async fn open(
     config: &FalconConfig,
     shutdown: &GracefulShutdown,
-) -> Result<(Pool, Repositories, JoinHandle<()>), WiringError> {
+) -> Result<Database, WiringError> {
+    let instance_lock = InstanceLock::acquire(&config.database).map_err(WiringError::Database)?;
     let pool = Pool::connect(&config.database)
         .await
         .map_err(WiringError::Database)?;
     if config.database.auto_migrate {
         pool.migrate().await.map_err(WiringError::Database)?;
     }
-    let repos = Repositories::from_pool(pool.clone());
+    let (repos, cluster) = match pool.backend() {
+        Backend::Sqlite => (Repositories::from_pool(pool.clone()), Cluster::alone()),
+        Backend::Postgres => {
+            let me = ReplicaId::new();
+            let repos = Repositories::for_replica(pool.clone(), me);
+            let (address, ttl) = (config.peer_origin(), config.cluster.lease_ttl);
+            info!(replica = %me, address = address.as_ref().map(tracing::field::display),
+                "sharing the cameras with the other servers on this database");
+            let cluster = Cluster::shared(repos.camera_leases.clone(), me, address, ttl);
+            (repos, cluster)
+        }
+    };
 
     // Pool gauge sampler ([core/observability] catalog,
     // `falcon_db_pool_connections{state}`).
@@ -46,7 +76,45 @@ pub(super) async fn open(
             }
         }
     });
-    Ok((pool, repos, pool_metrics_handle))
+    Ok(Database {
+        pool,
+        repos,
+        cluster,
+        metrics_handle: pool_metrics_handle,
+        instance_lock,
+    })
+}
+
+/// Start taking part in the leases: the keeper, which gives them up once
+/// `leaving` fires, and the listener for what the other servers signal.
+/// Nothing on a server that is alone.
+pub(super) fn spawn_cluster(
+    cluster: &Arc<Cluster>,
+    pool: &Pool,
+    event_bus: &Arc<dyn EventBus>,
+    shutdown: &GracefulShutdown,
+    leaving: CancellationToken,
+) -> Vec<JoinHandle<()>> {
+    if !cluster.is_shared() {
+        return Vec::new();
+    }
+    let health = Arc::new(HealthSignal::new("cluster:leases", event_bus.clone()));
+    let keeper = spawn_supervised("camera-leases", shutdown.clone(), {
+        let (cluster, closing) = (cluster.clone(), shutdown.child_token());
+        move || {
+            let cluster = cluster.clone();
+            let (health, closing, leaving) = (health.clone(), closing.clone(), leaving.clone());
+            async move { cluster.run(health, closing, leaving).await }
+        }
+    });
+    let listener = spawn_supervised("cluster-signals", shutdown.clone(), {
+        let (cluster, pool, cancel) = (cluster.clone(), pool.clone(), shutdown.child_token());
+        move || {
+            let (cluster, pool, cancel) = (cluster.clone(), pool.clone(), cancel.clone());
+            async move { cluster.listen(pool, cancel).await }
+        }
+    });
+    vec![keeper, listener]
 }
 
 /// Start the `health-recorder` task.

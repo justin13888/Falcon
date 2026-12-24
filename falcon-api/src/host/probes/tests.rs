@@ -159,7 +159,7 @@ async fn readyz_degrades_on_any_failed_check_with_its_detail() {
 }
 
 #[test]
-fn camera_ownership_is_ready_with_an_owned_camera_or_none_expected() {
+fn camera_ownership_is_ready_with_a_running_camera_or_none_expected() {
     let cases = [
         (0, false, true),
         (0, true, false),
@@ -168,9 +168,9 @@ fn camera_ownership_is_ready_with_an_owned_camera_or_none_expected() {
         // A chain still running for a camera just removed.
         (1, false, true),
     ];
-    for (owned, any_expected, ready) in cases {
+    for (running, any_expected, ready) in cases {
         let ownership = CameraOwnership {
-            owned,
+            running,
             any_expected,
         };
         assert_eq!(ownership.is_ready(), ready, "{ownership:?}");

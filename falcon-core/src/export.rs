@@ -133,6 +133,13 @@ pub enum ExportError {
     /// As many inline clips as may be are being scanned.
     #[error("too many clips are being prepared")]
     Busy,
+    /// The range reaches footage only the server recording it can read yet
+    /// (adr/0075).
+    #[error(
+        "the end of the range is still being recorded and cannot be read from this server yet; \
+         try again in a minute"
+    )]
+    StillRecording,
     /// Reading or remuxing the footage failed.
     #[error(transparent)]
     Failed(#[from] PortError),
@@ -147,7 +154,9 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// # Errors
     ///
     /// [`ExportError::Busy`] when as many inline scans run as may;
-    /// [`ExportError::NoFootage`] when the range holds none.
+    /// [`ExportError::NoFootage`] when the range holds none;
+    /// [`ExportError::StillRecording`] when only another server can read the
+    /// end of it.
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
 
     /// Queue a scan of `range` for `owner`, into a clip or into `timelapse`.

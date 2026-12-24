@@ -174,6 +174,7 @@ listed where multiple writers overlap):
 | `storage:replication` | one `Replicator` per replica, one shared signal ([storage/redundancy](../storage/redundancy.md)) | three passes in a row failed for a replica, one cause per replica; recovers once it takes something |
 | `storage:writes` | every `Recorder`, one shared signal ([stream/recording](../stream/recording.md)) | a recording ended because storage refused its footage, one cause per camera; recovers once a whole chunk is stored, or the camera stops |
 | `storage:snapshots` | `db-snapshot` task ([operations/backup-restore](../operations/backup-restore.md)) | the last database snapshot failed; recovers on the next that succeeds |
+| `cluster:leases` | the server's lease keeper (`falcon-server/src/cluster.rs`) | this server could not renew its camera leases (adr/0075); recovers once it does |
 
 New degradable components register their name in this table in the same
 commit that introduces them (the SLICES.md Phase 6 slices each add one).

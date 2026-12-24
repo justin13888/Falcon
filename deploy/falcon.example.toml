@@ -14,7 +14,7 @@
 
 [server]
 bind = "0.0.0.0:3000"
-ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0017)
+ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0076)
 public_origin = "http://localhost:3000"
 enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
 
@@ -36,6 +36,13 @@ auto_migrate = true
 # wal_autocheckpoint_pages = 1000
 # journal_size_limit_bytes = 67108864
 # checkpoint_on_shutdown = true
+
+# Several servers on one PostgreSQL database share the cameras (adr/0075).
+# SQLite serves one server.
+# [cluster]
+# replicas = 2
+# lease_ttl = "15s"                       # how long a dead server's cameras wait
+# advertise_host = "10.0.0.5"             # where the others reach this one
 
 [storage.primary]
 kind = "filesystem"

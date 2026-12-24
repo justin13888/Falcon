@@ -12,6 +12,8 @@ use tracing::{instrument, warn};
 
 use crate::error::DbError;
 use crate::pool::{Backend, Inner, Pool, on_pool};
+use crate::repositories::camera_lease::NOTIFY_SQL;
+use crate::signals::Signal;
 use crate::time::SqlTimestamp;
 
 /// One journaled event and the position it was appended at.
@@ -142,6 +144,12 @@ impl EventJournalRepo for SqlxEventJournalRepo {
                     .bind(at)
                     .bind(&payload)
                     .fetch_optional(&mut *tx)
+                    .await?;
+                // Sent when the row is there to read, to every replica's
+                // event streams (adr/0075).
+                sqlx::query(NOTIFY_SQL)
+                    .bind(Signal::Journal.channel())
+                    .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
                 inserted

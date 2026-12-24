@@ -1,15 +1,19 @@
-# The HA deployment (adr/0007, adr/0041), layered on values.yaml:
+# The HA deployment (adr/0075, adr/0041), layered on values.yaml:
 #
 #   helm install falcon oci://ghcr.io/justin13888/charts/falcon \
 #     -f values-ha.yaml \
 #     --set masterKey.existingSecret=falcon-master-key \
 #     --set publicOrigin=https://falcon.example.com
 #
-# N replicas on PostgreSQL and S3-compatible object storage, so no replica
-# holds state another needs. It expects three Secrets: the master key, the
-# database URL (key `url`, postgres://USER:PASSWORD@HOST/DB) and the S3
-# secret access key (key `secret-key`). Set the bucket, region, endpoint
-# and access key id in `config` below.
+# N replicas on PostgreSQL and S3-compatible object storage. Each camera is
+# recorded by one of them, and another takes it over within
+# cluster.lease_ttl when that one is lost. PostgreSQL has to be highly
+# available itself: without it no replica records.
+#
+# It expects three Secrets: the master key, the database URL (key `url`,
+# postgres://USER:PASSWORD@HOST/DB) and the S3 secret access key (key
+# `secret-key`). Set the bucket, region, endpoint and access key id in
+# `config` below.
 
 replicaCount: 2
 
@@ -39,7 +43,8 @@ s3:
   existingSecret: falcon-s3
 
 # The database and storage are outside the pod; /app/data holds only the
-# chunk spool, as pod-local scratch.
+# chunk spool, as pod-local scratch: a container that restarts finds its
+# unsealed chunks there, and a pod that is lost takes them along.
 persistence:
   enabled: false
 

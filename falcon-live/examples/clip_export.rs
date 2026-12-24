@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let recordings = Arc::new(SqlxRecordingRepo::new(pool.clone()));
     let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
-    let chunks = SqlxChunkRepo::new(pool.clone());
+    let chunks = Arc::new(SqlxChunkRepo::new(pool.clone()));
 
     // One recording: its init segment, then three 1 s fragments in a chunk.
     let start = now - SignedDuration::from_secs(60);
@@ -134,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Export the whole range inline.
     let exports = ExportQueue::new(
-        Exporter::new(media, segments, recordings),
+        Exporter::new(media, chunks, segments, recordings),
         Arc::new(SqlxHoldRepo::new(pool)),
         QueueLimits::default(),
     );

@@ -103,6 +103,8 @@ query string and the userinfo's password.
 | `NotFound { entity, id }` | A mutation matched zero rows. |
 | `Conflict { entity, key }` | Unique-constraint violation. |
 | `InvalidRow { entity, source }` | Row decoded from the database is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
+| `InUse { path }` | Another server holds the SQLite database's lock file (adr/0075). |
+| `InstanceLock { .. }` | The lock file could not be opened or locked. |
 | `Sqlx(sqlx::Error)` | Everything else, `#[from]`. |
 
 `DbError::from_sqlx(entity, key, err)` (`error.rs:32-42`) classifies: if the
@@ -145,7 +147,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete` | Idempotent; cascades recordings → chunks → segments rows ([schema.md](schema.md)). Footage under a retention hold → `Held`, nothing deleted (adr/0064). |
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
-| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
+| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; no such camera → `NotFound`. `false`, and nothing written, while another replica holds the camera's lease (adr/0075). |
 | `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
 | `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
 | `get_masks` / `set_masks` | The `masks_json` analysis-mask override (migration 0011, adr/0038), with `get_zones` / `set_zones`' contract; neither touches the other's column. |
@@ -184,7 +186,7 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `open` | Inserts an `open` row before the chunk's spool entry exists, so recovery can attribute every spooled byte. |
 | `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
 | `get` | `Option<Chunk>`. |
-| `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
+| `list_open` | Chunks still `open`, each with whether its writer is this server, another that is running, or one that is gone — what boot recovery and the runtime chunk sweep reconcile. |
 | `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). A held chunk is listed only to be tiered, never to expire (adr/0064). |
 | `set_tier` | Sets a chunk's retention tier. |
 | `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
@@ -231,6 +233,7 @@ and 0025, adr/0038).
 |---|---|
 | `upsert` | Inserts, or rewrites only the columns analysis owns (`severity`, `ended_at`, the labels with their scores, the zones); a reviewer's marks survive every upsert. |
 | `close_open` | Ends every open item, of one camera when given, except `keep`, at its latest detection after its start, else at its start; returns how many closed. |
+| `close_unowned` | The same for the items of every camera no server leases. |
 | `get` | `Option<ReviewItemRow>`. |
 | `list` | `ReviewFilter { camera_id, severity, since (>=), until (<), acknowledged, bookmarked, false_positive }` on `started_at`, `ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`. |
 | `search` | `ReviewFilter` also takes `labels`, `zones` and `identities` (any of each), `min_score` (of the named labels, or any), and `reviewed` by `viewer`. The items after a `ReviewCursor (started_at, id)`, in `list`'s order, each with the viewer's `reviewed_at` (adr/0069). |
@@ -263,6 +266,20 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 >=, resource =, limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
+
+**`CameraLeaseRepo`** (`repositories/camera_lease.rs`, migration 0030,
+adr/0075). Every time is the database's own.
+
+| Method | Contract |
+|---|---|
+| `heartbeat` | Registers the server and renews it and every lease it still holds; a lease that ended is not revived. |
+| `acquire`, `claim` | Takes unheld cameras, or one, up to a limit. One statement decides, so of several servers asking at once one gets it. |
+| `release`, `leave` | Gives up one camera; all of them and the server's own row. |
+| `view` | The servers running, their leader, this one's cameras, who holds the others and how many nobody does. |
+
+`Pool::listen` (`signals.rs`) yields what other servers `NOTIFY`: the
+journal, the cameras or the leases changed, or `Resync` after a lost
+connection, when anything may have. `None` on SQLite.
 
 **Alerts** (migrations 0014 and 0027, adr/0072, [server/alerts](../server/alerts.md)):
 

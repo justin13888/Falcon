@@ -135,7 +135,7 @@ fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
 
 /// The master key is read while the storage stack is built, so a key that
 /// cannot be used fails boot before `/startupz` reports `keys` done
-/// (adr/0017), instead of failing the first recording.
+/// (adr/0076), instead of failing the first recording.
 #[tokio::test]
 async fn storage_build_reads_the_master_key() {
     let dir = tempfile::tempdir().unwrap();

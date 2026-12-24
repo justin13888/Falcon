@@ -72,7 +72,7 @@ fn owning(ownership: Result<CameraOwnership, String>) -> OwnershipProbe {
 }
 
 const NO_CAMERAS: CameraOwnership = CameraOwnership {
-    owned: 0,
+    running: 0,
     any_expected: false,
 };
 
@@ -97,7 +97,7 @@ async fn ready_with(
 
 /// The checks are exactly the database, storage, store identity and camera
 /// ownership: the
-/// disk is never a readiness input (adr/0017).
+/// disk is never a readiness input (adr/0076).
 #[tokio::test]
 async fn ready_is_200_with_live_dependencies() {
     let h = Harness::new().await;
@@ -186,27 +186,30 @@ async fn ready_is_503_when_the_database_is_unavailable() {
     assert_eq!(body["checks"]["storage"], "ok");
 }
 
-/// Configured cameras with none owned is not ready; one owned camera, or
-/// none expected, is.
+/// Cameras to record with none running is not ready; one running camera, or
+/// none to record, is (adr/0076).
 #[tokio::test]
-async fn ready_requires_an_owned_camera_when_cameras_are_expected() {
+async fn ready_requires_a_running_camera_when_cameras_are_expected() {
     let h = Harness::new().await;
     let storage = || Arc::new(OpendalStorage::memory().unwrap()) as Arc<dyn Storage>;
-    let unowned = CameraOwnership {
-        owned: 0,
+    let idle = CameraOwnership {
+        running: 0,
         any_expected: true,
     };
-    let resp = ready(&h, storage(), Ok(unowned)).await;
+    let resp = ready(&h, storage(), Ok(idle)).await;
     assert_eq!(resp.status().as_u16(), 503);
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["status"], "degraded");
     assert_ne!(body["checks"]["cameras"], "ok");
 
-    let owned = CameraOwnership {
-        owned: 1,
+    let recording = CameraOwnership {
+        running: 1,
         any_expected: true,
     };
-    assert_eq!(ready(&h, storage(), Ok(owned)).await.status().as_u16(), 200);
+    assert_eq!(
+        ready(&h, storage(), Ok(recording)).await.status().as_u16(),
+        200
+    );
 
     let resp = ready(&h, storage(), Err("lease table unreachable".into())).await;
     assert_eq!(resp.status().as_u16(), 503);

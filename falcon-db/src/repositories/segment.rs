@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
+use crate::repositories::camera_lease::on_clock;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::Segment;
@@ -59,7 +60,9 @@ pub trait SegmentRepo: Send + Sync + 'static {
     /// window, `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the
     /// `playbackTimeline` page feed and the VOD playlist generator's query
     /// ([api/graphql](../../../docs/api/graphql.md),
-    /// [stream/hls](../../../docs/stream/hls.md)).
+    /// [stream/hls](../../../docs/stream/hls.md)). Without the fragments
+    /// spooled at a replica that is gone: nothing can read them until it is
+    /// back to seal them (adr/0075).
     async fn list_for_camera_in_window(
         &self,
         camera_id: CameraId,
@@ -227,12 +230,18 @@ impl SegmentRepo for SqlxSegmentRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(concat!(
+        on_clock!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
             " FROM segments \
              WHERE camera_id = $1 AND started_at >= $2 AND started_at < $3 \
-             ORDER BY started_at ASC LIMIT $4 OFFSET $5"
+             AND NOT EXISTS (SELECT 1 FROM chunks c \
+                 WHERE c.storage_key = segments.storage_key \
+                 AND c.state = 'open' AND c.writer IS NOT NULL \
+                 AND NOT EXISTS (SELECT 1 FROM replicas r \
+                     WHERE r.id = c.writer AND r.expires_at > ",
+            now!(),
+            ")) ORDER BY started_at ASC LIMIT $4 OFFSET $5"
         ))
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(window.from))

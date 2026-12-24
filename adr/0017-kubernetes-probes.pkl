@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 17
 title = "Kubernetes probes and a separate ops port"
-status = "accepted"
+status = "superseded"
 date = "2026-11-21"
+supersededBy = 76
 context {
   "Kubernetes is a first-class target and needs distinct liveness, readiness and startup signals."
   "Metrics should not share the public API listener."

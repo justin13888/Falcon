@@ -12,7 +12,8 @@ use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
     OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, SnapshotSource,
     StorageDisks, StreamKey, TokenVerifier, cors_layer, ops_router, readiness_probe,
-    require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
+    require_stream_access, resolve_client_ip, run_journal_writer, tail_journal, track_http_metrics,
+    with_api,
 };
 use falcon_core::{
     AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FaceMemory, FalconConfig,
@@ -30,6 +31,8 @@ use url::Url;
 
 use super::WiringError;
 use crate::camera_registry::CameraRegistry;
+use crate::cluster::Cluster;
+use crate::cluster::relay::{Relay, relay_to_owner};
 
 /// Resolve the externally reachable origin used to materialize absolute URLs
 /// (HLS playlist `liveStream` query, share links).
@@ -151,6 +154,35 @@ pub(super) fn spawn_event_journal(
     (feed, handle)
 }
 
+/// On one of several servers, put the events the others journal on `feed`
+/// too, supervised (adr/0075).
+pub(super) fn spawn_journal_tail(
+    cluster: &Arc<Cluster>,
+    feed: &JournalFeed,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> Option<JoinHandle<()>> {
+    if !cluster.is_shared() {
+        return None;
+    }
+    let (journal, feed) = (repos.journal.clone(), feed.clone());
+    let (wake, seen) = (cluster.journaled(), Arc::default());
+    let cancel = shutdown.child_token();
+    Some(spawn_supervised(
+        "journal-tail",
+        shutdown.clone(),
+        move || {
+            tail_journal(
+                journal.clone(),
+                feed.clone(),
+                wake.clone(),
+                Arc::clone(&seen),
+                cancel.clone(),
+            )
+        },
+    ))
+}
+
 /// The clip exporter, with its job worker supervised (adr/0042). The worker
 /// stops when shutdown begins, abandoning a job in progress.
 pub(super) fn spawn_export_queue(
@@ -160,6 +192,7 @@ pub(super) fn spawn_export_queue(
 ) -> (Arc<ExportQueue>, JoinHandle<()>) {
     let exporter = Exporter::new(
         media.clone(),
+        repos.chunks.clone(),
         repos.segments.clone(),
         repos.recordings.clone(),
     );
@@ -184,6 +217,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) face_enroller: Option<Arc<FaceEnroller>>,
     pub(super) face_memory: Arc<dyn FaceMemory>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
+    pub(super) cluster: &'a Arc<Cluster>,
     pub(super) camera_lifecycle: Arc<dyn CameraLifecycle>,
     pub(super) settings_lifecycle: Arc<dyn SettingsLifecycle>,
     pub(super) credentials: CredentialSealer,
@@ -199,26 +233,38 @@ pub(super) struct RouterParts<'a> {
     pub(super) shutdown: &'a GracefulShutdown,
 }
 
-/// This process's camera ownership: until per-camera leases exist
-/// (adr/0007), it owns every camera it runs a chain for, and a camera row
-/// is a camera that needs an owner.
+/// How this server stands with the cameras it is to record (adr/0076): the
+/// ones it leases, or every stored one when it is alone. One of several that
+/// lost touch with the database is not ready, whatever it runs.
 pub(super) fn camera_ownership(
     repos: &Repositories,
     camera_registry: &Arc<CameraRegistry>,
+    cluster: &Arc<Cluster>,
 ) -> OwnershipProbe {
     let cameras = repos.cameras.clone();
     let registry = camera_registry.clone();
+    let cluster = cluster.clone();
     Arc::new(move || {
         let cameras = cameras.clone();
         let registry = registry.clone();
+        let (current, leased) = {
+            let share = cluster.share();
+            (share.current, share.owned())
+        };
         Box::pin(async move {
-            let any_expected = !cameras
-                .list(1, 0)
-                .await
-                .map_err(|e| e.to_string())?
-                .is_empty();
+            if !current {
+                return Err("this server holds no current camera leases".to_owned());
+            }
+            let any_expected = match leased {
+                Some(leased) => leased > 0,
+                None => !cameras
+                    .list(1, 0)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_empty(),
+            };
             Ok(CameraOwnership {
-                owned: registry.running_count().await,
+                running: registry.running_count().await,
                 any_expected,
             })
         })
@@ -239,6 +285,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         face_enroller,
         face_memory,
         camera_registry,
+        cluster,
         camera_lifecycle,
         settings_lifecycle,
         credentials,
@@ -255,12 +302,12 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness over the live dependency handles: the pool via the
     // repositories, object storage, the stores' identity, and camera
-    // ownership; never the disk (adr/0017). Built before `repos` is moved into the API context.
+    // ownership; never the disk (adr/0076). Built before `repos` is moved into the API context.
     probes.set_readiness(readiness_probe(
         repos.clone(),
         storage.clone(),
         stores,
-        camera_ownership(&repos, camera_registry),
+        camera_ownership(&repos, camera_registry, cluster),
     ));
     let context = ApiContext {
         auth: authn.clone(),
@@ -294,7 +341,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         falcon_api::service(Api::new(context)).map_err(|e| eyre::eyre!("api router: {e}"))?;
     // The probes answer on the main listener too (the ops UI reads `/readyz`
     // same-origin), but `/metrics` exists only on the ops listener
-    // (adr/0017), so these routes get no metrics handle.
+    // (adr/0076), so these routes get no metrics handle.
     let health = ops_router(OpsState {
         probes: probes.clone(),
         metrics: None,
@@ -325,6 +372,14 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     // `ClientIp` extension resolved from the connection's peer address and —
     // only for allowlisted peers — `X-Forwarded-For`. Load-time validation
     // already proved the entries parse, so a failure here is a bug.
+    // Inside the client's resolution, which it passes on.
+    let router = if cluster.is_shared() {
+        let relay = Relay::new(cluster.clone())
+            .map_err(|e| eyre::eyre!("the client for the other servers: {e}"))?;
+        router.layer(axum::middleware::from_fn_with_state(relay, relay_to_owner))
+    } else {
+        router
+    };
     let trusted_proxies = Arc::new(
         config
             .server
@@ -360,7 +415,7 @@ fn request_span(request: &Request) -> tracing::Span {
 }
 
 /// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served
-/// nowhere else, and the probes (adr/0017). Started first, before anything
+/// nowhere else, and the probes (adr/0076). Started first, before anything
 /// else is wired, so `/startupz` and `/livez` answer through a slow boot.
 pub(super) async fn spawn_ops_listener(
     config: &FalconConfig,
@@ -512,6 +567,99 @@ mod slot_tests {
         let res = tower::ServiceExt::oneshot(router, get()).await.unwrap();
         let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"two");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod readiness_tests {
+    use std::time::Duration;
+
+    use falcon_api::CheckStatus;
+    use falcon_core::ReplicaId;
+    use testkit::{TestInfra, camera_record, synthetic_camera_config};
+
+    use super::*;
+    use crate::camera_registry::test_registry;
+
+    /// One server of `cluster` on `infra`'s database, and what its `/readyz`
+    /// makes of its cameras: `None`, or why it is not ready.
+    struct Server<'a> {
+        infra: &'a TestInfra,
+        registry: Arc<CameraRegistry>,
+        cluster: Arc<Cluster>,
+    }
+
+    impl<'a> Server<'a> {
+        fn new(infra: &'a TestInfra, cluster: Arc<Cluster>) -> Self {
+            Self {
+                infra,
+                registry: test_registry(infra, &GracefulShutdown::new(), None),
+                cluster,
+            }
+        }
+
+        fn sharing(infra: &'a TestInfra) -> Self {
+            let leases = infra.repos.camera_leases.clone();
+            let ttl = Duration::from_secs(60);
+            Self::new(infra, Cluster::shared(leases, ReplicaId::new(), None, ttl))
+        }
+
+        async fn unready(&self) -> Option<String> {
+            let TestInfra { repos, storage, .. } = self.infra;
+            let ownership = camera_ownership(repos, &self.registry, &self.cluster);
+            let stores = StoreIdentities::default();
+            let probe = readiness_probe(repos.clone(), storage.clone(), stores, ownership);
+            let report = probe().await;
+            match report.checks["cameras"].clone() {
+                CheckStatus::Ok => {
+                    assert!(report.is_ready(), "{report:?}");
+                    None
+                }
+                CheckStatus::Failed(why) => Some(why),
+            }
+        }
+    }
+
+    /// adr/0076: a server sharing the database is ready once it knows its
+    /// place and runs what it holds a lease on. One with no camera of its
+    /// own is ready, and one out of touch is not, whatever it runs.
+    #[tokio::test]
+    async fn readiness_asks_for_the_cameras_a_server_leases() {
+        let infra = TestInfra::new().await.unwrap();
+        let camera = synthetic_camera_config(falcon_core::CameraId::new());
+        let record = camera_record(&camera);
+        infra.repos.cameras.create_record(&record).await.unwrap();
+        let (first, spare) = (Server::sharing(&infra), Server::sharing(&infra));
+
+        let why = first.unready().await.unwrap();
+        assert!(why.contains("no current camera leases"), "{why}");
+        first.cluster.beat_now().await;
+        assert!(first.cluster.share().owns(camera.id));
+        let why = first.unready().await.unwrap();
+        assert!(why.contains("runs none of the cameras"), "{why}");
+        first.registry.start(&camera, 1).await.unwrap();
+        assert_eq!(first.unready().await, None);
+
+        // The one stored camera is taken.
+        assert!(spare.unready().await.is_some(), "before its first beat");
+        spare.cluster.beat_now().await;
+        assert_eq!(spare.cluster.share().owned(), Some(0));
+        assert_eq!(spare.unready().await, None);
+
+        first.cluster.fence_now();
+        assert_eq!(first.registry.running_count().await, 1);
+        let why = first.unready().await.unwrap();
+        assert!(why.contains("no current camera leases"), "{why}");
+        first.cluster.beat_now().await;
+        assert_eq!(first.unready().await, None);
+        first.registry.stop_all().await;
+
+        // Alone, every stored camera is its own to run.
+        let alone = Server::new(&infra, Cluster::alone());
+        assert!(alone.unready().await.is_some());
+        infra.repos.cameras.delete(camera.id).await.unwrap();
+        assert_eq!(alone.unready().await, None, "there is none to run");
     }
 }
 

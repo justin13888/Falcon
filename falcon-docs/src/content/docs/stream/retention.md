@@ -28,7 +28,8 @@ Each sweep reads the cameras and their effective settings afresh through
 `CameraRecordingPolicies`: every camera row with its stored
 `recording_json` settings, or keep-forever for a camera with none
 (adr/0046). Settings that no longer parse skip their camera: nothing of
-it is deleted until they are fixed.
+it is deleted until they are fixed. Of several servers on one database
+only the leader sweeps (`while_on_duty`, adr/0075).
 
 ### One pass, per camera
 
@@ -194,7 +195,7 @@ settings expect (adr/0066). The run loop checks each configured limit every
   `falcon_storage_evict_below_bytes{limit}` are kept.
 
 With `storage.disk_evict_enabled = false` a filling disk shows only in the
-disk gauges (`/readyz` never checks disk, adr/0017), and boot logs the choice.
+disk gauges (`/readyz` never checks disk, adr/0076), and boot logs the choice.
 
 ## Decisions
 

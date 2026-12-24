@@ -164,7 +164,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_hls_playlist_timeouts_total` | counter | `camera`, `stream` | `falcon-live/src/hls.rs` (a live playlist request answered 503: the camera is not delivering, or a blocking reload's media did not come) |
 | `falcon_fragment_cache_requests_total` | counter | `outcome` ∈ {`hit`, `miss`} | `falcon-live/src/cache.rs` (a recorded segment served from memory, or read and decrypted) |
 | `falcon_fragment_cache_bytes` | gauge | — | `falcon-live/src/cache.rs` (decrypted footage held; the bound is 64 MiB) |
-| `falcon_export_jobs_total` | counter | `outcome` ∈ {`ready`, `no_footage`, `failed`, `refused`, `cancelled`} | `falcon-live/src/export/queue.rs` (an export job finished, was refused by a full queue, or was deleted before it finished, adr/0042) |
+| `falcon_export_jobs_total` | counter | `outcome` ∈ {`ready`, `no_footage`, `still_recording`, `failed`, `refused`, `cancelled`} | `falcon-live/src/export/queue.rs` (an export job finished, reached footage only the server recording it can read, was refused by a full queue, or was deleted before it finished, adr/0042) |
 | `falcon_export_inline_total` | counter | `outcome` ∈ {`scanned`, `reused`, `refused`} | `falcon-live/src/export/queue.rs` (an inline clip was scanned, served from a recent scan of the same range, or refused at the inline scan limit, adr/0042) |
 | `falcon_export_skipped_total` | counter | `reason` ∈ {`init`, `malformed`, `deleted`} | `falcon-live/src/export.rs` (`Exporter::scan` — a recording with no readable init, or a fragment that did not parse or was deleted, left out of a clip) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
@@ -177,6 +177,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_onvif_subscription_up` | gauge | `camera` | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionSource::session` — 1 while a pull-point subscription is live, 0 otherwise) |
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
 | `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
+| `falcon_cluster_replicas` | gauge | — | `falcon-server/src/cluster.rs` (servers sharing the database, as this one last saw it; PostgreSQL only) |
+| `falcon_cluster_cameras_unowned` | gauge | — | `falcon-server/src/cluster.rs` (cameras no server records; above 0 for longer than a lease is a fault) |
 | `falcon_db_journal_undecodable_total` | counter | — | `falcon-db/src/repositories/journal.rs` (`list_after` — a journaled event this release cannot decode, skipped from the replay) |
 | `falcon_alerts_notifications_total` | counter | `source` ∈ {`rule`, `fault`, `test`} | `falcon-alerts/src/engine.rs` (`raise` — a notification recorded and published, [server/alerts](../server/alerts.md)) |
 | `falcon_alerts_suppressed_total` | counter | `reason` ∈ {`audience`, `cooldown`, `duplicate`} | `falcon-alerts/src/engine.rs` (a matching rule that stayed silent) |

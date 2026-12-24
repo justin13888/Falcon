@@ -1,5 +1,5 @@
 //! What `/readyz` checks once startup is done: the database, storage, the
-//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0017).
+//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0076).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -31,25 +31,23 @@ impl ReadinessReport {
     }
 }
 
-/// How many cameras this process owns, and whether any camera needs an
-/// owner at all.
-///
-/// Until per-camera leases exist (adr/0007), a process owns every camera it
-/// runs a chain for, so `owned` is the number of running chains.
+/// How many cameras this process runs, and whether it is to run any
+/// (adr/0076).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CameraOwnership {
-    /// Cameras whose recording this process holds.
-    pub owned: usize,
-    /// Whether any camera is configured, and so needs an owner.
+    /// Cameras this process runs a chain for.
+    pub running: usize,
+    /// Whether any camera is this process's to record: one it holds a lease
+    /// on, or any at all when it is alone on its database.
     pub any_expected: bool,
 }
 
 impl CameraOwnership {
-    /// Ready when this process owns at least one camera, or none is
-    /// expected (adr/0017).
+    /// Ready when this process runs at least one camera, or none is its to
+    /// run (adr/0076).
     #[must_use]
     pub fn is_ready(self) -> bool {
-        self.owned > 0 || !self.any_expected
+        self.running > 0 || !self.any_expected
     }
 }
 
@@ -69,7 +67,7 @@ pub type ReadinessProbe = Arc<dyn Fn() -> ProbeFuture<ReadinessReport> + Send + 
 /// `head` on a sentinel key (`storage`: a missing sentinel still proves the
 /// backend is reachable; only an error fails), the last identity check of
 /// every store (`stores`), and `ownership` (`cameras`).
-/// There is no disk check (adr/0017).
+/// There is no disk check (adr/0076).
 #[must_use]
 pub fn readiness_probe(
     repos: Repositories,
@@ -130,7 +128,9 @@ fn stores_status(stores: &StoreIdentities) -> CheckStatus {
 pub(super) fn ownership_status(ownership: Result<CameraOwnership, String>) -> CheckStatus {
     match ownership {
         Ok(o) if o.is_ready() => CheckStatus::Ok,
-        Ok(_) => CheckStatus::Failed("cameras are configured but this process owns none".into()),
+        Ok(_) => {
+            CheckStatus::Failed("this process runs none of the cameras it is to record".into())
+        }
         Err(detail) => CheckStatus::Failed(detail),
     }
 }

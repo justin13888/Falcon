@@ -48,7 +48,7 @@ applied.
 {{- define "falcon.validate" -}}
 {{- $replicas := int .Values.replicaCount }}
 {{- if and (gt $replicas 1) (not .Values.database.existingSecret) }}
-{{- fail "replicaCount > 1 needs PostgreSQL: SQLite serves exactly one replica (adr/0007). Set database.existingSecret, or replicaCount: 1." }}
+{{- fail "replicaCount > 1 needs PostgreSQL: SQLite serves exactly one replica (adr/0075). Set database.existingSecret, or replicaCount: 1." }}
 {{- end }}
 {{- if and (gt $replicas 1) .Values.persistence.enabled (has "ReadWriteOnce" .Values.persistence.accessModes) }}
 {{- fail "replicaCount > 1 cannot share a ReadWriteOnce data volume. Set persistence.enabled: false (values-ha.yaml) and keep the database and storage outside the pod." }}
@@ -63,6 +63,6 @@ applied.
 {{- fail "httpRoute.parentRefs must name the Gateway the route attaches to." }}
 {{- end }}
 {{- if eq (int .Values.service.port) (int .Values.service.opsPort) }}
-{{- fail "service.port and service.opsPort must differ: /metrics is never served on the main listener (adr/0017)." }}
+{{- fail "service.port and service.opsPort must differ: /metrics is never served on the main listener (adr/0076)." }}
 {{- end }}
 {{- end }}

@@ -41,7 +41,9 @@ pub use host::{
     Probes, ReadinessProbe, ReadinessReport, Startup, StartupStep, client_ip, cors_layer,
     ops_router, readiness_probe, resolve_client_ip, track_http_metrics, with_api,
 };
-pub use journal::{FEED_CAPACITY, JOURNAL_RETENTION, JournalFeed, run_journal_writer};
+pub use journal::{
+    FEED_CAPACITY, JOURNAL_RETENTION, JournalFeed, run_journal_writer, tail_journal,
+};
 pub use request::RequestMeta;
 pub use routes::{ApiRouter, DEFAULT_LIMIT, MAX_LIMIT};
 pub use security::{

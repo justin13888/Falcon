@@ -57,7 +57,7 @@ Then:
 
 - Web UI (the embedded first-party frontend, OIDC PKCE login against the
   bundled dex): `http://localhost:3000/ui`
-- Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0017)
+- Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0076)
 - Metrics, on the ops listener only: `curl localhost:9464/metrics`
 - Live view (per camera): `GET /api/cameras/<camera_id>/live` answers a signed
   `master_url` for `ffplay` or any HLS player

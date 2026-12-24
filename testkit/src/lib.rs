@@ -31,6 +31,8 @@ pub mod config;
 pub mod infra;
 pub mod jwt;
 pub mod keys;
+#[cfg(unix)]
+pub mod postgres;
 pub mod rtsp;
 
 pub use camera::{
@@ -45,4 +47,6 @@ pub use jwt::{
     RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
 pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over};
+#[cfg(unix)]
+pub use postgres::PostgresDatabase;
 pub use rtsp::{AccessUnit, RtspCamera, split_annex_b};

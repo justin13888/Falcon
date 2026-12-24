@@ -70,7 +70,7 @@ services:
         condition: service_started
         required: false
     healthcheck:
-      # /livez, never /readyz (adr/0017): the image's HEALTHCHECK, repeated
+      # /livez, never /readyz (adr/0076): the image's HEALTHCHECK, repeated
       # so an override file cannot drop it.
       test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
       interval: 15s

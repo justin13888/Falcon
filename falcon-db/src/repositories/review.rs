@@ -19,6 +19,7 @@ use self::filter::{day_sql, push_any_of, push_filter, viewer_text};
 use self::rows::{parse_uuid, row_to_day_count, row_to_item, row_to_reviewed};
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
+use crate::repositories::camera_lease::on_clock;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 
@@ -88,6 +89,10 @@ pub trait ReviewRepo: Send + Sync + 'static {
         camera_id: Option<CameraId>,
         keep: Option<ReviewItemId>,
     ) -> Result<u64, DbError>;
+    /// [`Self::close_open`] for every camera no replica holds a lease on
+    /// (adr/0075): another replica may be adding to the items of the rest.
+    /// Without leases, as on SQLite, that is every camera.
+    async fn close_unowned(&self) -> Result<u64, DbError>;
     async fn get(&self, id: ReviewItemId) -> Result<Option<ReviewItemRow>, DbError>;
     /// Newest first.
     async fn list(
@@ -193,6 +198,19 @@ impl SqlxReviewRepo {
     }
 }
 
+/// End open items at their last detection. A macro so queries stay
+/// `&'static str` (`concat!`).
+macro_rules! close_sql {
+    () => {
+        "UPDATE review_items SET ended_at = COALESCE(
+           (SELECT MAX(d.occurred_at) FROM detection_events d
+            WHERE d.review_item_id = review_items.id
+              AND d.occurred_at > review_items.started_at),
+           started_at)
+         WHERE ended_at IS NULL"
+    };
+}
+
 #[async_trait]
 impl ReviewRepo for SqlxReviewRepo {
     #[instrument(skip(self, item), fields(review_item_id = %item.id))]
@@ -271,14 +289,7 @@ impl ReviewRepo for SqlxReviewRepo {
         // Only detections after the start count, so the end never precedes
         // it; neither backend has a two-argument maximum the other accepts.
         Ok(on_pool!(self.pool, |p| {
-            let mut q = QueryBuilder::new(
-                "UPDATE review_items SET ended_at = COALESCE(
-                   (SELECT MAX(d.occurred_at) FROM detection_events d
-                    WHERE d.review_item_id = review_items.id
-                      AND d.occurred_at > review_items.started_at),
-                   started_at)
-                 WHERE ended_at IS NULL",
-            );
+            let mut q = QueryBuilder::new(close_sql!());
             if let Some(cid) = camera_id {
                 q.push(" AND camera_id = ").push_bind(cid.to_string());
             }
@@ -287,6 +298,20 @@ impl ReviewRepo for SqlxReviewRepo {
             }
             q.build().execute(p).await?.rows_affected()
         }))
+    }
+
+    #[instrument(skip(self))]
+    async fn close_unowned(&self) -> Result<u64, DbError> {
+        Ok(on_clock!(self.pool, |p| sqlx::query(concat!(
+            close_sql!(),
+            " AND NOT EXISTS (SELECT 1 FROM camera_leases l
+                 WHERE l.camera_id = review_items.camera_id AND l.expires_at > ",
+            now!(),
+            ")"
+        ))
+        .execute(p)
+        .await?
+        .rows_affected()))
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id))]

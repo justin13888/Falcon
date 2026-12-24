@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 7
 title = "High availability through per-camera leases in the database"
-status = "accepted"
+status = "superseded"
 date = "2026-11-21"
+supersededBy = 75
 context {
   "A camera recorded by two replicas at once wastes storage and corrupts its timeline."
   "HA should need nothing beyond PostgreSQL and object storage."

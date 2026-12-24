@@ -173,7 +173,7 @@ created on.
 Each sample publishes `falcon_storage_disk_available_bytes{root}` and
 `falcon_storage_disk_used_ratio{root}`
 ([../core/observability.md](../core/observability.md)); the gauges are the
-alert channel, and `/readyz` never checks disk (adr/0017). `check()` is
+alert channel, and `/readyz` never checks disk (adr/0076). `check()` is
 `Err` when any root is below `storage.disk_min_free_bytes`
 ([../configuration.md](../configuration.md), default 1 GiB) or could not be
 sampled.

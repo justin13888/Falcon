@@ -81,6 +81,7 @@ async fn a_generation_deletes_the_kept_faces_its_settings_do_not_allow() {
         disk_monitor: &None,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,
+        cluster: &crate::cluster::Cluster::alone(),
         reloads: &reloads,
         shutdown: &shutdown,
     };

@@ -7,7 +7,11 @@
 //! running, rebuilds it when its stored revision moved on, and stops it when
 //! it is no longer stored. The API's camera writes reconcile the camera they
 //! changed; a poll reconciles every camera, so a write made by another
-//! process (`falcon config import`, a second replica) applies too.
+//! process (`falcon config import`, another server) applies too.
+//!
+//! Only the cameras this server owns run here ([`Cluster`], adr/0075). One it
+//! no longer owns is stopped, then given back; the stored footage of the
+//! others is served from here all the same.
 //!
 //! A camera whose configuration cannot be built (credentials the master key
 //! does not open, a URL scheme no ingest runs, credentials in a URL left by
@@ -34,6 +38,7 @@ use tracing::{info, warn};
 use url::Url;
 
 use crate::camera_registry::CameraRegistry;
+use crate::cluster::Cluster;
 
 /// How often every camera is reconciled against the database.
 pub(crate) const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
@@ -49,6 +54,8 @@ pub(crate) enum Applied {
     Stopped,
     /// Not stored and not running.
     Absent,
+    /// Another server records it, or will.
+    Elsewhere,
     /// The stored revision already failed to build; left alone.
     Skipped,
 }
@@ -120,6 +127,7 @@ pub(crate) struct Reconciler {
     registry: Arc<CameraRegistry>,
     repos: Repositories,
     sealer: CredentialSealer,
+    cluster: Arc<Cluster>,
     /// The revision each camera last failed to build at.
     failed: Mutex<HashMap<CameraId, i64>>,
     /// Serialises reconciling, so the poll and an API write never build the
@@ -132,11 +140,13 @@ impl Reconciler {
         registry: Arc<CameraRegistry>,
         repos: Repositories,
         sealer: CredentialSealer,
+        cluster: Arc<Cluster>,
     ) -> Arc<Self> {
         Arc::new(Self {
             registry,
             repos,
             sealer,
+            cluster,
             failed: Mutex::new(HashMap::new()),
             lock: Mutex::new(()),
         })
@@ -156,7 +166,19 @@ impl Reconciler {
         let _guard = self.lock.lock().await;
         self.failed.lock().await.remove(&id);
         let running = self.registry.running_revisions().await.get(&id).copied();
+        match self.cluster.take(id).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(Applied::Elsewhere),
+            Err(e) => return Err(format!("could not lease the camera: {e}")),
+        }
         self.reconcile(id, running).await
+    }
+
+    /// Apply a change made here, and tell the other servers of it.
+    async fn changed(&self, id: CameraId) -> Result<(), CameraLifecycleError> {
+        let applied = self.apply(id).await;
+        self.cluster.announce_cameras().await;
+        applied.map(drop).map_err(CameraLifecycleError)
     }
 
     /// Reconcile every camera: start what is stored and not running,
@@ -174,7 +196,18 @@ impl Reconciler {
         let running = self.registry.running_revisions().await;
         let ids: HashSet<CameraId> = stored.keys().chain(running.keys()).copied().collect();
         let mut failures = 0;
-        for id in ids {
+        let (owned, others): (Vec<CameraId>, Vec<CameraId>) = {
+            let share = self.cluster.share();
+            ids.into_iter().partition(|id| share.owns(*id))
+        };
+        self.yield_cameras(&others, &running).await;
+        let others = others.into_iter().filter(|id| stored.contains_key(id));
+        self.registry.serve_recorded(others.collect());
+        for id in owned {
+            // It may have been lost while the ones before it started.
+            if !self.cluster.share().owns(id) {
+                continue;
+            }
             let current = running.get(&id).copied();
             if current.is_some() && current == stored.get(&id).copied() {
                 continue;
@@ -189,6 +222,54 @@ impl Reconciler {
             }
         }
         Ok(failures)
+    }
+
+    /// Stop those of `others`, the cameras not this server's to record, that
+    /// run here, together, and give back the ones it still holds.
+    async fn yield_cameras(&self, others: &[CameraId], running: &HashMap<CameraId, i64>) {
+        let stopping = others.iter().filter(|id| running.contains_key(id)).copied();
+        futures::future::join_all(stopping.map(|id| async move {
+            self.registry.stop(id).await;
+            info!(camera_id = %id, "camera no longer recorded here; its chain stopped");
+        }))
+        .await;
+        self.failed
+            .lock()
+            .await
+            .retain(|id, _| !others.contains(id));
+        let surplus: Vec<CameraId> = self.cluster.share().surplus().collect();
+        let running = self.registry.running_revisions().await;
+        for id in surplus {
+            if running.contains_key(&id) {
+                continue;
+            }
+            if let Err(e) = self.cluster.give_back(id).await {
+                warn!(camera_id = %id, error = %e,
+                    "could not give the camera back; retrying next interval");
+            }
+        }
+    }
+
+    /// End the chain of every camera this server loses, the moment it does:
+    /// reconciling may be busy with another camera (adr/0075).
+    pub(crate) fn spawn_guard(
+        self: &Arc<Self>,
+        shutdown: &GracefulShutdown,
+        cancel: CancellationToken,
+    ) -> JoinHandle<()> {
+        let this = self.clone();
+        falcon_core::spawn_supervised("camera-lease-guard", shutdown.clone(), move || {
+            let (this, cancel) = (this.clone(), cancel.clone());
+            async move {
+                let mut share = this.cluster.watch();
+                // What it lost before this task ran counts too.
+                share.mark_changed();
+                while let Some(Ok(())) = cancel.run_until_cancelled(share.changed()).await {
+                    let now = share.borrow_and_update().clone();
+                    this.registry.halt(|id| now.owns(id)).await;
+                }
+            }
+        })
     }
 
     async fn reconcile(&self, id: CameraId, running: Option<i64>) -> Result<Applied, String> {
@@ -241,6 +322,9 @@ impl Reconciler {
         };
         match built {
             Ok(()) => {
+                // Lost while it started, before the guard could see it run.
+                let share = self.cluster.share().clone();
+                self.registry.halt(|id| share.owns(id)).await;
                 info!(camera_id = %id, revision, "camera applied");
                 Ok(Applied::Started)
             }
@@ -260,7 +344,8 @@ impl Reconciler {
         }
     }
 
-    /// Reconcile every camera each [`RECONCILE_INTERVAL`] until `cancel`.
+    /// Reconcile every camera each [`RECONCILE_INTERVAL`], and whenever this
+    /// server's share of them changes, until `cancel`.
     pub(crate) fn spawn_poll(
         self: &Arc<Self>,
         shutdown: &GracefulShutdown,
@@ -274,10 +359,18 @@ impl Reconciler {
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // Boot has just reconciled; the first poll waits an interval.
                 interval.tick().await;
+                let mut share = this.cluster.watch();
+                share.mark_changed();
                 loop {
+                    let due = async {
+                        tokio::select! {
+                            _ = interval.tick() => {}
+                            Ok(()) = share.changed() => {}
+                        }
+                    };
                     tokio::select! {
                         () = cancel.cancelled() => break,
-                        _ = interval.tick() => {
+                        () = due => {
                             if let Err(e) = this.reconcile_all().await {
                                 warn!(error = %e,
                                     "camera reconcile failed; retrying next interval");
@@ -297,19 +390,11 @@ pub(crate) struct ReconcilerLifecycle(pub(crate) Arc<Reconciler>);
 #[async_trait]
 impl CameraLifecycle for ReconcilerLifecycle {
     async fn camera_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        self.0
-            .apply(camera_id)
-            .await
-            .map(drop)
-            .map_err(CameraLifecycleError)
+        self.0.changed(camera_id).await
     }
 
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        self.0
-            .apply(camera_id)
-            .await
-            .map(drop)
-            .map_err(CameraLifecycleError)
+        self.0.changed(camera_id).await
     }
 }
 

@@ -22,6 +22,20 @@ pub enum DbError {
     )]
     IntegrityCheck { detail: String },
 
+    #[error(
+        "another falcon serves the database {}: SQLite serves one server at a time; stop it \
+         first, or use PostgreSQL to run several",
+        path.display()
+    )]
+    InUse { path: std::path::PathBuf },
+
+    #[error("could not take the instance lock {}: {source}", path.display())]
+    InstanceLock {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("snapshots cover SQLite only: back PostgreSQL up with its own tools")]
     SnapshotUnsupported,
 

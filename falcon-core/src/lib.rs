@@ -40,11 +40,11 @@ pub use camera_stats::{
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,
-    ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig, ExecutionProvider, FaceConfig,
-    FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE, MaskConfig, MotionSource,
-    ObservabilityConfig, RtspTransport, RuntimeSettings, ServerConfig, SnapshotConfig,
-    StorageBackendConfig, StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_masks,
-    validate_camera_zones,
+    ClusterConfig, ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig,
+    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE,
+    MaskConfig, MotionSource, ObservabilityConfig, RtspTransport, RuntimeSettings, ServerConfig,
+    SnapshotConfig, StorageBackendConfig, StorageConfig, ZoneConfig, parse_trusted_proxies,
+    validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
@@ -60,8 +60,8 @@ pub use export::{
 pub use ids::{
     AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
     CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, FaceSightingId, HoldId,
-    IdParseError, RecordingId, ReviewItemId, SegmentId, SessionId, StillId, UnassignedFaceId,
-    UserId,
+    IdParseError, RecordingId, ReplicaId, ReviewItemId, SegmentId, SessionId, StillId,
+    UnassignedFaceId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,

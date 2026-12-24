@@ -7,7 +7,7 @@
 mod support;
 
 use falcon_api::PROBLEM_BASE;
-use falcon_core::{CameraId, ClipExporter as _, ExportId};
+use falcon_core::{CameraId, ClipExporter as _, ExportError, ExportId};
 use falcon_db::Role;
 use serde_json::{Value, json};
 use support::exports::clip_bytes;
@@ -337,22 +337,25 @@ async fn a_timelapse_that_is_no_speed_up_is_refused() {
 }
 
 #[tokio::test]
-async fn an_inline_clip_past_the_scan_limit_is_unavailable() {
+async fn an_inline_clip_that_cannot_be_made_yet_is_unavailable() {
     let (h, camera) = with_footage().await;
-    h.exports.saturate();
-    let res = h
-        .client
-        .get(&clip_path(camera, FROM, TEN_MIN))
-        .bearer(VIEWER)
-        .send()
-        .await;
-    res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
-    assert!(
-        res.problem()
-            .detail
-            .unwrap()
-            .contains("too many clips are being prepared")
-    );
+    let refusals: [(fn() -> ExportError, &str); 2] = [
+        (|| ExportError::Busy, "too many clips are being prepared"),
+        // Another server's to read (adr/0075), which is asked on a 503.
+        (|| ExportError::StillRecording, "still being recorded"),
+    ];
+    for (why, told) in refusals {
+        h.exports.refuse(why);
+        let res = h
+            .client
+            .get(&clip_path(camera, FROM, TEN_MIN))
+            .bearer(VIEWER)
+            .send()
+            .await;
+        res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
+        let detail = res.problem().detail.unwrap();
+        assert!(detail.contains(told), "{detail}");
+    }
 }
 
 #[tokio::test]

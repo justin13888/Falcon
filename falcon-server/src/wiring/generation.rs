@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
+use crate::cluster::Cluster;
 use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
@@ -44,6 +45,8 @@ pub(super) struct Lasting<'a> {
     /// Lasting, as the fault monitor that reads them is (adr/0072).
     pub(super) camera_stats: &'a CameraStats,
     pub(super) storage_writes: &'a Arc<HealthSignal>,
+    /// Which cameras are this server's, whichever generation runs them.
+    pub(super) cluster: &'a Arc<Cluster>,
     pub(super) reloads: &'a mpsc::Sender<Reload>,
     /// The process's root scope; each generation runs in a child of it.
     pub(super) shutdown: &'a GracefulShutdown,
@@ -141,6 +144,7 @@ impl Generation {
             disk_monitor,
             camera_stats,
             storage_writes,
+            cluster,
             reloads,
             shutdown: _,
         } = *lasting;
@@ -256,14 +260,20 @@ impl Generation {
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
         handles.push(face_memory.spawn_sweep(scope));
 
-        // Cameras: the reconciler starts every stored camera. One that
+        // Cameras: the reconciler starts every stored camera this server owns. One that
         // cannot be built is marked unhealthy and does not hold up boot.
-        let reconciler = Reconciler::new(registry.clone(), repos.clone(), sealer.clone());
+        let reconciler = Reconciler::new(
+            registry.clone(),
+            repos.clone(),
+            sealer.clone(),
+            cluster.clone(),
+        );
         match reconciler.reconcile_all().await {
             Ok(0) => {}
             Ok(failed) => tracing::warn!(failed, "some cameras could not start"),
             Err(e) => return Err(eyre::eyre!("could not read the cameras: {e}")),
         }
+        handles.push(reconciler.spawn_guard(scope, scope.child_token()));
         handles.push(reconciler.spawn_poll(scope, scope.child_token()));
 
         let router = wire_api::build_router(wire_api::RouterParts {
@@ -277,6 +287,7 @@ impl Generation {
             face_enroller,
             face_memory,
             camera_registry: &registry,
+            cluster,
             camera_lifecycle: Arc::new(ReconcilerLifecycle(reconciler)),
             settings_lifecycle: Arc::new(ReloadLifecycle(reloads.clone())),
             credentials: sealer.clone(),

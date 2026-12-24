@@ -99,7 +99,7 @@ pub(crate) async fn run_server(
         move || signal::install(shutdown.clone())
     });
 
-    // The probes come first (adr/0017): the heartbeat `/livez` reads, and
+    // The probes come first (adr/0076): the heartbeat `/livez` reads, and
     // the ops listener, so `/startupz` reports each step below as it lands
     // and `/readyz` answers 503 until the readiness probe is installed.
     let probes = Probes::new();
@@ -115,7 +115,13 @@ pub(crate) async fn run_server(
     )
     .await?;
 
-    let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
+    let wire_db::Database {
+        pool,
+        repos,
+        cluster,
+        metrics_handle: pool_metrics_handle,
+        instance_lock,
+    } = wire_db::open(&config, &shutdown).await?;
     // With `database.auto_migrate = false` the operator migrates out of band
     // (`falcon migrate`); a connected pool is then as far as boot can tell.
     probes.startup().complete(StartupStep::Migrations);
@@ -140,10 +146,11 @@ pub(crate) async fn run_server(
     {
         tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
     }
-    // Review items a crash or a lost write left open, of every camera,
-    // including ones since removed, are closed before analysis starts
-    // (adr/0038). Each analyzer also sweeps its own camera as it starts.
-    match repos.reviews.close_open(None, None).await {
+    // Review items a crash or a lost write left open, of every camera no
+    // other server records, including ones since removed, are closed before
+    // analysis starts (adr/0038, adr/0075). Each analyzer also sweeps its
+    // own camera as it starts.
+    match repos.reviews.close_unowned().await {
         Ok(0) => {}
         Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),
         Err(e) => tracing::error!(error = %e, "review item recovery failed; retrying at next boot"),
@@ -155,6 +162,7 @@ pub(crate) async fn run_server(
     // event stream can replay everything this process published.
     let (journal_feed, journal_handle) =
         wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
+    let tail_handle = wire_api::spawn_journal_tail(&cluster, &journal_feed, &repos, &shutdown);
     let clock = WallClock::shared();
     // What each running camera is doing, and whether its footage is written.
     // They outlast a generation, so a settings change neither ends a fault
@@ -183,6 +191,7 @@ pub(crate) async fn run_server(
         &repos,
         &disk_monitor,
         &event_bus,
+        &cluster,
         &shutdown,
     );
     let orphan_handle =
@@ -240,6 +249,7 @@ pub(crate) async fn run_server(
         disk_monitor: &disk_monitor,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,
+        cluster: &cluster,
         reloads: &reloads,
         shutdown: &shutdown,
     };
@@ -250,6 +260,11 @@ pub(crate) async fn run_server(
     let mut runtime =
         reload::SettingsRuntime::boot(lasting, repos.settings.clone(), settings_health).await?;
     probes.startup().complete(StartupStep::Models);
+    // Only now that it can record does this server ask for cameras, so none
+    // is taken from another server to wait for this one to boot (adr/0075).
+    let leaving = tokio_util::sync::CancellationToken::new();
+    let cluster_handles =
+        wire_db::spawn_cluster(&cluster, &pool, &event_bus, &shutdown, leaving.clone());
 
     let slot = wire_api::RouterSlot::default();
     slot.set(
@@ -334,6 +349,10 @@ pub(crate) async fn run_server(
         Some(generation) => generation.stop().await,
         None => Vec::new(),
     };
+    // Every camera has stopped, so another server may take them at once.
+    leaving.cancel();
+    handles.extend(cluster_handles);
+    handles.extend(tail_handle);
     handles.push(main_handle);
     handles.push(sweep_handle);
     handles.push(chunk_sweep_handle);
@@ -368,6 +387,7 @@ pub(crate) async fn run_server(
     // shutdown must not fail on tidying.
     pool.shutdown(config.database.checkpoint_on_shutdown).await;
 
+    drop(instance_lock);
     drop(guard);
     Ok(())
 }

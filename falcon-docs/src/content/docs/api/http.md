@@ -63,7 +63,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
-| `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0017) |
+| `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0076) |
 | `GET /streams/{camera_id}/…` | main | merged HLS router | a [stream token](auth.md#stream-tokens) for the camera | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 | `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
 
@@ -138,7 +138,22 @@ entries ([api/graphql](graphql.md)). It is deliberately **not** a metric
 label anywhere — client addresses are unbounded cardinality
 ([core/observability](../core/observability.md) A3).
 
-### Probes (adr/0017)
+### Several servers (adr/0075)
+
+Servers sharing a PostgreSQL database all answer the whole API. Live view
+and snapshots exist only where a camera is recorded, as does the newest
+footage, still in the spool: `relay_to_owner`
+(`falcon-server/src/cluster/relay.rs`) passes `/streams/{id}/live/*`,
+`/api/cameras/{id}/snapshot`, and recorded media missing here on to that
+server, at its `cluster.advertise_host`, as the caller sent them. The other
+server authenticates and answers; `X-Falcon-Relayed` keeps it from passing
+the request on again. While a camera changes hands these answer `503` with
+`Retry-After`.
+
+Each server's event streams carry every server's events: it reads those of
+the others from the journal, woken by `NOTIFY`.
+
+### Probes (adr/0076)
 
 The ops listener binds first, before anything else is wired, so every
 probe answers through a slow boot.
@@ -158,10 +173,11 @@ probe answers through a slow boot.
   backend reachable, only an error fails), the last identity check of every
   store (`stores`: fails with the cause while a store does not match the
   database, [storage/identity](../storage/identity.md)), and camera ownership
-  (`cameras`: ready when the process owns at least one camera, or none is
-  configured). Until per-camera leases exist (adr/0007) the process owns
-  every camera it runs a chain for. **It never checks disk**: a full disk
-  is the disk gauges' alert, not a reason to stop taking traffic.
+  (`cameras`: ready when the process runs at least one of the cameras it is
+  to record, or there is none: those it leases when it shares its database
+  (adr/0075), every stored one otherwise). A server that cannot renew its
+  leases is not ready. **It never checks disk**: a full disk is the disk
+  gauges' alert, not a reason to stop taking traffic.
 
 `/readyz` renders the report as JSON: all healthy → **200**
 `{"status":"ready","checks":{"cameras":"ok","database":"ok","storage":"ok","stores":"ok"}}`;
@@ -350,7 +366,7 @@ only 500-class leftovers like `ApiError::Internal` still convert through
   switch.** A failing `storage` or `database` check degrades `/readyz` to
   503 while recording continues best-effort. Consequence for operators: do
   **not** restart the process on readiness failure; `/livez` is the
-  restart signal. Disk is not a readiness input at all (adr/0017).
+  restart signal. Disk is not a readiness input at all (adr/0076).
 - **D6 — Rate limiting and flood protection belong to the reverse proxy,
   not to Falcon.** Falcon applies no request-rate limit, no connection cap,
   and no body-size limit of its own, and this is a boundary rather than a

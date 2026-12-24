@@ -111,7 +111,7 @@ pub(crate) async fn build_storage(
     if config.storage.encryption.enabled {
         // Read the master key once at boot, so an unreadable or malformed
         // key fails startup instead of the first recording, and `/startupz`
-        // can report the key ready (adr/0017). A key that does not wrap
+        // can report the key ready (adr/0076). A key that does not wrap
         // the stored data keys (replaced without `falcon keys rotate`)
         // fails startup too, rather than every read of old footage.
         envelope.check_key().await.map_err(StorageError::from)?;
@@ -227,7 +227,7 @@ pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     // Disk monitor over every filesystem backend root ([storage/interface]):
     // publishes the disk gauges and drives the retention sweeper's eviction
     // from the primary's ([`primary_pressure`]). It never feeds `/readyz`
-    // (adr/0017). Only built when a filesystem backend exists — S3/memory
+    // (adr/0076). Only built when a filesystem backend exists — S3/memory
     // have no local medium to watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
         .chain(config.storage.fallbacks.iter())

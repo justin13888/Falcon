@@ -1,0 +1,63 @@
+amends "Adr.pkl"
+
+id = 75
+title = "Per-camera leases, failover and cross-server requests"
+status = "accepted"
+date = "2026-12-23"
+supersedes = 7
+context {
+  "A camera recorded by two servers at once wastes storage and corrupts its timeline. HA should need nothing beyond PostgreSQL and object storage."
+  "ADR 0007 chose leases without saying whose clock judges them, how cameras are divided, or what becomes of the footage and memory only one server has."
+  "The end of a camera's footage is in the spool of the server recording it, and live view and snapshots come from that server's memory. No other server can read them."
+  "Recovery took every open chunk it could not read for lost, so one server would have deleted another's footage as it was written."
+}
+decision {
+  "On PostgreSQL each stored camera is recorded by the one server that holds its row in `camera_leases`. A server is one run of the process, under a random id: a restart inherits nothing."
+  "Leases last `cluster.lease_ttl`, 15 s by default, from 3 s to 5 min, and end by the database's clock. They are renewed three times within it."
+  "A server takes cameras nobody holds up to an even share, cameras over servers rounded up, and gives back what it holds beyond it. It asks for the first only once it has booted, and releases one only once its chain has stopped."
+  "A server that has not renewed for four fifths of a lease ends its chains, whether the renewal failed or hangs, and records nothing until it has renewed. Leases outlast a settings change, not a graceful stop."
+  "Servers tell each other of journaled events, camera changes and released leases by `LISTEN`/`NOTIFY`. A signal carries nothing and every table it names is polled too, so a lost one only delays."
+  "Events reach another server's streams through the journal. The event buses are not joined, so alerts and analysis act once, where the camera is recorded."
+  "Any server serves the API and playback. It forwards a request for live view, a snapshot, or footage it cannot read, a clip included, to the server recording the camera, at `cluster.advertise_host`, with the caller's own credentials. A forwarded request is never forwarded again."
+  "An export job runs on the server asked for it, the only one that can answer for the job. One that reaches footage still in another server's spool fails and says why: no clip or export leaves such footage out unsaid."
+  "The state of a camera is its holder's to write, or any server's while none holds it, so a server that lost the camera cannot overwrite what its successor wrote."
+  "An open chunk names its writer. Recovery leaves a running server's alone, and one whose writer is gone waits up to 24 hours for its spool to return. Until then its footage is not listed."
+  "Retention and eviction run on one server, the running one with the lowest id."
+  "SQLite serves one server. `cluster.replicas` above 1 is refused, and `serve` holds an advisory lock on `<database>.lock`, which a second one is refused by."
+}
+consequences {
+  "A camera whose server dies is unrecorded for at most a lease, plus the time its chain takes to start, and the chunk that server was writing is missing until its spool is back. Failover is not lossless."
+  "A handover between running servers costs the moment between stopping one chain and starting the other."
+  "PostgreSQL is a dependency of recording in HA: when it is out of reach for longer than a lease, every server stops. An HA deployment needs a PostgreSQL that is itself highly available."
+  "A machine suspended past its lease records for up to a third of a lease after it wakes, beside the server that took over, because the monotonic clock did not run."
+  "Servers reach each other over plain HTTP on the main port, stream tokens and sessions included, so that network must be trusted. They need the same master key."
+  "On a server that does not record the camera, an export reaching to the present has to be asked for again once the chunk being written is stored, at most `storage.chunk_duration` later."
+  "What a server measures of its cameras, its export jobs and its setup token are still known to it alone."
+}
+alternatives {
+  new {
+    option = "A separate coordinator such as etcd or Consul"
+    rejectedBecause = "It is extra infrastructure that HA would depend on."
+  }
+  new {
+    option = "Active-active recording of every camera"
+    rejectedBecause = "It doubles camera load and storage and needs deduplication."
+  }
+  new {
+    option = "PostgreSQL session advisory locks instead of leases"
+    rejectedBecause =
+      "A lock ends when the server notices the connection is gone, which a silent network partition can delay for hours, and it does not survive a reconnect."
+  }
+  new {
+    option = "Store the footage being written where every server can read it"
+    rejectedBecause =
+      "Object storage has no appends, so it would cost an upload per fragment, which chunks exist to avoid (ADR 0008)."
+  }
+  new {
+    option = "Carry events in the notification itself"
+    rejectedBecause =
+      "A payload is limited to 8000 bytes and is lost with the connection, while the journal is already durable and ordered."
+  }
+}
+issues { 46 }
+tags { "ha"; "database"; "deploy" }

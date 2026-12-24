@@ -91,6 +91,8 @@ States are `falcon_core`'s `CameraState`, persisted as pinned strings via
 transition, alongside a `CameraStateChanged` event
 (`mark_state`, `supervisor.rs:175-200`). A `set_state` DB failure is
 logged and swallowed — supervision never dies because bookkeeping did.
+Once another server holds the camera's lease (adr/0075) neither is
+written: the camera's state is that server's to tell.
 
 | State | Entered when | Exits to |
 |---|---|---|

@@ -29,8 +29,10 @@ use crate::error::ConfigError;
 use crate::ids::CameraId;
 use crate::recording::{RecordingSettings, validate_recording_settings};
 
+mod cluster;
 mod settings;
 
+pub use cluster::ClusterConfig;
 pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
 
 /// The bootstrap configuration (adr/0046): what the process needs before
@@ -52,6 +54,9 @@ pub struct FalconConfig {
     pub storage: StorageConfig,
     #[validate(nested)]
     pub database: DatabaseConfig,
+    /// How this process shares the cameras with others on its database.
+    #[validate(nested)]
+    pub cluster: ClusterConfig,
     /// The trust root of the API that edits every other setting.
     #[validate(nested)]
     pub auth: AuthConfig,
@@ -124,6 +129,7 @@ impl FalconConfig {
         // returned `ValidationErrors` into `ConfigError::Validation`.
         cfg.storage.encryption.check()?;
         cfg.check_spool_dir()?;
+        cfg.check_replicas()?;
         // Load-time auth rule: OIDC is optional (adr/0005), but half of it is
         // a typo, not a choice — an issuer without an audience would verify
         // tokens minted for any client. Fail here naming both keys.
@@ -221,6 +227,8 @@ pub struct ConfigImport {
     _storage: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "database")]
     _database: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "cluster")]
+    _cluster: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "auth")]
     _auth: Option<serde::de::IgnoredAny>,
 }
@@ -444,7 +452,7 @@ pub struct ServerConfig {
     /// `host:port` to bind the HTTP/GraphQL/HLS server.
     #[validate(length(min = 3))]
     pub bind: String,
-    /// `host:port` of the operations listener (adr/0017): `/metrics`, served
+    /// `host:port` of the operations listener (adr/0076): `/metrics`, served
     /// nowhere else, and the `/livez`, `/readyz` and `/startupz` probes. It
     /// binds before anything else is wired, so a startup probe can watch a
     /// slow boot. Unauthenticated by design: scope it with network policy.
@@ -479,7 +487,7 @@ impl ServerConfig {
     }
 }
 
-/// The ops listener is separate by definition (adr/0017): naming the main
+/// The ops listener is separate by definition (adr/0076): naming the main
 /// bind again would only fail later, at bind time, with "address in use".
 /// Port `0` asks the OS for a fresh port on each bind, so it never collides.
 fn validate_server_config(cfg: &ServerConfig) -> Result<(), ValidationError> {
@@ -626,7 +634,7 @@ pub struct StorageConfig {
     pub spool_dir: PathBuf,
     /// The least free space eviction keeps on the primary backend's disk
     /// (`disk_evict_enabled`), however little the cameras write; usually
-    /// `evict_horizon` asks for more. It never affects `/readyz` (adr/0017).
+    /// `evict_horizon` asks for more. It never affects `/readyz` (adr/0076).
     /// Ignored unless the primary is a filesystem. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
@@ -2034,7 +2042,7 @@ mod tests {
         });
     }
 
-    /// The ops listener is separate (adr/0017): naming the main bind again is
+    /// The ops listener is separate (adr/0076): naming the main bind again is
     /// a load error, while two ephemeral `:0` binds are two fresh ports.
     #[test]
     fn ops_bind_must_differ_from_the_main_bind() {

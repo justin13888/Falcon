@@ -211,7 +211,7 @@ component-name table, triple visibility) is pinned in
 | analyzers → inference pool | one request in flight per camera, round-robin micro-batches | a newer frame supersedes a waiting one; frames with a request out are shed; a camera whose results stay late is sampled less often ([ADR 0062](/developer/decisions/0062-shed-analysis-rate-while-results-stay-late/)) | `falcon_vision_inference_superseded_total`, `falcon_vision_frames_shed_total`, `falcon_vision_analysis_fps` + `cv:camera:{id}` |
 | CV → DB rows | deferred-write queue per writer, retried every 5 s: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
 | event bus fan-out | per-subscriber ring, capacity pinned in [core/event-bus.md](core/event-bus.md) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
-| disk (fs primary) | `storage.evict_horizon` of recording at the current write rate, at least `storage.disk_min_free_bytes` ([stream/retention.md](stream/retention.md)) | eviction, oldest first and event footage last (default on) | disk gauges + `storage:disk` + eviction gauge/counter (never `/readyz`, adr/0017) |
+| disk (fs primary) | `storage.evict_horizon` of recording at the current write rate, at least `storage.disk_min_free_bytes` ([stream/retention.md](stream/retention.md)) | eviction, oldest first and event footage last (default on) | disk gauges + `storage:disk` + eviction gauge/counter (never `/readyz`, adr/0076) |
 
 The design intent across every row: **recording never waits for analysis
 or delivery** (loss is pushed toward the lossy, observable side channels),

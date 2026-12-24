@@ -3,12 +3,13 @@
 //! table's delete cascades to.
 
 use async_trait::async_trait;
-use falcon_core::{ActivityBucketRow, CameraId, RecordingId};
+use falcon_core::{ActivityBucketRow, CameraId, RecordingId, ReplicaId};
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
 
 use super::activity::{DELETE_RUN_SQL, FOOTAGE_SQL, Footage, runs};
+use super::camera_lease::on_clock;
 use super::hold::held_chunk;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
@@ -44,6 +45,25 @@ pub struct CameraWrites {
     pub ended_at: Timestamp,
 }
 
+/// Whose open chunk it is, to the replica that asked (adr/0075).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkWriter {
+    /// Its own. A process alone on its database owns every open chunk.
+    Own,
+    /// Another replica's, which is running and may be appending to it.
+    Running,
+    /// Of a replica that is gone, or of nobody known. Its bytes are in that
+    /// replica's spool, which may still come back.
+    Gone,
+}
+
+/// A chunk still open, and whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenChunk {
+    pub chunk: Chunk,
+    pub writer: ChunkWriter,
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ChunkRepo: Send + Sync + 'static {
@@ -61,8 +81,9 @@ pub trait ChunkRepo: Send + Sync + 'static {
         motion: bool,
     ) -> Result<(), DbError>;
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError>;
-    /// Chunks still open: at boot, the ones a crash left behind.
-    async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
+    /// Chunks still open, oldest first: ones being written, and ones a crash
+    /// left behind.
+    async fn list_open(&self, limit: u32) -> Result<Vec<OpenChunk>, DbError>;
     /// Whether an active retention hold pins the chunk (adr/0064): asked
     /// just before each deletion, since the feeds below were read earlier.
     async fn is_held(&self, key: &str) -> Result<bool, DbError>;
@@ -143,12 +164,20 @@ pub trait ChunkRepo: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct SqlxChunkRepo {
     pool: Pool,
+    writer: Option<ReplicaId>,
 }
 
 impl SqlxChunkRepo {
     #[must_use]
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self { pool, writer: None }
+    }
+
+    /// Sign the chunks opened from here on as `writer`'s, and tell them from
+    /// other replicas'. `None` is a process alone on its database.
+    #[must_use]
+    pub fn with_writer(self, writer: Option<ReplicaId>) -> Self {
+        Self { writer, ..self }
     }
 }
 
@@ -167,7 +196,7 @@ impl ChunkRepo for SqlxChunkRepo {
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "INSERT INTO chunks (",
             columns!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+            ", writer) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
         ))
         .bind(&chunk.storage_key)
         .bind(chunk.recording_id.to_string())
@@ -178,6 +207,7 @@ impl ChunkRepo for SqlxChunkRepo {
         .bind(chunk.state.as_str())
         .bind(chunk.motion)
         .bind(chunk.tier.as_str())
+        .bind(self.writer.map(|id| id.to_string()))
         .execute(p)
         .await
         .map_err(|e| DbError::from_sqlx("chunk", chunk.storage_key.clone(), e))?
@@ -229,18 +259,35 @@ impl ChunkRepo for SqlxChunkRepo {
     }
 
     #[instrument(skip(self), fields(limit))]
-    async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(concat!(
+    async fn list_open(&self, limit: u32) -> Result<Vec<OpenChunk>, DbError> {
+        let me = self.writer.map(|id| id.to_string());
+        on_clock!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM chunks WHERE state = 'open' \
+            ", writer, EXISTS (SELECT 1 FROM replicas r \
+                WHERE r.id = chunks.writer AND r.expires_at > ",
+            now!(),
+            ") AS running FROM chunks WHERE state = 'open' \
              ORDER BY started_at ASC LIMIT $1"
         ))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?
         .iter()
-        .map(row_to_chunk)
+        .map(|row| {
+            let writer: Option<String> = row.column("writer")?;
+            let writer = if me.is_none() || writer == me {
+                ChunkWriter::Own
+            } else if row.column("running")? {
+                ChunkWriter::Running
+            } else {
+                ChunkWriter::Gone
+            };
+            Ok(OpenChunk {
+                chunk: row_to_chunk(row)?,
+                writer,
+            })
+        })
         .collect())
     }
 
@@ -674,7 +721,13 @@ mod tests {
         let c = chunk(cam, rec, 0, started);
         repo.open(&c).await.unwrap();
         assert_eq!(repo.get(&c.storage_key).await.unwrap().unwrap(), c);
-        assert_eq!(repo.list_open(10).await.unwrap(), vec![c.clone()]);
+        assert_eq!(
+            repo.list_open(10).await.unwrap(),
+            vec![OpenChunk {
+                chunk: c.clone(),
+                writer: ChunkWriter::Own
+            }]
+        );
 
         let ended = started + SignedDuration::from_secs(60);
         repo.seal(&c.storage_key, ended, 4096, true).await.unwrap();

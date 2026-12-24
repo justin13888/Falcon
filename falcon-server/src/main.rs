@@ -6,6 +6,7 @@ mod admin;
 mod backup;
 mod camera_registry;
 mod cli;
+mod cluster;
 mod config_import;
 mod discovery_backend;
 mod face_memory;
@@ -125,7 +126,7 @@ fn run_healthcheck(
         }
         // No override: read the same config the running server booted from
         // and derive the probe target from `server.ops_bind`, the listener
-        // that is up from the first moment of boot (adr/0017).
+        // that is up from the first moment of boot (adr/0076).
         None => {
             let cfg = FalconConfig::load(config_path.as_deref())?;
             liveness_url_from_bind(&cfg.server.ops_bind)?

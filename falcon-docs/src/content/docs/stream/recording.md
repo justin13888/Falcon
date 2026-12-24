@@ -164,6 +164,9 @@ same for every open chunk before any camera starts
 (`falcon-record/src/recovery.rs`): both keep the fragments whose bytes
 survived whole, drop the index rows past them, and seal the rest. The
 `falcon_chunks_unsealed` gauge counts the chunks a pass could not seal.
+A chunk another running server writes is left alone, and one whose server
+is gone waits 24 h for its spool to come back before its rows are dropped
+(adr/0075).
 Spool entries live under `{spool_dir}/open-chunks/`, the only part boot
 recovery lists and prunes.
 

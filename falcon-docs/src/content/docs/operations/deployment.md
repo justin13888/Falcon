@@ -296,7 +296,7 @@ Three properties are load-bearing.
 **It probes `/livez`, never `/readyz` (D5).** This is the correctness
 point of the whole section and it must not be "fixed" later. Readiness
 takes a replica out of rotation, it is not a kill switch
-([api/http](../api/http.md) D5, adr/0017): an unreachable bucket fails
+([api/http](../api/http.md) D5, adr/0076): an unreachable bucket fails
 the `storage` check and degrades `/readyz` to 503 *while recording
 continues best-effort*. A healthcheck pointed at readiness would mark the
 container unhealthy and hand it to the restart policy exactly then —
@@ -360,8 +360,9 @@ helm install falcon oci://ghcr.io/justin13888/charts/falcon \
   with, as `FALCON_*` variables that override the file: `server.bind` and
   `server.ops_bind` (from `service.port`, `service.opsPort`),
   `server.public_origin` (`publicOrigin`), `server.trusted_proxies`
-  (`trustedProxies`), `database.url` (from `database.existingSecret`)
-  and `FALCON_MASTER_KEY`; the S3 secret goes in `S3_SECRET_KEY`, which
+  (`trustedProxies`), `cluster.replicas` (`replicaCount`),
+  `cluster.advertise_host` (the pod's IP), `database.url` (from
+  `database.existingSecret`) and `FALCON_MASTER_KEY`; the S3 secret goes in `S3_SECRET_KEY`, which
   the s3 block's `secret_key_env` names. No other variable may start with
   `FALCON_`: Falcon reads each as a config key and refuses unknown ones.
 - **The master key** comes from `masterKey.existingSecret`, or
@@ -370,7 +371,7 @@ helm install falcon oci://ghcr.io/justin13888/charts/falcon \
   recording unreadable.
 - **Probes** are all on the ops port: `startupProbe` `/startupz` (5 s ×
   120, so a long migration is not killed), `readinessProbe` `/readyz`,
-  `livenessProbe` `/livez` (adr/0017). The Service exposes `http` and
+  `livenessProbe` `/livez` (adr/0076). The Service exposes `http` and
   `ops`; the Ingress or `HTTPRoute` routes only `http`, and the optional
   `ServiceMonitor` scrapes `ops` at `/metrics`.
 - **The pod** runs as 65532 with a read-only root filesystem, all
@@ -378,14 +379,29 @@ helm install falcon oci://ghcr.io/justin13888/charts/falcon \
   token; `/tmp` is an `emptyDir`. Models mount through `extraVolumes` and
   `extraVolumeMounts` at `/app/models`.
 - **Refusals.** Rendering fails for more than one replica without
-  `database.existingSecret` (SQLite serves one replica, adr/0007) or with
+  `database.existingSecret` (SQLite serves one replica, adr/0075) or with
   a `ReadWriteOnce` data volume, for no master key while
   `masterKey.enabled`, for both `ingress` and `httpRoute`, for an
   `httpRoute` without `parentRefs`, and for equal main and ops ports.
 - **The NetworkPolicy** (on in HA) admits the main port from
-  `networkPolicy.apiFrom` (default anywhere) and the ops port from
-  `networkPolicy.opsFrom` (default the release's namespace); egress is
-  left open for cameras, the database, storage and an OIDC issuer.
+  `networkPolicy.apiFrom` (default anywhere) and the release's own pods,
+  and the ops port from `networkPolicy.opsFrom` (default the release's
+  namespace); egress is left open for cameras, the database, storage and
+  an OIDC issuer.
+- **HA** (adr/0075). Each camera is recorded by one replica, and they
+  divide them evenly.
+  - A replica that dies is replaced within `cluster.lease_ttl` (15 s) and
+    the time a camera takes to connect; its cameras go unrecorded until
+    then. The chunk it was writing, up to `storage.chunk_duration`, is in
+    its spool: back when the container restarts in its pod, lost with the
+    pod. A replica that is stopped stores its chunks first.
+  - PostgreSQL must be highly available itself. When it is out of reach
+    for longer than a lease, no replica records.
+  - Replicas pass requests to each other over plain HTTP on the main
+    port, credentials included: keep the pod network trusted. List the
+    pod CIDR in `trustedProxies`, or the logs show a replica as the
+    client of what it passed on.
+  - Alert on `falcon_cluster_cameras_unowned` staying above 0.
 
 `mise run helm:lint` lints both value sets strictly and runs
 `deploy/helm/falcon/tests/render_test.sh`, which asserts what each value
@@ -397,12 +413,12 @@ probes on the ops port and `/metrics` nowhere else, frames recorded, and
 after the pod is deleted the replacement is ready, recording, and still
 has the account created before), then HA on in-cluster PostgreSQL and
 the Versity S3 Gateway (`e2e/backing.yaml`: two ready replicas with the
-database and storage checks ok, a PDB allowing one disruption, and the
-Service answering `/readyz` throughout the deletion of a replica). It
-runs on the master tier as `master.yml`'s `e2e-kind` job, which waits
-for `container` so its image build reuses that job's layer cache; the
-lint is the `helm` job. Lease takeover between replicas is not asserted
-until per-camera leases exist (adr/0007, issue #46).
+database and storage checks ok, a PDB allowing one disruption, two
+cameras recorded by one replica each, a killed replica's camera taken
+over within the lease, and the Service answering `/readyz` throughout the
+deletion of a replica). It runs on the master tier as `master.yml`'s
+`e2e-kind` job, which waits for `container` so its image build reuses
+that job's layer cache; the lint is the `helm` job.
 
 ### Compose (`deploy/compose.yaml`)
 
@@ -637,7 +653,7 @@ image.
   forbidden outright, panicking constructs warn so they surface in review.
 - **D5 — The container healthcheck probes `/livez`, and this is not
   negotiable.** Readiness is not a kill switch
-  ([api/http](../api/http.md) D5, adr/0017). Wiring the healthcheck to
+  ([api/http](../api/http.md) D5, adr/0076). Wiring the healthcheck to
   `/readyz` would make a briefly unreachable S3 endpoint or a slow
   database restart the container — a restart that
   fixes none of those conditions, loses the in-flight recording buffers,
@@ -745,9 +761,10 @@ image.
 
 ## Current deviations
 
-- **HA replicas each record every camera.** Per-camera leases (adr/0007)
-  are not implemented yet, so with `values-ha.yaml` every replica runs a
-  recording chain for every configured camera. Until they land, run HA
-  with one replica, or with no cameras, and treat the second replica as
-  an API and playback server only. The kind e2e asserts no lease
-  takeover until they land (issue #46).
+- **Some state is one replica's.** A camera's live measurements, export
+  jobs and the first-run setup token are known only to the replica that
+  holds them, so another one's API does not show them (issue #135). Create
+  the first account with `falcon admin create`. An export job asked of a
+  replica that does not record the camera fails, and says so, when its
+  range reaches the chunk still being written: ask again a
+  `storage.chunk_duration` later. Clips have no such limit.

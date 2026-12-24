@@ -347,6 +347,12 @@ impl ExportQueue {
                 },
                 "no_footage",
             ),
+            Err(LiveError::StillRecording) => (
+                ExportState::Failed {
+                    reason: ExportError::StillRecording.to_string(),
+                },
+                "still_recording",
+            ),
             Err(e) => {
                 error!(export_id = %id, error = %e, "export job failed");
                 (
@@ -435,6 +441,7 @@ impl ClipExporter for ExportQueue {
                 Ok(Arc::new(clip))
             }
             Ok(None) => Err(ExportError::NoFootage),
+            Err(LiveError::StillRecording) => Err(ExportError::StillRecording),
             Err(e) => Err(ExportError::Failed(PortError::new(e))),
         }
     }

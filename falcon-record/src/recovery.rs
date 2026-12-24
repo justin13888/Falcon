@@ -16,9 +16,14 @@
 //! [`retry_unowned_chunks`] runs the same reconciliation periodically for
 //! chunks whose seal failed at runtime, skipping every chunk a writer
 //! claims ([`ChunkStore::claim`]).
+//!
+//! Replicas sharing a database each spool their own chunks (adr/0075), so
+//! neither touches one whose writer is running elsewhere. One whose writer
+//! is gone is reconciled with what this process can read, and is deleted for
+//! having nothing left only once its writer is not expected back
+//! ([`WRITER_GRACE`]).
 
-use falcon_core::CameraId;
-use falcon_db::{ChunkRepo, SegmentRepo};
+use falcon_db::{ChunkRepo, ChunkWriter, OpenChunk, SegmentRepo};
 use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
@@ -29,6 +34,11 @@ use crate::error::RecordError;
 /// Open chunks fetched per page. Recovery deletes or seals every chunk it
 /// fetches, so each page is a fresh one.
 const PAGE: u32 = 100;
+
+/// How long after it was opened the chunk of a replica that is gone is kept
+/// while nothing of it can be found. A container that restarts keeps its
+/// spool and seals the chunk itself; a node may take hours to come back.
+const WRITER_GRACE: SignedDuration = SignedDuration::from_hours(24);
 
 /// What one recovery pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,7 +80,7 @@ pub async fn recover_open_chunks(
         .list_open(u32::MAX)
         .await?
         .into_iter()
-        .map(|c| c.storage_key)
+        .map(|open| open.chunk.storage_key)
         .collect();
     for key in media.spooled().await? {
         if !open.contains(key.as_str()) {
@@ -99,8 +109,8 @@ pub async fn recover_open_chunks(
 /// fails stays open for the next pass. Spool entries are left alone: a
 /// writer creates its row and its entry while this runs.
 ///
-/// Claims are per process, so this must run only where one process writes
-/// every open chunk the database holds.
+/// Claims are per process; another process's chunks are told by the writer
+/// the repository names ([`ChunkWriter`]).
 ///
 /// # Errors
 ///
@@ -141,35 +151,33 @@ async fn reconcile_unowned(
         let page = chunks.list_open(limit).await?;
         let pending: Vec<_> = page
             .into_iter()
-            .filter(|chunk| !skipped.contains(&chunk.storage_key))
+            .filter(|open| !skipped.contains(&open.chunk.storage_key))
             .collect();
         if pending.is_empty() {
             break;
         }
-        for chunk in pending {
-            if media.is_claimed(&chunk.storage_key) {
-                skipped.insert(chunk.storage_key);
+        for open in pending {
+            let key = open.chunk.storage_key.clone();
+            if open.writer == ChunkWriter::Running || media.is_claimed(&key) {
+                skipped.insert(key);
                 continue;
             }
             if !verified {
                 media.identities().verify_for_recovery().await?;
                 verified = true;
             }
-            if let Err(e) = recover_one(
-                media,
-                chunks,
-                segments,
-                &chunk.storage_key,
-                chunk.camera_id,
-                &mut report,
-            )
-            .await
-            {
-                counter!("falcon_recovery_chunk_failures_total").increment(1);
-                warn!(key = %chunk.storage_key, error = %e,
-                    "chunk recovery failed; it stays open for the next pass");
-                failed += 1;
-                skipped.insert(chunk.storage_key);
+            match recover_one(media, chunks, segments, &open, &mut report).await {
+                Ok(Settled::Done) => {}
+                Ok(Settled::Awaited) => {
+                    skipped.insert(key);
+                }
+                Err(e) => {
+                    counter!("falcon_recovery_chunk_failures_total").increment(1);
+                    warn!(%key, error = %e,
+                        "chunk recovery failed; it stays open for the next pass");
+                    failed += 1;
+                    skipped.insert(key);
+                }
             }
         }
     }
@@ -178,14 +186,22 @@ async fn reconcile_unowned(
     Ok(report)
 }
 
+/// Where recovering a chunk ended.
+enum Settled {
+    /// It is sealed or deleted.
+    Done,
+    /// Its bytes are at a replica that may come back; left as it is.
+    Awaited,
+}
+
 async fn recover_one(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
-    key: &str,
-    camera: CameraId,
+    open: &OpenChunk,
     report: &mut RecoveryReport,
-) -> Result<(), RecordError> {
+) -> Result<Settled, RecordError> {
+    let (key, camera) = (open.chunk.storage_key.as_str(), open.chunk.camera_id);
     let storage_key = StorageKey::new(key.to_string())?;
     let index = segments.list_for_chunk(key).await?;
     let ranges: Vec<FragmentRange> = index
@@ -196,6 +212,13 @@ async fn recover_one(
         })
         .collect();
     let recovered = media.recover(&storage_key, camera, &ranges).await?;
+    let age = Timestamp::now().duration_since(open.chunk.started_at);
+    if open.writer == ChunkWriter::Gone
+        && matches!(recovered.source, RecoverySource::Missing)
+        && age < WRITER_GRACE
+    {
+        return Ok(Settled::Awaited);
+    }
 
     if let Some(first_lost) = index.get(recovered.kept) {
         let dropped = segments
@@ -211,7 +234,7 @@ async fn recover_one(
         media.delete(&storage_key).await?;
         report.deleted += 1;
         counter!("falcon_recovery_chunks_total", "outcome" => "deleted").increment(1);
-        return Ok(());
+        return Ok(Settled::Done);
     };
 
     let size = match recovered.source {
@@ -230,7 +253,7 @@ async fn recover_one(
     chunks.seal(key, ended_at, size, true).await?;
     report.sealed += 1;
     counter!("falcon_recovery_chunks_total", "outcome" => "sealed").increment(1);
-    Ok(())
+    Ok(Settled::Done)
 }
 
 fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Timestamp {
@@ -771,6 +794,72 @@ mod tests {
         );
         let spooled = f.media.spooled().await.unwrap();
         assert!(spooled.contains(&live) && spooled.contains(&starting));
+    }
+
+    /// Issue #46: beside other replicas, recovery leaves a running one's
+    /// open chunk alone at boot and at runtime, waits for the bytes of one
+    /// that is gone, and seals what it can read of either.
+    #[tokio::test]
+    async fn a_replica_recovers_only_what_no_other_is_writing() {
+        use falcon_core::ReplicaId;
+        use falcon_db::{CameraLeaseRepo as _, SqlxCameraLeaseRepo};
+
+        let mut f = Fixture::new().await;
+        let (peer, me) = (ReplicaId::new(), ReplicaId::new());
+        let leases = SqlxCameraLeaseRepo::new(f.pool.clone());
+        let ttl = std::time::Duration::from_secs(60);
+        leases.heartbeat(peer, None, ttl).await.unwrap();
+        let writes_as = |writer| SqlxChunkRepo::new(f.pool.clone()).with_writer(Some(writer));
+        let (as_peer, as_me) = (writes_as(peer), writes_as(me));
+
+        // The peer spools one chunk and has uploaded another; neither is in
+        // this process's spool.
+        f.chunks = as_peer;
+        let (spooled, uploaded) = (f.open("spooled").await, f.open("uploaded").await);
+        f.write(&spooled, 0, 1, 64).await;
+        f.write(&uploaded, 1, 2, 64).await;
+        f.media.seal(&uploaded).await.unwrap();
+        f.media = ChunkStore::new(f.backend.clone(), Spool::memory());
+        f.chunks = as_me;
+
+        assert_eq!(f.recover().await, RecoveryReport::default());
+        let retried = retry_unowned_chunks(&f.media, &f.chunks, &f.segments).await;
+        assert_eq!(retried.unwrap(), RecoveryReport::default());
+
+        leases.leave(peer).await.unwrap();
+        let sealed = RecoveryReport {
+            sealed: 1,
+            ..RecoveryReport::default()
+        };
+        assert_eq!(f.recover().await, sealed);
+        let state = async |key: &StorageKey| f.chunks.get(key.as_str()).await.unwrap();
+        assert_eq!(state(&uploaded).await.unwrap().state, ChunkState::Sealed);
+        assert_eq!(state(&spooled).await.unwrap().state, ChunkState::Open);
+        let index = f.segments.list_for_chunk(spooled.as_str()).await.unwrap();
+        assert_eq!(index.len(), 1, "its fragments wait with it");
+    }
+
+    /// The chunk of a replica that never came back goes in the end.
+    #[tokio::test]
+    async fn a_gone_writers_chunk_is_given_up_after_a_day() {
+        use falcon_core::ReplicaId;
+
+        let mut f = Fixture::new().await;
+        let old = Timestamp::now() - WRITER_GRACE;
+        let chunk = Chunk {
+            storage_key: "c/old.chunk".into(),
+            recording_id: f.recording_id,
+            camera_id: f.camera_id,
+            started_at: old,
+            ended_at: old,
+            size_bytes: 0,
+            state: ChunkState::Open,
+            motion: false,
+            tier: falcon_db::ChunkTier::Pending,
+        };
+        f.chunks.open(&chunk).await.unwrap();
+        f.chunks = f.chunks.clone().with_writer(Some(ReplicaId::new()));
+        assert_eq!(f.recover().await.deleted, 1);
     }
 
     /// Issue #72: over a store that is not the database's, an open chunk

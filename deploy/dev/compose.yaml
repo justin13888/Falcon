@@ -47,7 +47,7 @@ services:
     restart: unless-stopped
     # Repeats the image HEALTHCHECK so compose overrides can't drop it.
     # Probes /livez, never /readyz: readiness takes a replica out of
-    # rotation, it is not a reason to restart it (adr/0017).
+    # rotation, it is not a reason to restart it (adr/0076).
     healthcheck:
       test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
       interval: 15s
