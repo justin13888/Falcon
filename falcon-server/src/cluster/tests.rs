@@ -99,6 +99,28 @@ async fn a_new_camera_is_taken_where_there_is_room() {
     assert!(a.share().owns(first) && b.share().owns(second));
 }
 
+/// A camera taken again before it was given back stays: releasing it then
+/// would let another server record it beside this one.
+#[tokio::test]
+async fn a_camera_taken_again_is_not_given_back() {
+    let infra = TestInfra::new().await.unwrap();
+    let (a, b) = (member(&infra, None), member(&infra, None));
+    for name in ["first", "second"] {
+        infra.insert_camera(name).await.unwrap();
+    }
+    a.beat_now().await;
+    b.beat_now().await;
+    a.beat_now().await;
+    let surplus = a.share().surplus().next().unwrap();
+    // Room again before the next beat.
+    b.leave_now().await;
+    infra.insert_camera("third").await.unwrap();
+    assert!(a.take(surplus).await.unwrap());
+    a.give_back(surplus).await.unwrap();
+    b.beat_now().await;
+    assert!(a.share().owns(surplus) && !b.share().owns(surplus));
+}
+
 /// A database that answers until told not to.
 struct Silenced {
     camera: CameraId,

@@ -343,6 +343,8 @@ impl Cluster {
         }
         self.share.send_modify(|share| {
             share.elsewhere.remove(&id);
+            // It may still have been waiting to be given back.
+            share.surplus.remove(&id);
             if let Some(owned) = &mut share.owned {
                 owned.insert(id);
             }
