@@ -2,7 +2,9 @@
 //!
 //! Any server answers any request, but some answers exist only where the
 //! camera is recorded: live view and snapshots, from memory, and the newest
-//! footage, from the spool of the chunk still being written. Those requests
+//! footage, from the spool of the chunk still being written. An export job
+//! stays here, where it can be asked after, and fails when it needs that
+//! footage. The other requests
 //! are sent on as they came, credentials included, and the other server
 //! admits them by the same accounts and keys.
 
@@ -33,19 +35,15 @@ const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 /// How long to wait for a connection. A server that just died does not
 /// answer, and a player is better off asking again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long an answer may take: a live playlist is held until the media it
-/// was asked for exists.
+/// How long an answer may take to begin: a live playlist is held until the
+/// media it was asked for exists.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same for a clip, all of whose footage is read before it begins. Also
+/// how long any answer may pause once begun.
+const CLIP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Headers of one connection, which the next has its own of.
-const OF_THE_CONNECTION: [HeaderName; 6] = [
-    CONNECTION,
-    CONTENT_LENGTH,
-    HOST,
-    TE,
-    TRANSFER_ENCODING,
-    UPGRADE,
-];
+const OF_THE_CONNECTION: [HeaderName; 5] = [CONNECTION, HOST, TE, TRANSFER_ENCODING, UPGRADE];
 
 /// What a request asks of a camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +52,22 @@ enum Wanted {
     Live(CameraId),
     /// The picture now, which only its recorder has.
     Snapshot(CameraId),
-    /// Anybody can, unless it is in the chunk still being written.
+    /// Footage, which anybody can read unless it is in the chunk still being
+    /// written.
     Recorded(CameraId),
+    /// Footage as one file. Refused here, not cut short, when its end is in
+    /// the chunk still being written.
+    Clip(CameraId),
+}
+
+impl Wanted {
+    /// How long the other server may take to begin its answer.
+    fn patience(self) -> Duration {
+        match self {
+            Self::Live(_) | Self::Snapshot(_) | Self::Recorded(_) => ANSWER_TIMEOUT,
+            Self::Clip(_) => CLIP_TIMEOUT,
+        }
+    }
 }
 
 fn wanted(method: &Method, path: &str) -> Option<Wanted> {
@@ -63,8 +75,13 @@ fn wanted(method: &Method, path: &str) -> Option<Wanted> {
         return None;
     }
     if let Some(rest) = path.strip_prefix("/api/cameras/") {
-        let id = rest.strip_suffix("/snapshot")?;
-        return id.parse().ok().map(Wanted::Snapshot);
+        let (id, rest) = rest.split_once('/')?;
+        let id = id.parse().ok()?;
+        return match rest {
+            "snapshot" => Some(Wanted::Snapshot(id)),
+            "clip" => Some(Wanted::Clip(id)),
+            _ => None,
+        };
     }
     let (id, rest) = path.strip_prefix("/streams/")?.split_once('/')?;
     let id = id.parse().ok()?;
@@ -92,7 +109,8 @@ impl Relay {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(ANSWER_TIMEOUT)
+            // Of each read, not the whole: a clip may be a long download.
+            .read_timeout(CLIP_TIMEOUT)
             .build()?;
         Ok(Self { cluster, client })
     }
@@ -101,37 +119,30 @@ impl Relay {
         self.cluster.share().owner(id)
     }
 
-    async fn send(&self, to: &Url, asked: &Asked) -> Response {
+    /// The answer of the server at `to`, its body passed on as it arrives.
+    async fn send(&self, to: &Url, asked: Asked) -> Response {
         let mut url = to.clone();
         url.set_path(asked.uri.path());
         url.set_query(asked.uri.query());
         let sent = self
             .client
-            .request(asked.method.clone(), url)
-            .headers(asked.headers.clone())
-            .send()
-            .await;
-        let answer = match sent {
-            Ok(answer) => {
-                let (status, headers) = (answer.status(), answer.headers().clone());
-                answer.bytes().await.map(|body| (status, headers, body))
-            }
-            Err(e) => Err(e),
-        };
-        match answer {
-            Ok((status, mut headers, body)) => {
+            .request(asked.method, url)
+            .headers(asked.headers)
+            .send();
+        let why = match tokio::time::timeout(asked.patience, sent).await {
+            Ok(Ok(answer)) => {
+                let (mut parts, body) = http::Response::from(answer).into_parts();
                 OF_THE_CONNECTION.iter().for_each(|name| {
-                    headers.remove(name);
+                    parts.headers.remove(name);
                 });
-                (status, headers, Body::from(body)).into_response()
+                return (parts.status, parts.headers, Body::new(body)).into_response();
             }
-            Err(e) => {
-                // Without its URL, which may hold a stream token.
-                warn!(peer = %to, error = %e.without_url(),
-                    "the server recording the camera did not answer");
-                ask_again("the server recording this camera did not answer")
-            }
-        }
+            // Without its URL, which may hold a stream token.
+            Ok(Err(e)) => e.without_url().to_string(),
+            Err(late) => late.to_string(),
+        };
+        warn!(peer = %to, error = why, "the server recording the camera did not answer");
+        ask_again("the server recording this camera did not answer")
     }
 }
 
@@ -140,12 +151,13 @@ struct Asked {
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    patience: Duration,
 }
 
 impl Asked {
-    fn of(request: &Request) -> Self {
+    fn of(request: &Request, wanted: Wanted) -> Self {
         let mut headers = request.headers().clone();
-        for name in &OF_THE_CONNECTION {
+        for name in OF_THE_CONNECTION.iter().chain([&CONTENT_LENGTH]) {
             headers.remove(name);
         }
         // This server answers the browser's cross-origin check.
@@ -162,6 +174,7 @@ impl Asked {
             method: request.method().clone(),
             uri: request.uri().clone(),
             headers,
+            patience: wanted.patience(),
         }
     }
 }
@@ -184,7 +197,7 @@ pub(crate) async fn relay_to_owner(
     };
     match wanted {
         Wanted::Live(id) | Wanted::Snapshot(id) => match relay.owner(id) {
-            Owner::Peer(Some(peer)) => relay.send(&peer, &Asked::of(&request)).await,
+            Owner::Peer(Some(peer)) => relay.send(&peer, Asked::of(&request, wanted)).await,
             Owner::Nobody if matches!(wanted, Wanted::Live(_)) => {
                 let answer = next.run(request).await;
                 if answer.status() == StatusCode::NOT_FOUND {
@@ -195,13 +208,13 @@ pub(crate) async fn relay_to_owner(
             }
             Owner::Me | Owner::Peer(None) | Owner::Nobody => next.run(request).await,
         },
-        Wanted::Recorded(id) => {
-            let asked = Asked::of(&request);
+        Wanted::Recorded(id) | Wanted::Clip(id) => {
+            let asked = Asked::of(&request, wanted);
             let answer = next.run(request).await;
             let failed =
                 answer.status() == StatusCode::NOT_FOUND || answer.status().is_server_error();
             match relay.owner(id) {
-                Owner::Peer(Some(peer)) if failed => relay.send(&peer, &asked).await,
+                Owner::Peer(Some(peer)) if failed => relay.send(&peer, asked).await,
                 _ => answer,
             }
         }
@@ -214,6 +227,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use axum::Router;
+    use axum::body::Bytes;
     use axum::routing::get;
     use testkit::TestInfra;
 
@@ -309,6 +323,52 @@ mod tests {
         }
     }
 
+    /// A clip sent on is passed through as it arrives, whatever its size, and
+    /// keeps the length and range a download resumes by.
+    #[tokio::test]
+    async fn a_clip_is_passed_on_as_it_arrives() {
+        let infra = TestInfra::new().await.unwrap();
+        let camera = infra.insert_camera("porch").await.unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel::<Bytes>(1);
+        let receiver = Arc::new(parking_lot::Mutex::new(Some(receiver)));
+        let clip = get(move |headers: HeaderMap| {
+            let mut rest = receiver.lock().take().unwrap();
+            async move {
+                assert_eq!(headers.get("range").unwrap(), "bytes=4-9");
+                let body = Body::from_stream(futures::stream::poll_fn(move |cx| {
+                    rest.poll_recv(cx).map(|b| b.map(Ok::<_, std::io::Error>))
+                }));
+                let headers = [("content-length", "6"), ("content-range", "bytes 4-9/10")];
+                (StatusCode::PARTIAL_CONTENT, headers, body)
+            }
+        });
+        let router = Router::new().route("/api/cameras/{id}/clip", clip);
+        let recorder = member(&infra, Some(serve(router).await));
+        recorder.beat_now().await;
+        let other = member(&infra, None);
+        other.beat_now().await;
+        let front = media("front", StatusCode::SERVICE_UNAVAILABLE).layer(
+            axum::middleware::from_fn_with_state(Relay::new(other).unwrap(), relay_to_owner),
+        );
+        let request = Request::builder()
+            .uri(format!("/api/cameras/{camera}/clip"))
+            .header("range", "bytes=4-9")
+            .body(Body::empty())
+            .unwrap();
+        sender.send(Bytes::from_static(b"abc")).await.unwrap();
+        // The answer is here before the other server has sent all of it.
+        let answer = tower::ServiceExt::oneshot(front, request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(answer.headers()["content-length"], "6");
+        assert_eq!(answer.headers()["content-range"], "bytes 4-9/10");
+        sender.send(Bytes::from_static(b"def")).await.unwrap();
+        drop(sender);
+        let body = axum::body::to_bytes(answer.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body, "abcdef");
+    }
+
     /// The other server is told the address this one settled on, never one
     /// the client claims, which it would believe from a trusted peer; and no
     /// `Origin`, which this server has judged already.
@@ -395,6 +455,11 @@ mod tests {
         let snapshot = format!("/api/cameras/{id}/snapshot");
         assert_eq!(get(&snapshot), Some(Wanted::Snapshot(id)));
         assert_eq!(wanted(&Method::POST, &snapshot), None);
+        let clip = format!("/api/cameras/{id}/clip");
+        assert_eq!(get(&clip), Some(Wanted::Clip(id)));
+        // The job would then be the other server's alone to answer for.
+        let exports = format!("/api/cameras/{id}/exports");
+        assert_eq!(wanted(&Method::POST, &exports), None);
         for path in ["/api/cameras", "/api/events", "/streams/nope/vod.m3u8", "/"] {
             assert_eq!(get(path), None, "{path}");
         }

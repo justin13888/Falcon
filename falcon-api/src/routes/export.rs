@@ -140,6 +140,9 @@ fn export_error(e: ExportError) -> ApiError {
         ExportError::Busy => {
             ApiError::Unavailable("too many clips are being prepared; try again later".into())
         }
+        // A server sharing its database asks the recorder instead on this
+        // status (adr/0075).
+        e @ ExportError::StillRecording => ApiError::Unavailable(e.to_string()),
         ExportError::Failed(e) => ApiError::internal("clip export", &e),
     }
 }

@@ -764,4 +764,7 @@ image.
 - **Some state is one replica's.** A camera's live measurements, export
   jobs and the first-run setup token are known only to the replica that
   holds them, so another one's API does not show them (issue #135). Create
-  the first account with `falcon admin create`.
+  the first account with `falcon admin create`. An export job asked of a
+  replica that does not record the camera fails, and says so, when its
+  range reaches the chunk still being written: ask again a
+  `storage.chunk_duration` later. Clips have no such limit.

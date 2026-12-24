@@ -251,6 +251,11 @@ exact range, so a seeking player's Range requests cost one scan. A job or
 reused layout holds only its sample tables; each download reads through its
 own one-fragment cache, freed when it ends.
 
+A fragment retention deleted is left out. One whose chunk is still open and
+is not in this server's spool is another server's to read (adr/0075): the
+clip answers 503, which a server sharing its database turns into the
+recorder's answer, and a job fails with that reason.
+
 A job given `timelapse` (`speed`, or `duration_seconds`) makes a timelapse
 instead (adr/0071): the video track's keyframes alone, copied unchanged and
 placed on a 25-slots-a-second grid at their sped-up times, a keyframe whose

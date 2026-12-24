@@ -18,7 +18,8 @@ decision {
   "A server that has not renewed for four fifths of a lease ends its chains, whether the renewal failed or hangs, and records nothing until it has renewed. Leases outlast a settings change, not a graceful stop."
   "Servers tell each other of journaled events, camera changes and released leases by `LISTEN`/`NOTIFY`. A signal carries nothing and every table it names is polled too, so a lost one only delays."
   "Events reach another server's streams through the journal. The event buses are not joined, so alerts and analysis act once, where the camera is recorded."
-  "Any server serves the API and playback. It forwards a request for live view, a snapshot, or footage it cannot read to the server recording the camera, at `cluster.advertise_host`, with the caller's own credentials. A forwarded request is never forwarded again."
+  "Any server serves the API and playback. It forwards a request for live view, a snapshot, or footage it cannot read, a clip included, to the server recording the camera, at `cluster.advertise_host`, with the caller's own credentials. A forwarded request is never forwarded again."
+  "An export job runs on the server asked for it, the only one that can answer for the job. One that reaches footage still in another server's spool fails and says why: no clip or export leaves such footage out unsaid."
   "An open chunk names its writer. Recovery leaves a running server's alone, and one whose writer is gone waits up to 24 hours for its spool to return. Until then its footage is not listed."
   "Retention and eviction run on one server, the running one with the lowest id."
   "SQLite serves one server. `cluster.replicas` above 1 is refused, and `serve` holds an advisory lock on `<database>.lock`, which a second one is refused by."
@@ -29,6 +30,7 @@ consequences {
   "PostgreSQL is a dependency of recording in HA: when it is out of reach for longer than a lease, every server stops. An HA deployment needs a PostgreSQL that is itself highly available."
   "A machine suspended past its lease records for up to a third of a lease after it wakes, beside the server that took over, because the monotonic clock did not run."
   "Servers reach each other over plain HTTP on the main port, stream tokens and sessions included, so that network must be trusted. They need the same master key."
+  "On a server that does not record the camera, an export reaching to the present has to be asked for again once the chunk being written is stored, at most `storage.chunk_duration` later."
   "What a server measures of its cameras, its export jobs and its setup token are still known to it alone."
 }
 alternatives {

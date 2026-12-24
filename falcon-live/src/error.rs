@@ -15,4 +15,9 @@ pub enum LiveError {
     /// of its bytes (adr/0042).
     #[error("the clip's footage was deleted or changed since it was scanned")]
     ClipChanged,
+
+    /// A fragment's chunk is open and not in this server's spool: the server
+    /// recording it has it (adr/0075).
+    #[error("the footage is still being recorded, in another server's spool")]
+    StillRecording,
 }

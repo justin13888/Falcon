@@ -91,7 +91,7 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
     };
     let recordings_repo: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
     let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
-    let chunks = SqlxChunkRepo::new(pool.clone());
+    let chunks: Arc<dyn ChunkRepo> = Arc::new(SqlxChunkRepo::new(pool.clone()));
 
     let mut keys = Vec::new();
     let mut i = 0usize;
@@ -171,8 +171,13 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
         }
     }
     Rig {
-        exporter: Exporter::new(Arc::clone(&media), segments, recordings_repo),
-        chunks: Arc::new(chunks),
+        exporter: Exporter::new(
+            Arc::clone(&media),
+            chunks.clone(),
+            segments,
+            recordings_repo,
+        ),
+        chunks,
         holds: Arc::new(SqlxHoldRepo::new(pool)),
         media,
         camera,

@@ -192,6 +192,7 @@ pub(super) fn spawn_export_queue(
 ) -> (Arc<ExportQueue>, JoinHandle<()>) {
     let exporter = Exporter::new(
         media.clone(),
+        repos.chunks.clone(),
         repos.segments.clone(),
         repos.recordings.clone(),
     );
