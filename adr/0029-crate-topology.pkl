@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 29
 title = "Subsystem crates that talk through core ports"
-status = "accepted"
-date = "2026-11-21"
+status = "superseded"
+date = "2026-12-24"
+supersededBy = 77
 context {
   "Analysis depends on the database, the stream crate owns HTTP, ONVIF and database code, and the motion gate spans three crates."
   "The server's `wiring.rs` is 1,700 lines."

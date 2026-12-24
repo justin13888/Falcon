@@ -184,8 +184,9 @@ pub struct CreateAccountArgs {
     pub role: RoleArg,
 
     /// Name of the environment variable holding the password. Without it
-    /// the password is read from the first line of standard input. Never
-    /// the password itself: process listings are world-readable.
+    /// the password is asked for on a terminal, or read from the first line
+    /// of standard input. Never the password itself: process listings are
+    /// world-readable.
     #[arg(long)]
     pub password_env: Option<String>,
 

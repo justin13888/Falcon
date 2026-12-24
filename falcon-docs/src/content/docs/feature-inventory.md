@@ -23,6 +23,7 @@ The review covers the repository as of 2026-09-01.
 |---|---|---|
 | Single-binary server | **Implemented** | One multi-threaded Tokio process composes ingest, storage, metadata, CV, HLS, API, and background jobs (`falcon-server/src/main.rs`, `falcon-server/src/wiring.rs`; [architecture](architecture.md)). |
 | Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera doctor` / `camera verify` (the compatibility report, [reference/camera-report-v2](reference/camera-report-v2.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
+| Admin CLI | **Implemented** | `falcon login`, `logout`, `cameras`, `users` and `export` administer a running server through its API from any machine; `keys`, `models` and `backup` stay local to the server ([server/runtime](server/runtime.md#admin-commands-against-a-running-server), adr/0077). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |

@@ -70,6 +70,8 @@ reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
 # Captures what request tracing logs (adr/0068: never a stream token).
 tracing-subscriber = { workspace = true }
+# The pseudo-terminal the CLI's password prompt is typed at.
+rustix = { workspace = true, features = ["pty", "termios"] }
 # Encodes the clock-stamped video the live-latency test plays.
 openh264 = { workspace = true }
 # The key provisioner's tests run on a paused clock, which a real database's
