@@ -315,6 +315,47 @@ async fn encrypted_footage_still_in_the_spool_exports_and_downloads() {
     assert!(spooled.contains(&rig.keys[2]) && spooled.contains(&rig.keys[4]));
 }
 
+/// Issue #46: a server that does not record the camera cannot read the chunk
+/// still in the recorder's spool. It says so rather than leave the newest
+/// footage out, and exports it all once the chunk is sealed.
+#[tokio::test]
+async fn footage_in_another_servers_spool_is_never_left_out_unsaid() {
+    let stored = Stored {
+        last_open: true,
+        ..Stored::default()
+    };
+    let recorder = rig_stored(&[video_only(&[&[40, 9], &[41, 7], &[42]])], 2, stored).await;
+    let elsewhere = Exporter {
+        media: media(recorder.media.storage().clone()),
+        ..recorder.exporter.clone()
+    };
+    let queue = ExportQueue::new(elsewhere, recorder.holds.clone(), QueueLimits::default());
+    let whole = recorder.range(0, 60);
+    let export = async || {
+        let job = queue.submit("user:a".into(), whole, None).await.unwrap();
+        queue.run_next().await;
+        queue.job(job.id).unwrap().state
+    };
+
+    let refused = queue.clip(whole).await.err().unwrap().to_string();
+    assert!(refused.contains("still being recorded"), "{refused}");
+    let ExportState::Failed { reason } = export().await else {
+        panic!("an export without its newest footage");
+    };
+    assert!(reason.contains("still being recorded"), "{reason}");
+    // What is sealed is anybody's to read.
+    assert!(queue.clip(recorder.range(0, 4)).await.is_ok());
+
+    let open = &recorder.keys[2];
+    let key = StorageKey::new(open.clone()).unwrap();
+    let size = recorder.media.seal(&key).await.unwrap();
+    recorder.chunks.seal(open, at(6), size, true).await.unwrap();
+    let theirs = recorder.scan(0, 60).await.unwrap();
+    let ours = queue.clip(whole).await.unwrap();
+    assert_eq!(ours.etag(), ClipBody::etag(&theirs), "the same clip");
+    assert!(matches!(export().await, ExportState::Ready { .. }));
+}
+
 #[tokio::test]
 async fn only_fragments_overlapping_the_range_are_exported() {
     // Fragments start at 0, 2, 4, 6 and 8 s and last 2 s.

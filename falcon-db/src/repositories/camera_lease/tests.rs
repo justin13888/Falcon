@@ -10,8 +10,9 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::*;
 use crate::repositories::{
-    CameraRepo, ChunkRepo, ChunkWriter, RecordingRepo, ReviewRepo, SegmentRepo, SegmentWindow,
-    SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo,
+    CameraRepo, ChunkRepo, ChunkWriter, RecordingRepo, Repositories, ReviewRepo, SegmentRepo,
+    SegmentWindow, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo, SqlxReviewRepo,
+    SqlxSegmentRepo,
 };
 use crate::testing::contract_tests;
 use crate::types::{Camera, Chunk, ChunkState, ChunkTier, Segment};
@@ -27,7 +28,38 @@ contract_tests!(
     open_chunks_name_their_writer,
     footage_of_a_gone_writer_is_not_listed,
     only_unowned_reviews_are_closed,
+    the_state_of_a_camera_is_its_holders_to_write,
 );
+
+/// Issue #46: a replica that lost a camera may still be waiting to write its
+/// last state. Once another holds the camera that write changes nothing.
+async fn the_state_of_a_camera_is_its_holders_to_write(pool: Pool) {
+    let (loser, winner) = (ReplicaId::new(), ReplicaId::new());
+    let camera = store_camera(&pool).await;
+    let seen_by = |replica| Repositories::for_replica(pool.clone(), replica);
+    let (theirs, ours) = (seen_by(loser), seen_by(winner));
+    let state = async || ours.cameras.get(camera).await.unwrap().unwrap().state;
+
+    // Nobody's yet, so anybody may, as for one that cannot start.
+    let write = async |repos: &Repositories, state| {
+        let _ = repos.cameras.set_state(camera, state, None).await.unwrap();
+    };
+    write(&theirs, CameraState::Unhealthy).await;
+    assert_eq!(state().await, CameraState::Unhealthy);
+    let leases = &ours.camera_leases;
+    assert!(leases.claim(loser, TTL, camera).await.unwrap());
+    write(&theirs, CameraState::Healthy).await;
+    assert_eq!(state().await, CameraState::Healthy);
+    // Its lease ended, and nobody has taken the camera.
+    expire(&pool, loser).await;
+    write(&theirs, CameraState::Disabled).await;
+    assert_eq!(state().await, CameraState::Disabled);
+
+    assert!(leases.claim(winner, TTL, camera).await.unwrap());
+    write(&ours, CameraState::Healthy).await;
+    write(&theirs, CameraState::Disabled).await;
+    assert_eq!(state().await, CameraState::Healthy, "not the loser's");
+}
 
 async fn store_camera(pool: &Pool) -> CameraId {
     let camera = Camera {

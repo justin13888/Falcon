@@ -242,6 +242,7 @@ mod tests {
         Router::new()
             .route("/streams/{id}/{*rest}", get(answer))
             .route("/api/cameras/{id}/snapshot", get(answer))
+            .route("/api/cameras/{id}/clip", get(answer))
     }
 
     async fn ask(router: &Router, path: &str, relayed: bool) -> (StatusCode, String) {
@@ -297,8 +298,61 @@ mod tests {
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert!(body.starts_with("front"), "{body}");
         }
-        let (_, body) = ask(&front(StatusCode::OK), &segment, false).await;
-        assert!(body.starts_with("front"), "its own copy: {body}");
+        // A clip whose end is in the recorder's spool is refused with a 503.
+        let clip = format!("/api/cameras/{camera}/clip?from=a&to=b");
+        let refused = front(StatusCode::SERVICE_UNAVAILABLE);
+        let theirs = (StatusCode::OK, "owner from=a&to=b true true".to_owned());
+        assert_eq!(ask(&refused, &clip, false).await, theirs);
+        for path in [&segment, &clip] {
+            let (_, body) = ask(&front(StatusCode::OK), path, false).await;
+            assert!(body.starts_with("front"), "its own copy: {body}");
+        }
+    }
+
+    /// The other server is told the address this one settled on, never one
+    /// the client claims, which it would believe from a trusted peer; and no
+    /// `Origin`, which this server has judged already.
+    #[tokio::test]
+    async fn a_request_is_sent_on_for_the_address_this_server_settled_on() {
+        let infra = TestInfra::new().await.unwrap();
+        let camera = infra.insert_camera("porch").await.unwrap();
+        let echo = get(|headers: HeaderMap| async move {
+            let forwarded = headers.get_all(FORWARDED_FOR).iter();
+            let forwarded: Vec<_> = forwarded.map(|v| v.to_str().unwrap()).collect();
+            let origin = headers.contains_key(ORIGIN);
+            format!("{forwarded:?} {origin} {}", headers.contains_key(HOST))
+        });
+        let router = Router::new().route("/streams/{id}/live/{*rest}", echo);
+        let recorder = member(&infra, Some(serve(router).await));
+        recorder.beat_now().await;
+        let other = member(&infra, None);
+        other.beat_now().await;
+        let front = Router::new().layer(axum::middleware::from_fn_with_state(
+            Relay::new(other).unwrap(),
+            relay_to_owner,
+        ));
+        for (settled, told) in [
+            (Some(ClientIp([192, 0, 2, 7].into())), r#"["192.0.2.7"]"#),
+            (None, "[]"),
+        ] {
+            let mut request = Request::builder()
+                .uri(format!("/streams/{camera}/live/main/playlist.m3u8"))
+                .header(FORWARDED_FOR, "10.0.0.1")
+                .header(FORWARDED_FOR, "203.0.113.9")
+                .header(ORIGIN, "https://elsewhere.example")
+                .body(Body::empty())
+                .unwrap();
+            if let Some(ip) = settled {
+                request.extensions_mut().insert(ip);
+            }
+            let answer = tower::ServiceExt::oneshot(front.clone(), request)
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(answer.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(body, format!("{told} false true"));
+        }
     }
 
     /// While a camera changes hands a player is told to ask again.
