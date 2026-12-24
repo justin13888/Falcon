@@ -57,17 +57,14 @@ non-incremental anyway. Mirroring it would restate a setting the cache
 action owns.
 
 `check` depends on the frontend tasks as well as the cargo ones, because
-the ops UI is not an adjacent project: its built bundle is committed and
-embedded into the binary at cargo build time
-([ops-ui](../server/ops-ui.md)), so a Svelte type error or a stale
-`ui/dist` ships in the release artifact exactly as a Rust error would. A
-gate that catches those only after a push is on the wrong side of the
-handoff. `ui:build` therefore fails on the same `dist` drift CI's guard
-does, changed, deleted or untracked files alike, which is what makes
-"rebuilt from source" a checkable claim rather than a convention. It and
-`ui:gen-api:check` look for drift without taking git's `index.lock`, unlike
-CI's `git add -N`: `check` runs them in parallel, and only one process at a
-time can hold it.
+the ops UI is not an adjacent project: the images and release binaries embed
+its build ([ops-ui](../server/ops-ui.md)), so a Svelte type error ships in
+the release artifact exactly as a Rust error would. The build is not
+committed (adr/0022): `all-features`, `test:embed-ui` and `features:check`
+turn `embed-ui` on and need `ui:build` first, which `check` and
+`features:check` see to. `ui:gen-api:check` looks for drift without taking
+git's `index.lock`, unlike CI's `git add -N`, as `check` runs its tasks in
+parallel.
 
 ### Workspace lints (`Cargo.toml:114-137`)
 
@@ -164,8 +161,9 @@ compiler that builds against them:
 |---|---|---|
 | 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1-bookworm` | installs `nasm`, copies `rust-toolchain.toml`, installs the latest stable it names |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
-| 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
+| 2a `cacher` | `chef` | `cargo chef cook --release` with the same features (deps only; cached while the recipe is stable) |
+| 2c `ui` | `node:22-bookworm-slim` | `npm ci`, `npm run build` of the web app (adr/0022) |
+| 3 `builder` | `cacher` | `cargo build --release --bin falcon --features falcon-server/embed-ui` |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
 
 The single lineage is load-bearing, not tidiness. The build stages
@@ -571,9 +569,8 @@ not. They also stay correct as written — the variables reach
 manifest baseline, and the `package."*"` override that strips dependencies
 is a separate key they do not touch. `ui`: Node 22, `npm ci` /
 `npm run check` / `npm test` / `npm run build` in `falcon-server/ui`, then
-the **committed-dist drift guard** — the rebuild must reproduce
-`falcon-server/ui/dist` byte-for-byte or the job fails
-([server/ops-ui](../server/ops-ui.md) Build and embedding).
+the screen tests in Chromium and the drift guard of the generated API types
+([server/ops-ui](../server/ops-ui.md) Tests).
 
 ### Releases (`.github/workflows/release.yml`)
 

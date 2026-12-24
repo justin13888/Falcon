@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::auth::Authn;
+use crate::camera_check::CameraChecker;
 use crate::discovery::DiscoveryBackend;
 use crate::journal::JournalFeed;
 use crate::security::{BearerAuth, SessionCookie};
@@ -157,6 +158,8 @@ pub struct ApiContext {
     pub credentials: CredentialSealer,
     /// WS-Discovery behind `POST /api/discovery`.
     pub discovery: Arc<dyn DiscoveryBackend>,
+    /// The camera doctor behind `POST /api/camera-checks` (adr/0078).
+    pub camera_checker: Arc<dyn CameraChecker>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,
     /// Clip export: inline clips and export jobs (adr/0042).

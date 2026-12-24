@@ -235,7 +235,8 @@ pub(crate) fn router() -> ApiRouter {
                     faces::unassigned::unassigned_face_image,
                     faces::unassigned::delete_unassigned_face,
                     faces::unassigned::assign_faces,
-                ]),
+                ])
+                .mount(kynos::routes![cameras::check_camera]),
         )
         .mount(kynos::routes![system::version])
 }

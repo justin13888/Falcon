@@ -1,19 +1,21 @@
-// Timeline math tests (ops-ui.md "Playback timeline"): page merging, the
-// server-mirrored gap rule (api/graphql.md, tolerance 1.0 s), wall-clock ↔
-// VOD-media-offset mapping, and the VOD range/URL helpers (stream/hls.md).
+// Timeline math tests (ops-ui.md "Playback timeline"): page merging,
+// wall-clock ↔ VOD-media-offset mapping, the VOD span limit (stream/hls.md),
+// and which previews and thumbnails are shown.
 import { describe, expect, it } from "vitest";
 
 import {
-  computeGaps,
   instantAtFraction,
   instantForMediaOffset,
   isValidVodRange,
   mediaOffsetForInstant,
   mergePages,
+  previewTileAt,
   recordingBoundaries,
-  vodUrlForRange,
+  spaced,
   windowFraction,
+  PREVIEW_REACH_MS,
   VOD_MAX_SPAN_MS,
+  type Preview,
   type TimelineSegment,
 } from "./timeline";
 
@@ -31,56 +33,26 @@ describe("mergePages", () => {
   it("flattens recordings chronologically across pages", () => {
     const merged = mergePages([
       {
-        hasMore: true,
         recordings: [
           {
-            recordingId: "A",
+            recording_id: "A",
             segments: [
-              { startedAt: new Date(sec(0)).toISOString(), durationSeconds: 4 },
-              { startedAt: new Date(sec(4)).toISOString(), durationSeconds: 4 },
+              { started_at: new Date(sec(0)).toISOString(), duration_seconds: 4 },
+              { started_at: new Date(sec(4)).toISOString(), duration_seconds: 4 },
             ],
           },
         ],
       },
       {
-        hasMore: false,
         recordings: [
           {
-            recordingId: "B",
-            segments: [{ startedAt: new Date(sec(18)).toISOString(), durationSeconds: 4 }],
+            recording_id: "B",
+            segments: [{ started_at: new Date(sec(18)).toISOString(), duration_seconds: 4 }],
           },
         ],
       },
     ]);
     expect(merged).toEqual(SEGMENTS);
-  });
-});
-
-describe("computeGaps", () => {
-  it("emits one gap for a hole beyond the 1 s tolerance", () => {
-    const gaps = computeGaps(SEGMENTS, sec(0), sec(22));
-    expect(gaps).toEqual([{ startMs: sec(8), endMs: sec(18) }]);
-  });
-
-  it("absorbs sub-tolerance muxer rounding", () => {
-    const segs: TimelineSegment[] = [
-      { recordingId: "A", startMs: sec(0), durationMs: 3999 },
-      { recordingId: "A", startMs: sec(4), durationMs: 4000 },
-    ];
-    expect(computeGaps(segs, sec(0), sec(8))).toEqual([]);
-  });
-
-  it("emits leading and trailing gaps against the window", () => {
-    const gaps = computeGaps(SEGMENTS, sec(-10), sec(30));
-    expect(gaps).toEqual([
-      { startMs: sec(-10), endMs: sec(0) },
-      { startMs: sec(8), endMs: sec(18) },
-      { startMs: sec(22), endMs: sec(30) },
-    ]);
-  });
-
-  it("treats an empty window as one whole-window gap, not an error", () => {
-    expect(computeGaps([], sec(0), sec(60))).toEqual([{ startMs: sec(0), endMs: sec(60) }]);
   });
 });
 
@@ -118,26 +90,6 @@ describe("instantForMediaOffset", () => {
   });
 });
 
-describe("vodUrlForRange", () => {
-  it("rewrites start/end as Z-suffixed RFC 3339 with millisecond precision", () => {
-    const url = vodUrlForRange(
-      "http://nvr.example/streams/cam1/vod.m3u8?start=2026-08-21T00:00:00.000Z&end=2026-08-21T01:00:00.000Z",
-      T0,
-      sec(60),
-    );
-    const parsed = new URL(url);
-    expect(parsed.searchParams.get("start")).toBe("2026-08-21T10:00:00.000Z");
-    expect(parsed.searchParams.get("end")).toBe("2026-08-21T10:01:00.000Z");
-    expect(url).not.toContain("+00:00"); // a + would percent-decode to a space
-  });
-
-  it("keeps relative URLs relative (same-origin through any proxy, ops-ui.md A1)", () => {
-    const url = vodUrlForRange("/streams/cam1/vod.m3u8?start=x&end=y", T0, sec(1));
-    expect(url.startsWith("/streams/cam1/vod.m3u8?")).toBe(true);
-    expect(url).toContain("start=2026-08-21T10%3A00%3A00.000Z");
-  });
-});
-
 describe("isValidVodRange", () => {
   it("accepts a span exactly at the 6 h limit and refuses beyond", () => {
     expect(isValidVodRange(0, VOD_MAX_SPAN_MS)).toBe(true);
@@ -163,5 +115,34 @@ describe("recordingBoundaries", () => {
   it("marks the start of every recording after the first", () => {
     expect(recordingBoundaries(SEGMENTS)).toEqual([sec(18)]);
     expect(recordingBoundaries([])).toEqual([]);
+  });
+});
+
+describe("previewTileAt", () => {
+  const preview: Preview = {
+    id: "p",
+    startMs: sec(0),
+    endMs: sec(50),
+    tiles: { columns: 3, width: 160, height: 90, offsets_ms: [0, 10_000, 20_000, 40_000, 50_000] },
+  };
+
+  it("picks the nearest frame and where it is on the sheet", () => {
+    expect(previewTileAt([preview], sec(12))).toMatchObject({ column: 1, row: 0, atMs: sec(10) });
+    expect(previewTileAt([preview], sec(31))).toMatchObject({ column: 0, row: 1, atMs: sec(40) });
+  });
+
+  it("shows no frame from far away", () => {
+    expect(previewTileAt([preview], preview.endMs + PREVIEW_REACH_MS)).not.toBeNull();
+    expect(previewTileAt([preview], preview.endMs + PREVIEW_REACH_MS + 1)).toBeNull();
+    expect(previewTileAt([], sec(0))).toBeNull();
+  });
+});
+
+describe("spaced", () => {
+  it("thins a crowd and keeps order", () => {
+    const items = [9, 0, 1, 5, 6].map((s) => ({ startMs: sec(s) }));
+    const times = spaced(items, 4000, 10).map((item) => item.startMs);
+    expect(times).toEqual([sec(0), sec(5), sec(9)]);
+    expect(spaced(items, 0, 2)).toHaveLength(2);
   });
 });

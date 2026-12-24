@@ -12,7 +12,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use falcon_api::{CameraLifecycle, CameraLifecycleError, PROBLEM_BASE};
+use falcon_api::{
+    CameraCheck, CameraCheckError, CameraCheckId, CameraCheckResult, CameraCheckStatus,
+    CameraCheckTarget, CameraChecker, CameraLifecycle, CameraLifecycleError, CheckedStream,
+    PROBLEM_BASE,
+};
 use falcon_core::CameraId;
 use falcon_db::DbError;
 use serde_json::{Value, json};
@@ -1287,4 +1291,163 @@ async fn a_camera_with_credentials_in_its_url_is_fixed_by_a_patch() {
     res.assert_status(200);
     assert!(!res.json::<Value>().to_string().contains("hunter2"));
     h.client.assert_conformance();
+}
+
+/// Records what it was asked to check, and answers as told.
+struct FakeChecker {
+    asked: Mutex<Vec<String>>,
+    answer: Result<CameraCheck, CameraCheckError>,
+}
+
+#[async_trait]
+impl CameraChecker for FakeChecker {
+    async fn check(&self, target: CameraCheckTarget) -> Result<CameraCheck, CameraCheckError> {
+        let (user, password) = target.credentials.unwrap();
+        self.asked.lock().unwrap().push(format!(
+            "{} {:?} {:?} {:?} {user}:{}",
+            target.url,
+            target.substream_url.map(String::from),
+            target.onvif_url.map(String::from),
+            target.transport,
+            password.expose(),
+        ));
+        self.answer.clone()
+    }
+}
+
+fn failed_check() -> CameraCheck {
+    let unreachable = CheckedStream {
+        reachable: false,
+        codec: None,
+        width: None,
+        height: None,
+        framerate: None,
+        keyframe_interval_seconds: None,
+    };
+    CameraCheck {
+        verdict: CameraCheckStatus::Fail,
+        checks: vec![CameraCheckResult {
+            id: CameraCheckId::RtspMain,
+            status: CameraCheckStatus::Fail,
+            codes: vec!["rtsp_main_failed".into()],
+            detail: Some("connection refused".into()),
+        }],
+        main: unreachable,
+        substream: None,
+    }
+}
+
+async fn checking(answer: Result<CameraCheck, CameraCheckError>) -> (Harness, Arc<FakeChecker>) {
+    let checker = Arc::new(FakeChecker {
+        asked: Mutex::default(),
+        answer,
+    });
+    let h = Harness::with(Options {
+        camera_checker: checker.clone(),
+        ..Options::default()
+    })
+    .await;
+    (h, checker)
+}
+
+fn check_body() -> Value {
+    json!({
+        "url": "rtsp://cam.lan/main",
+        "substream_url": "rtsp://cam.lan/sub",
+        "onvif_url": "",
+        "credentials": { "username": "admin", "password": "s3cret" },
+    })
+}
+
+/// A camera that fails its checks is an answer. The check is audited, and
+/// stores no camera.
+#[tokio::test]
+async fn a_camera_check_answers_with_every_check_and_stores_nothing() {
+    let (h, checker) = checking(Ok(failed_check())).await;
+    let res = h
+        .client
+        .post("/api/camera-checks")
+        .bearer(ADMIN)
+        .json(&check_body())
+        .send()
+        .await;
+    res.assert_status(200);
+    let check: Value = res.json();
+    assert_eq!(check["verdict"], "fail");
+    assert_eq!(check["checks"][0]["id"], "rtsp_main");
+    assert_eq!(check["main"]["reachable"], false);
+    assert_eq!(
+        *checker.asked.lock().unwrap(),
+        [r#"rtsp://cam.lan/main Some("rtsp://cam.lan/sub") None Tcp admin:s3cret"#]
+    );
+    let cameras = h.infra.repos.cameras.list(10, 0).await.unwrap();
+    assert!(cameras.is_empty());
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit[0].action, "camera.check");
+    assert!(!format!("{audit:?}").contains("s3cret"));
+    h.client.assert_conformance();
+}
+
+/// The check makes the server open connections, so only an admin may ask,
+/// and only for what a camera is reached by.
+#[tokio::test]
+async fn camera_checks_are_refused_before_anything_is_opened() {
+    let (h, checker) = checking(Ok(failed_check())).await;
+    for token in [VIEWER, support::OPERATOR] {
+        h.client
+            .post("/api/camera-checks")
+            .bearer(token)
+            .json(&check_body())
+            .send()
+            .await
+            .assert_status(403);
+    }
+    for (field, value) in [
+        ("url", "synthetic://cam/stream"),
+        ("url", "http://cam.lan/main"),
+        ("url", "rtsp://admin:s3cret@cam.lan/main"),
+        ("substream_url", "file:///etc/passwd"),
+        ("substream_url", "rtsp://admin:s3cret@cam.lan/sub"),
+        ("onvif_url", "ftp://cam.lan/onvif"),
+        ("onvif_url", "not a url"),
+        ("transport", "sctp"),
+    ] {
+        let mut body = check_body();
+        body[field] = value.into();
+        h.client
+            .post("/api/camera-checks")
+            .bearer(ADMIN)
+            .json(&body)
+            .send()
+            .await
+            .assert_problem(400, &problem("bad-request"));
+    }
+    assert!(checker.asked.lock().unwrap().is_empty());
+    h.client.assert_conformance();
+}
+
+#[tokio::test]
+async fn a_camera_check_that_cannot_run_says_why() {
+    for (error, status, kind) in [
+        (CameraCheckError::Busy, 409, "conflict"),
+        (CameraCheckError::TimedOut, 503, "unavailable"),
+        (CameraCheckError::Unavailable, 503, "unavailable"),
+        (
+            CameraCheckError::Failed("/tmp is full".into()),
+            500,
+            "internal",
+        ),
+    ] {
+        let (h, _) = checking(Err(error)).await;
+        let res = h
+            .client
+            .post("/api/camera-checks")
+            .bearer(ADMIN)
+            .json(&check_body())
+            .send()
+            .await;
+        assert!(!res.text().contains("/tmp"));
+        res.assert_problem(status, &problem(kind));
+        h.client.assert_conformance();
+    }
 }

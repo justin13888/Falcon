@@ -27,7 +27,7 @@ local biomeStyle =
 local biomeChecks = List("--assist-enabled=false", "--no-errors-on-unmatched")
 
 // The web frontend and the docs site: the only JavaScript-family trees.
-// The committed ops UI bundle, its generated API types and the npm lockfile
+// The built ops UI bundle, its generated API types and the npm lockfile
 // are build output: formatting the types would make them differ from what
 // `mise run ui:gen-api:check` regenerates.
 local webGlob =

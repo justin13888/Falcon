@@ -7,9 +7,12 @@
 target/
 **/target/
 
-# Never let a host's node_modules shadow the committed production bundle
-# (falcon-server/ui/dist is what `include_dir!` embeds).
+# The image installs and builds the web app itself (the `ui` stage), so
+# neither a host's packages nor its build reach it, nor its browser tests,
+# whose results may be being written.
 **/node_modules/
+falcon-server/ui/dist/
+falcon-server/ui/e2e/
 
 .git/
 .github/

@@ -1,0 +1,17 @@
+# The camera of the compose journey: somebody crosses the picture for ten
+# seconds of every thirty, so each crossing is a review item of its own.
+logLevel: warn
+paths:
+  main:
+  sub:
+  source:
+    runOnInitRestart: yes
+    runOnInit: >-
+      ffmpeg -hide_banner -loglevel error -re
+      -f lavfi -i color=c=0x6f7f8f:s=1280x720:r=15
+      -loop 1 -framerate 15 -i /person.jpg
+      -filter_complex "[1]crop=200:510:46:396,format=yuv420p[p];[0][p]overlay=x='if(lt(mod(t,30),10),mod(t,30)*148-200,-400)':y=180,split[m][s];[s]scale=640:360[l]"
+      -map [m] -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 30 -sc_threshold 0 -b:v 2M
+      -f rtsp -rtsp_transport tcp rtsp://localhost:8554/main
+      -map [l] -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 30 -sc_threshold 0 -b:v 600k
+      -f rtsp -rtsp_transport tcp rtsp://localhost:8554/sub

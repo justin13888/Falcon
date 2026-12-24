@@ -1,13 +1,9 @@
 // Pure playback-timeline math (ops-ui.md "Playback timeline"). The server's
-// `playbackTimeline` query returns recordings/segments/gaps per page
-// (api/graphql.md "Historical playback"); this module merges pages, recomputes
-// gaps over the merged rows with the server's own tolerance, and maps between
+// `GET /api/cameras/{id}/timeline` returns recordings, segments and gaps per
+// page; this module merges pages and maps between
 // wall-clock instants and the VOD playlist's media timeline (which is
 // contiguous — gaps are simply absent from the playlist, stream/hls.md).
 // Everything here is unit-tested in timeline.test.ts.
-
-/** The server's gap tolerance (api/graphql.md: 1.0 s, absorbing muxer rounding). */
-export const GAP_TOLERANCE_MS = 1_000;
 
 /** The VOD route's maximum span (stream/hls.md: `VOD_MAX_SPAN_SECONDS = 21_600`). */
 export const VOD_MAX_SPAN_MS = 21_600_000;
@@ -21,25 +17,17 @@ export interface TimelineSegment {
   durationMs: number;
 }
 
-/** A hole in the footage: `[startMs, endMs)` on the wall-clock axis. */
-export interface TimelineGap {
-  startMs: number;
-  endMs: number;
-}
-
-/** The GraphQL `PlaybackTimeline` page shape this module consumes. */
+/** What of a `PlaybackTimeline` page this module consumes. */
 export interface TimelinePage {
   recordings: {
-    recordingId: string;
-    segments: { startedAt: string; durationSeconds: number }[];
+    recording_id: string;
+    segments: { started_at: string; duration_seconds: number }[];
   }[];
-  hasMore: boolean;
 }
 
 /**
- * Flatten one or more `playbackTimeline` pages into a single chronological
- * segment list. Pages arrive in ascending `started_at` order (the query is
- * `ORDER BY started_at ASC`), so concatenation preserves order; a sort keeps
+ * Flatten one or more timeline pages into a single chronological
+ * segment list. Pages arrive in ascending `started_at` order, so concatenation preserves order; a sort keeps
  * the invariant even if a caller merges pages out of order.
  */
 export function mergePages(pages: TimelinePage[]): TimelineSegment[] {
@@ -48,48 +36,15 @@ export function mergePages(pages: TimelinePage[]): TimelineSegment[] {
     for (const rec of page.recordings) {
       for (const seg of rec.segments) {
         segments.push({
-          recordingId: rec.recordingId,
-          startMs: Date.parse(seg.startedAt),
-          durationMs: seg.durationSeconds * 1000,
+          recordingId: rec.recording_id,
+          startMs: Date.parse(seg.started_at),
+          durationMs: seg.duration_seconds * 1000,
         });
       }
     }
   }
   segments.sort((a, b) => a.startMs - b.startMs);
   return segments;
-}
-
-/**
- * Compute gaps over a merged segment list, mirroring the server's rule
- * (api/graphql.md "Historical playback" §4): between consecutive segments
- * wherever the hole exceeds the tolerance, plus leading and trailing gaps
- * against the queried window under the same tolerance. An empty window is one
- * gap spanning `[from, to)` — "nothing recorded then" is an answer, not an
- * error.
- */
-export function computeGaps(
-  segments: TimelineSegment[],
-  fromMs: number,
-  toMs: number,
-  toleranceMs: number = GAP_TOLERANCE_MS,
-): TimelineGap[] {
-  const first = segments[0];
-  if (first === undefined) return [{ startMs: fromMs, endMs: toMs }];
-  const gaps: TimelineGap[] = [];
-  if (first.startMs - fromMs > toleranceMs) gaps.push({ startMs: fromMs, endMs: first.startMs });
-  for (let i = 1; i < segments.length; i++) {
-    const prev = segments[i - 1];
-    const next = segments[i];
-    if (prev === undefined || next === undefined) continue;
-    const prevEnd = prev.startMs + prev.durationMs;
-    if (next.startMs - prevEnd > toleranceMs) gaps.push({ startMs: prevEnd, endMs: next.startMs });
-  }
-  const last = segments[segments.length - 1];
-  if (last !== undefined) {
-    const lastEnd = last.startMs + last.durationMs;
-    if (toMs - lastEnd > toleranceMs) gaps.push({ startMs: lastEnd, endMs: toMs });
-  }
-  return gaps;
 }
 
 /** Result of mapping a wall-clock instant onto the VOD media timeline. */
@@ -128,7 +83,10 @@ export function mediaOffsetForInstant(segments: TimelineSegment[], instantMs: nu
  * to a wall-clock instant for the playhead marker. Positions beyond the last
  * segment clamp to its end.
  */
-export function instantForMediaOffset(segments: TimelineSegment[], offsetSeconds: number): number | null {
+export function instantForMediaOffset(
+  segments: TimelineSegment[],
+  offsetSeconds: number,
+): number | null {
   let remaining = offsetSeconds * 1000;
   let lastEnd: number | null = null;
   for (const seg of segments) {
@@ -137,20 +95,6 @@ export function instantForMediaOffset(segments: TimelineSegment[], offsetSeconds
     lastEnd = seg.startMs + seg.durationMs;
   }
   return lastEnd;
-}
-
-/**
- * Rewrite a `vodPlaylistUrl`'s `start`/`end` query parameters for a
- * sub-range. Values are Z-suffixed RFC 3339 at millisecond precision — never
- * `+00:00`, because a `+` in a query string percent-decodes to a space
- * (api/graphql.md "Historical playback").
- */
-export function vodUrlForRange(baseVodUrl: string, fromMs: number, toMs: number): string {
-  const url = new URL(baseVodUrl, "http://placeholder.invalid");
-  url.searchParams.set("start", new Date(fromMs).toISOString());
-  url.searchParams.set("end", new Date(toMs).toISOString());
-  // Preserve relative URLs: only prepend the origin when the input had one.
-  return baseVodUrl.startsWith("http") ? url.toString() : url.pathname + url.search;
 }
 
 /**
@@ -183,4 +127,60 @@ export function recordingBoundaries(segments: TimelineSegment[]): number[] {
     current = seg.recordingId;
   }
   return boundaries;
+}
+
+/** A preview still: a sheet of small frames of `[started_at, ended_at]`. */
+export interface Preview {
+  id: string;
+  startMs: number;
+  endMs: number;
+  tiles: { columns: number; width: number; height: number; offsets_ms: number[] };
+}
+
+/** One frame of a preview sheet. */
+export interface PreviewTile {
+  preview: Preview;
+  column: number;
+  row: number;
+  atMs: number;
+}
+
+/** A frame further than this from the instant asked for would mislead. */
+export const PREVIEW_REACH_MS = 60_000;
+
+/** The preview frame nearest `instantMs`, or null where there is none near. */
+export function previewTileAt(previews: Preview[], instantMs: number): PreviewTile | null {
+  let best: PreviewTile | null = null;
+  let distance = PREVIEW_REACH_MS;
+  for (const preview of previews) {
+    if (instantMs < preview.startMs - distance || instantMs > preview.endMs + distance) continue;
+    for (const [index, offset] of preview.tiles.offsets_ms.entries()) {
+      const atMs = preview.startMs + offset;
+      if (Math.abs(atMs - instantMs) > distance) continue;
+      distance = Math.abs(atMs - instantMs);
+      const { columns } = preview.tiles;
+      best = { preview, column: index % columns, row: Math.floor(index / columns), atMs };
+    }
+  }
+  return best;
+}
+
+/**
+ * At most `most` of `items`, no two nearer than `apartMs`, the earliest of a crowd kept: what a
+ * strip of thumbnails has room for.
+ */
+export function spaced<T extends { startMs: number }>(
+  items: T[],
+  apartMs: number,
+  most: number,
+): T[] {
+  const kept: T[] = [];
+  let last = Number.NEGATIVE_INFINITY;
+  for (const item of [...items].sort((a, b) => a.startMs - b.startMs)) {
+    if (item.startMs - last < apartMs) continue;
+    kept.push(item);
+    last = item.startMs;
+    if (kept.length === most) break;
+  }
+  return kept;
 }

@@ -6,10 +6,10 @@
 "aqua:nextest-rs/nextest/cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
-# The ops UI is a Vite/Svelte tree whose built output is committed and
-# embedded at cargo build time (docs/server/ops-ui.md), so the frontend is
-# part of this workspace's correctness, not an adjacent project. Pinned to
-# the major CI uses.
+# The ops UI is a Vite/Svelte tree whose build the `embed-ui` feature embeds
+# (docs/server/ops-ui.md), so the frontend is part of this workspace's
+# correctness, not an adjacent project. Pinned to the major CI and
+# deploy/Dockerfile use.
 node = "22"
 # Decision records (adr/) are Pkl modules checked against adr/Adr.pkl.
 pkl = "0.33.0"
@@ -30,9 +30,9 @@ biome = "2.6.8"
 # Pages builds it.
 bun = "1.4.3"
 
-# `test`, `lint`, `all-features` and `docs:check` wait for `ui:install` and
-# `ui:build` when those are in the same run, as they are under `check`; alone,
-# they neither run nor wait for them. Asserted by
+# `test`, `test:embed-ui`, `lint`, `all-features` and `docs:check` wait for
+# `ui:install` and `ui:build` when those are in the same run, as they are
+# under `check`; alone, they neither run nor wait for them. Asserted by
 # .github/ci/check_order_test.sh.
 #
 # - `ui:install`: `npm ci` deletes and recreates falcon-server/ui/node_modules,
@@ -41,13 +41,22 @@ bun = "1.4.3"
 #   the build. `cargo doc` does that today, and any build of a package whose
 #   build script declares no `rerun-if-*` would.
 # - `ui:build`: `vite build` empties falcon-server/ui/dist before it writes the
-#   new bundle, and falcon-server embeds that directory at compile time
-#   (falcon-server/src/ui.rs).
+#   new bundle, and falcon-server's `embed-ui` feature embeds that directory
+#   at compile time (falcon-server/src/ui.rs). The build is not committed
+#   (adr/0022), so `all-features` and `test:embed-ui`, which turn the feature
+#   on, need `mise run ui:build` once before they are run alone.
 
 [tasks.test]
 description = "Correctness: full workspace test suite, one process per test"
 wait_for = ["ui:install", "ui:build"]
 run = "cargo nextest run --workspace"
+
+[tasks."test:embed-ui"]
+description = "Correctness: what falcon-server serves with the ops UI embedded"
+# After `test`: both put their `falcon` at target/debug/falcon, with and
+# without the app in it, and the smoke test runs the one it finds there.
+wait_for = ["ui:install", "ui:build", "test"]
+run = "cargo nextest run -p falcon-server --features embed-ui -E 'test(ui::) or binary(smoke)'"
 
 [tasks."format:check"]
 description = "Formatting"
@@ -88,6 +97,7 @@ env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."features:check"]
 description = "Every reachable feature combination"
+depends = ["ui:build"]
 run = "cargo hack check --workspace --feature-powerset --no-dev-deps"
 env = { CARGO_INCREMENTAL = "0" }
 
@@ -258,28 +268,28 @@ depends = ["ui:install"]
 run = "npm test"
 
 [tasks."ui:build"]
-description = "Rebuild the embedded ops UI bundle and fail on dist drift"
+description = "Build the ops UI bundle the embed-ui feature embeds"
 dir = "falcon-server/ui"
 depends = ["ui:install"]
-# The bundle under ui/dist is committed and embedded by include_dir! at
-# cargo build time, so a source change that is not rebuilt ships stale
-# assets. `git diff` sees modified and deleted files; `ls-files` names the
-# ones the rebuild *added*. Neither takes index.lock, which `git add -N`, as
-# the sequential CI guard has it, does: `check` runs this beside
-# `ui:gen-api:check`, and the two raced for it. autoRefreshIndex is off
-# because `git diff` otherwise takes the lock to refresh the index whenever
-# the rebuild rewrote files without changing them.
-run = [
-    "npm run build",
-    "git -c diff.autoRefreshIndex=false diff --exit-code -- dist",
-    "git ls-files --others --exclude-standard -- dist | { ! grep .; }",
-]
+run = "npm run build"
+
+[tasks."ui:e2e"]
+description = "Ops UI screens in Chromium, on a phone's and a desktop's width (falcon-server/ui/e2e)"
+# Not part of `check`: Chromium needs system libraries that are not mise's to
+# install (`sudo npx playwright install-deps chromium` where missing). The
+# `ui` CI job runs it.
+dir = "falcon-server/ui"
+depends = ["ui:build"]
+run = ["npx playwright install --only-shell chromium", "npm run e2e"]
 
 # The web client's types are generated from the committed OpenAPI document
 # (adr/0002) and committed, so svelte-check and the build see them with no
 # generation step. The check regenerates them and fails when the committed
-# file differs, which is the drift guard the `ui` CI job runs. It avoids
-# index.lock for the reason `ui:build` gives.
+# file differs, which is the drift guard the `ui` CI job runs. `git diff`
+# sees a changed file and `ls-files` a new one, and neither takes index.lock,
+# which `git add -N` would and another task of `check` may want;
+# autoRefreshIndex is off because `git diff` otherwise takes it whenever the
+# file was rewritten without a change.
 
 [tasks."ui:gen-api"]
 description = "Regenerate the ops UI's API types (src/api/schema.ts) from falcon-api/openapi.json"
@@ -375,13 +385,21 @@ description = "Live latency (adr/0068): camera to screen through a headless brow
 # Installs its own Chromium; the system libraries that needs are not mise's
 # to install (`sudo npx playwright install-deps chromium` where missing).
 # #[ignore]d in `mise run test`, which has no browser. --no-capture prints
-# what was measured.
-depends = ["ui:install"]
+# what was measured. The page it plays in is the embedded app's.
+depends = ["ui:build"]
 tools = { node = "22", "aqua:nextest-rs/nextest/cargo-nextest" = "latest" }
 run = [
     "cd falcon-server/ui && npx playwright install --only-shell chromium",
-    "cargo nextest run -p falcon-server --test live_latency --run-ignored only --no-capture",
+    "cargo nextest run -p falcon-server --features embed-ui --test live_latency --run-ignored only --no-capture",
 ]
+
+[tasks."e2e:compose"]
+description = "The web app on the compose stack with a camera: setup to alert and export (deploy/e2e)"
+# Needs docker with compose, or podman with podman-compose. Builds the image
+# unless FALCON_E2E_IMAGE names one.
+depends = ["ui:install"]
+tools = { node = "22" }
+run = "deploy/e2e/run.sh"
 
 # --- Artefacts ------------------------------------------------------------
 
@@ -390,10 +408,11 @@ description = "Static musl `falcon` for the camera doctor and other CLI uses, as
 # zig is the C/C++ toolchain because openh264 is C++ (release.yml). A static
 # binary cannot dlopen ONNX Runtime, so the doctor's inference check fails
 # there when given a model. Needs nasm on PATH.
+depends = ["ui:build"]
 tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
 run = [
     "rustup target add x86_64-unknown-linux-musl",
-    "cargo zigbuild --release --locked --bin falcon --target x86_64-unknown-linux-musl",
+    "cargo zigbuild --release --locked --bin falcon --features falcon-server/embed-ui --target x86_64-unknown-linux-musl",
     "file target/x86_64-unknown-linux-musl/release/falcon | grep -Eq 'statically linked|static-pie linked'",
 ]
 
@@ -403,6 +422,7 @@ depends = [
     "format:check",
     "lint",
     "test",
+    "test:embed-ui",
     "all-features",
     "docs:check",
     "adr:check",

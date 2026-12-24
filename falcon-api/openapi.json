@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "paths": {
     "/api/cameras": {
@@ -33672,6 +33672,361 @@
         ]
       }
     },
+    "/api/camera-checks": {
+      "post": {
+        "summary": "Checks a camera without adding it: the stages and checks of `falcon camera doctor`, inference excepted.",
+        "description": "It answers once the check is done, which takes up to 90 seconds; ending\nthe request ends the check. A camera that fails its checks is a 200 whose\n`verdict` is `fail`. One camera is checked at a time, and a second request\nis a 409. Admin-only, because it makes the server connect to any address.",
+        "operationId": "check_camera",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckCamera"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request; Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/bad-request"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity; Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            },
+                            "errors": {
+                              "items": {
+                                "properties": {
+                                  "pointer": {
+                                    "type": "string",
+                                    "format": "json-pointer"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object",
+                                "required": [
+                                  "pointer",
+                                  "detail"
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "errors"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unprocessable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraCheck"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "admin"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/version": {
       "get": {
         "summary": "The running build, its licence, and where to get its source.",
@@ -38207,6 +38562,198 @@
           "face_ids"
         ],
         "description": "Kept faces of one person to enroll, into an existing identity or a new\none."
+      },
+      "CheckCamera": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "An `rtsp://` URL, without credentials in it."
+          },
+          "substream_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lower-resolution stream analysis would decode."
+          },
+          "onvif_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The camera's ONVIF device service, `http` or `https`. The ONVIF\nchecks are skipped when absent."
+          },
+          "transport": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RTSP transport, `tcp` or `udp`; `tcp` when absent."
+          },
+          "credentials": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CameraCredentialsInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "description": "A camera to check. Nothing of it is stored."
+      },
+      "CameraCheckStatus": {
+        "type": "string",
+        "enum": [
+          "skip",
+          "pass",
+          "warn",
+          "fail"
+        ],
+        "description": "How a camera, or one check of it, came out."
+      },
+      "CameraCheckId": {
+        "type": "string",
+        "enum": [
+          "rtsp_main",
+          "codec",
+          "gop",
+          "b_frames",
+          "rtsp_sub",
+          "analysis_source",
+          "record",
+          "decode",
+          "motion",
+          "inference",
+          "snapshot",
+          "onvif_device",
+          "onvif_events"
+        ],
+        "description": "What was checked, as `falcon camera doctor` names it."
+      },
+      "CameraCheckResult": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/CameraCheckId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CameraCheckStatus"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Machine-readable reasons, none for a pass\n(docs/reference/camera-report-v2.md)."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The underlying error, with hosts and credentials removed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "codes"
+        ],
+        "description": "One check of a camera."
+      },
+      "CheckedStream": {
+        "properties": {
+          "reachable": {
+            "type": "boolean",
+            "description": "Whether it answered and delivered frames; nothing else is known of\none that did not."
+          },
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`h264` or `h265`."
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32"
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32"
+          },
+          "framerate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "keyframe_interval_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reachable"
+        ],
+        "description": "What one of a camera's streams was seen to carry."
+      },
+      "CameraCheck": {
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/CameraCheckStatus",
+            "description": "The worst of `checks`: `pass`, `warn` or `fail`."
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CameraCheckResult"
+            },
+            "type": "array",
+            "description": "Every check once, in a fixed order."
+          },
+          "main": {
+            "$ref": "#/components/schemas/CheckedStream"
+          },
+          "substream": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckedStream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when no substream was given."
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict",
+          "checks",
+          "main"
+        ],
+        "description": "How a camera did when it was run through ingest, recording and analysis."
       },
       "BuildIdentity": {
         "properties": {

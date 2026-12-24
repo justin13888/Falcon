@@ -5,6 +5,7 @@
 //! presents; none is stored.
 
 mod alerts;
+mod camera_check;
 mod camera_groups;
 mod camera_recording;
 mod cameras;
@@ -23,6 +24,9 @@ pub use alerts::{
     AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertNotificationDetail,
     AlertRule, AlertRuleInput, AlertTrigger, Arming, ArmingMode, ArmingTransition,
     CreateAlertChannel, CreatedAlertChannel, DeliveryState, QuietHours, SetArming, Weekday,
+};
+pub use camera_check::{
+    CameraCheck, CameraCheckId, CameraCheckResult, CameraCheckStatus, CheckCamera, CheckedStream,
 };
 pub use camera_groups::{CameraGroup, CameraGroupGrants, CameraGroupInput};
 pub use camera_recording::{

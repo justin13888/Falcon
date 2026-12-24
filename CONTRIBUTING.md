@@ -33,7 +33,8 @@ mise run check         # format, lint, tests, docs — the pre-handoff gate
 ```
 
 `rust-toolchain.toml` selects the compiler (latest stable); mise pins the rest. The web
-frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
+frontend needs Node 22 (`mise run ui:build`), and a `falcon` built without
+`--features falcon-server/embed-ui` serves a stub in its place.
 
 | Task | Command |
 |---|---|

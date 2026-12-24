@@ -1,12 +1,12 @@
-// Zone-editor logic tests (ops-ui.md "Motion zone editing"): normalized
-// coordinate mapping, polygon-close detection, and the client-side mirror of
-// the config loader's pinned validation messages (api/graphql.md "Zone
-// administration" — the server remains the authority).
+// Zone-editor logic tests (ops-ui.md "Zones and masks"): normalized
+// coordinate mapping, polygon-close detection, and the checks that mirror the
+// server's (which remains the authority).
 import { describe, expect, it } from "vitest";
 
 import {
   clamp01,
   closesPolygon,
+  freeName,
   polygonPoints,
   toNormalized,
   validateZones,
@@ -84,9 +84,7 @@ describe("validateZones", () => {
   });
 
   it("pins the server's message for a duplicate name", () => {
-    expect(validateZones([zone(), zone()])).toBe(
-      'zone "gate": duplicate zone name within the camera',
-    );
+    expect(validateZones([zone(), zone()])).toBe('zone "gate": duplicate name within the camera');
   });
 
   it("pins the server's message for a degenerate polygon", () => {
@@ -145,5 +143,12 @@ describe("zoneColor", () => {
   it("cycles the palette", () => {
     expect(zoneColor(0)).toBe(ZONE_COLORS[0]);
     expect(zoneColor(ZONE_COLORS.length)).toBe(ZONE_COLORS[0]);
+  });
+});
+
+describe("freeName", () => {
+  it("takes the first number not in use", () => {
+    expect(freeName([], "zone")).toBe("zone-1");
+    expect(freeName([{ name: "zone-1" }, { name: "zone-3" }], "zone")).toBe("zone-2");
   });
 });

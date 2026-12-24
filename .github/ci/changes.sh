@@ -5,8 +5,8 @@
 # `mise run ci:changes`; asserted by `mise run ci:test`.
 #
 #   rust     fmt, clippy, the feature union, nextest, rustdoc, OpenAPI drift
-#   ui       the ops UI (falcon-server/ui): typecheck, tests, dist and
-#            API-type drift
+#   ui       the ops UI (falcon-server/ui): typecheck, tests, build
+#            and API-type drift
 #   site     the docs site build (falcon-docs, docs, adr)
 #   adr      decision records and their renderer
 #   commits  the commit-message rule and its fixtures
@@ -53,12 +53,13 @@ else
       .convco | commits/* | hk.pkl) hit[commits]=true ;;
     esac
 
-    # Paths no crate compiles, embeds, or reads in a test. The ops UI's
-    # built `dist/` and `vendor/` are embedded by include_dir!/include_bytes!
-    # in falcon-server, so only its sources are excluded. Markdown counts
-    # only at the root: a crate may `include_str!` its own README as rustdoc.
+    # Paths no crate compiles, embeds, or reads in a test. The Rust gates
+    # build the ops UI only to embed it, which the `ui` group's own build
+    # already proves for a change to its sources; falcon-server's tests read
+    # its `vendor/`. Markdown counts only at the root: a crate may
+    # `include_str!` its own README as rustdoc.
     case "$path" in
-      falcon-server/ui/dist/* | falcon-server/ui/vendor/*) hit[rust]=true ;;
+      falcon-server/ui/vendor/*) hit[rust]=true ;;
       falcon-server/ui/*) ;;
       docs | docs/* | falcon-docs/* | adr/* | commits/* | .convco | hk.pkl) ;;
       LICENSE | cliff.toml | release-plz.toml | .gitignore) ;;

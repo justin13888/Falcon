@@ -310,8 +310,8 @@ async fn server_boots_serves_livez_and_shuts_down() {
         "the settings change must not restart the process"
     );
 
-    // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded
-    // page and its assets ([server/ops-ui]).
+    // The web app is on by default (`server.enable_ui`): `/ui` serves it with
+    // the `embed-ui` feature, and a stub without ([server/ops-ui], adr/0022).
     let ui = client
         .get(format!("http://{bind}/ui"))
         .send()
@@ -333,7 +333,9 @@ async fn server_boots_serves_livez_and_shuts_down() {
         !ui_body.contains("__FALCON_UI_CONFIG__"),
         "falcon-config placeholder must be substituted"
     );
-    assert!(ui_body.contains("authEnabled"), "ui config injection");
+    let embedded = cfg!(feature = "embed-ui");
+    assert_eq!(ui_body.contains("authEnabled"), embedded, "{ui_body}");
+    assert_eq!(ui_body.contains("/ui/assets/"), embedded, "{ui_body}");
     let ui_js = client
         .get(format!("http://{bind}/ui/hls.min.js"))
         .send()

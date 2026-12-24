@@ -8,7 +8,7 @@
 # `features` is `mise run features:check`, `coverage` is `mise run
 # coverage` and `deny` is `mise run deny`. The `container` job has no mise
 # task: it needs a Docker daemon, which a pre-handoff gate on a developer
-# machine cannot assume.
+# machine cannot assume. It ends with `mise run e2e:compose` on its image.
 #
 # Slots, keyed on mise tasks the way ci.yml describes:
 #
@@ -62,6 +62,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
+      # The combinations with `embed-ui` embed the web app's build.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: falcon-server/ui/package-lock.json
+      - name: build the web app
+        working-directory: falcon-server/ui
+        run: npm ci && npm run build
       - name: every reachable feature combination
         run: cargo hack check --workspace --feature-powerset --no-dev-deps
 
@@ -164,6 +173,26 @@ jobs:
           test -s /tmp/ortlib/libonnxruntime.so
           # The sibling providers LD_LIBRARY_PATH exists to resolve.
           test -s /tmp/ortlib/libonnxruntime_providers_shared.so
+
+      # `mise run e2e:compose`: the web app on the compose stack, in this
+      # image, with a camera.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: falcon-server/ui/package-lock.json
+      - name: compose journey
+        env:
+          FALCON_E2E_IMAGE: falcon:ci
+        run: |
+          npm --prefix falcon-server/ui ci
+          deploy/e2e/run.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-journey
+          path: falcon-server/ui/e2e/results
+          if-no-files-found: ignore
 
   # The Helm chart lint.
   helm:

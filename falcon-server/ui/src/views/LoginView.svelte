@@ -24,10 +24,10 @@
   }
 </script>
 
-<section class="panel">
-  <h2>Sign in</h2>
-  <form onsubmit={submit}>
-    <label>
+<section class="panel stack">
+  <h1>Sign in</h1>
+  <form class="stack" onsubmit={submit}>
+    <label class="field">
       Username
       <input
         type="text"
@@ -39,7 +39,7 @@
         required
       />
     </label>
-    <label>
+    <label class="field">
       Password
       <input
         type="password"
@@ -49,16 +49,19 @@
         required
       />
     </label>
-    <button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+    <button type="submit" class="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
     {#if failure !== null}
       <p class="error" role="alert">{failure}</p>
     {:else if $auth.detail}
       <p class="error" role="alert">{$auth.detail}</p>
     {/if}
+    {#if $auth.phase === "error"}
+      <button type="button" onclick={() => location.reload()}>Try again</button>
+    {/if}
   </form>
   {#if oidc}
-    <p class="alt">
-      <button type="button" class="link" onclick={() => void loginWithIssuer()} disabled={busy}>
+    <p>
+      <button type="button" onclick={() => void loginWithIssuer()} disabled={busy}>
         Sign in with your identity provider
       </button>
     </p>
@@ -66,53 +69,8 @@
 </section>
 
 <style>
-  .panel {
+  section {
     max-width: 22rem;
     margin: 2rem auto;
-    padding: 1.25rem;
-    background: var(--panel);
-    border-radius: 6px;
-  }
-  form {
-    display: grid;
-    gap: 0.75rem;
-  }
-  label {
-    display: grid;
-    gap: 0.25rem;
-    color: var(--dim);
-  }
-  input {
-    font: inherit;
-    padding: 0.35rem 0.5rem;
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--dim);
-    border-radius: 4px;
-  }
-  button {
-    font: inherit;
-    padding: 0.35rem 0.7rem;
-    background: var(--accent);
-    color: var(--bg);
-    border: 1px solid var(--accent);
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-  button.link {
-    background: none;
-    color: var(--accent);
-    border-color: transparent;
-    padding: 0;
-  }
-  .error {
-    margin: 0;
-  }
-  .alt {
-    margin: 1rem 0 0;
   }
 </style>

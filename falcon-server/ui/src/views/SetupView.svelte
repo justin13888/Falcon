@@ -32,14 +32,14 @@
   }
 </script>
 
-<section class="panel">
-  <h2>First-run setup</h2>
+<section class="panel stack">
+  <h1>First-run setup</h1>
   <p class="dim">
     No account exists yet. Create the first administrator with the one-time setup token
     the server printed in its log at startup.
   </p>
-  <form onsubmit={submit}>
-    <label>
+  <form class="stack" onsubmit={submit}>
+    <label class="field">
       Setup token
       <input
         type="password"
@@ -50,7 +50,7 @@
         required
       />
     </label>
-    <label>
+    <label class="field">
       Admin username
       <input
         type="text"
@@ -62,7 +62,7 @@
         required
       />
     </label>
-    <label>
+    <label class="field">
       Password
       <input
         type="password"
@@ -73,7 +73,7 @@
         required
       />
     </label>
-    <label>
+    <label class="field">
       Confirm password
       <input
         type="password"
@@ -83,50 +83,14 @@
         required
       />
     </label>
-    <button type="submit" disabled={busy}>{busy ? "Creating…" : "Create admin and sign in"}</button>
+    <button type="submit" class="primary" disabled={busy}>{busy ? "Creating…" : "Create admin and sign in"}</button>
     {#if failure !== null}<p class="error" role="alert">{failure}</p>{/if}
   </form>
 </section>
 
 <style>
-  .panel {
+  section {
     max-width: 26rem;
     margin: 2rem auto;
-    padding: 1.25rem;
-    background: var(--panel);
-    border-radius: 6px;
-  }
-  form {
-    display: grid;
-    gap: 0.75rem;
-  }
-  label {
-    display: grid;
-    gap: 0.25rem;
-    color: var(--dim);
-  }
-  input {
-    font: inherit;
-    padding: 0.35rem 0.5rem;
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--dim);
-    border-radius: 4px;
-  }
-  button {
-    font: inherit;
-    padding: 0.35rem 0.7rem;
-    background: var(--accent);
-    color: var(--bg);
-    border: 1px solid var(--accent);
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-  .error {
-    margin: 0;
   }
 </style>

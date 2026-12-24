@@ -1445,6 +1445,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/camera-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks a camera without adding it: the stages and checks of `falcon camera doctor`, inference excepted.
+         * @description It answers once the check is done, which takes up to 90 seconds; ending
+         *     the request ends the check. A camera that fails its checks is a 200 whose
+         *     `verdict` is `fail`. One camera is checked at a time, and a second request
+         *     is a 409. Admin-only, because it makes the server connect to any address.
+         */
+        post: operations["check_camera"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -3534,6 +3557,71 @@ export interface components {
             name?: string | null;
             /** @description 1 to 10 kept faces. */
             face_ids: string[];
+        };
+        /** @description A camera to check. Nothing of it is stored. */
+        CheckCamera: {
+            /** @description An `rtsp://` URL, without credentials in it. */
+            url: string;
+            /** @description The lower-resolution stream analysis would decode. */
+            substream_url?: string | null;
+            /**
+             * @description The camera's ONVIF device service, `http` or `https`. The ONVIF
+             *     checks are skipped when absent.
+             */
+            onvif_url?: string | null;
+            /** @description RTSP transport, `tcp` or `udp`; `tcp` when absent. */
+            transport?: string | null;
+            credentials?: components["schemas"]["CameraCredentialsInput"] | null;
+        };
+        /**
+         * @description How a camera, or one check of it, came out.
+         * @enum {string}
+         */
+        CameraCheckStatus: "skip" | "pass" | "warn" | "fail";
+        /**
+         * @description What was checked, as `falcon camera doctor` names it.
+         * @enum {string}
+         */
+        CameraCheckId: "rtsp_main" | "codec" | "gop" | "b_frames" | "rtsp_sub" | "analysis_source" | "record" | "decode" | "motion" | "inference" | "snapshot" | "onvif_device" | "onvif_events";
+        /** @description One check of a camera. */
+        CameraCheckResult: {
+            id: components["schemas"]["CameraCheckId"];
+            status: components["schemas"]["CameraCheckStatus"];
+            /**
+             * @description Machine-readable reasons, none for a pass
+             *     (docs/reference/camera-report-v2.md).
+             */
+            codes: string[];
+            /** @description The underlying error, with hosts and credentials removed. */
+            detail?: string | null;
+        };
+        /** @description What one of a camera's streams was seen to carry. */
+        CheckedStream: {
+            /**
+             * @description Whether it answered and delivered frames; nothing else is known of
+             *     one that did not.
+             */
+            reachable: boolean;
+            /** @description `h264` or `h265`. */
+            codec?: string | null;
+            /** Format: uint32 */
+            width?: number | null;
+            /** Format: uint32 */
+            height?: number | null;
+            /** Format: double */
+            framerate?: number | null;
+            /** Format: double */
+            keyframe_interval_seconds?: number | null;
+        };
+        /** @description How a camera did when it was run through ingest, recording and analysis. */
+        CameraCheck: {
+            /** @description The worst of `checks`: `pass`, `warn` or `fail`. */
+            verdict: components["schemas"]["CameraCheckStatus"];
+            /** @description Every check once, in a fixed order. */
+            checks: components["schemas"]["CameraCheckResult"][];
+            main: components["schemas"]["CheckedStream"];
+            /** @description Absent when no substream was given. */
+            substream?: components["schemas"]["CheckedStream"] | null;
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -19250,6 +19338,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FaceIdentity"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unprocessable Entity; Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    check_camera: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckCamera"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CameraCheck"];
                 };
             };
             /** @description Bad Request; Invalid request */

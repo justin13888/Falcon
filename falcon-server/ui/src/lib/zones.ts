@@ -1,19 +1,28 @@
-// Pure motion-zone editor logic (ops-ui.md "Motion zone editing"). Zones are
-// normalized [0, 1] polygons with origin top-left — the same values a human
-// hand-edits in the config TOML (api/graphql.md "Zone administration") — so
-// this module owns the pointer→normalized mapping and a client-side mirror of
-// the config loader's pinned validation rules. The server re-validates with
-// `falcon_core::validate_camera_zones`; mirroring the first-line checks here
-// only saves a round-trip, it is never the authority. Unit-tested in
-// zones.test.ts.
+// Pure logic of the zone and mask editor (ops-ui.md "Zones and masks").
+// Polygons are normalized [0, 1] with origin top-left, as the API takes them.
+// The server validates what is saved; the same first checks here only save a
+// round-trip. Unit-tested in zones.test.ts.
+import type { components } from "../api/client";
 
-/** One editable zone: the `ZoneInput` shape (api/graphql.md). */
-export interface EditableZone {
-  name: string;
-  /** `[x, y]` pairs, normalized [0, 1], origin top-left. */
-  polygon: [number, number][];
-  /** Per-zone firing fraction in (0, 1]; null inherits `motion_sensitivity`. */
-  sensitivity: number | null;
+export type Point = [number, number];
+
+/** A zone being edited: the API's `CameraZone`, its vertices known to be pairs. */
+export type EditableZone = Omit<components["schemas"]["CameraZone"], "polygon"> & {
+  polygon: Point[];
+};
+
+/** A mask being edited. */
+export type EditableMask = Pick<EditableZone, "name" | "polygon">;
+
+/** Vertices as the API sends them, as pairs. */
+export const points = (polygon: number[][]): Point[] => polygon.map(([x = 0, y = 0]) => [x, y]);
+
+/** The first of `prefix-1`, `prefix-2`, … that no region has. */
+export function freeName(regions: { name: string }[], prefix: string): string {
+  const used = new Set(regions.map((region) => region.name));
+  let n = 1;
+  while (used.has(`${prefix}-${n}`)) n++;
+  return `${prefix}-${n}`;
 }
 
 export function clamp01(v: number): number {
@@ -29,7 +38,7 @@ export function toNormalized(
   clientX: number,
   clientY: number,
   rect: { left: number; top: number; width: number; height: number },
-): [number, number] {
+): Point {
   if (rect.width <= 0 || rect.height <= 0) return [0, 0];
   return [clamp01((clientX - rect.left) / rect.width), clamp01((clientY - rect.top) / rect.height)];
 }
@@ -39,11 +48,7 @@ export function toNormalized(
  * `tolerance` (normalized units) of the first vertex and the polygon already
  * has enough vertices to be legal (≥ 3).
  */
-export function closesPolygon(
-  drawn: [number, number][],
-  point: [number, number],
-  tolerance = 0.02,
-): boolean {
+export function closesPolygon(drawn: Point[], point: Point, tolerance = 0.02): boolean {
   const first = drawn[0];
   if (first === undefined || drawn.length < 3) return false;
   const dx = point[0] - first[0];
@@ -52,35 +57,33 @@ export function closesPolygon(
 }
 
 /** SVG `points` attribute for a normalized polygon scaled to a viewBox. */
-export function polygonPoints(polygon: [number, number][], width: number, height: number): string {
+export function polygonPoints(polygon: Point[], width: number, height: number): string {
   return polygon.map(([x, y]) => `${(x * width).toFixed(2)},${(y * height).toFixed(2)}`).join(" ");
 }
 
 /**
- * Client-side mirror of the pinned zone validation (api/graphql.md "Zone
- * administration"): non-empty unique names, ≥ 3 vertices, coordinates in
- * [0.0, 1.0], sensitivity in (0.0, 1.0]. Returns the first violation using
- * the server's message shapes, or null when the list passes. The
- * empty-mask rasterization check needs the 320x180 mask and stays
- * server-side; its error surfaces inline from the mutation instead.
+ * Why the server would refuse these zones or masks, or null: non-empty
+ * unique names, at least 3 vertices, coordinates in [0.0, 1.0], sensitivity
+ * in (0.0, 1.0]. A polygon too small to cover anything is only found by the
+ * server.
  */
-export function validateZones(zones: EditableZone[]): string | null {
+export function validateZones(zones: EditableZone[], what = "zone"): string | null {
   const seen = new Set<string>();
   for (const zone of zones) {
-    if (zone.name.trim() === "") return "zone name must be non-empty";
-    if (seen.has(zone.name)) return `zone "${zone.name}": duplicate zone name within the camera`;
+    if (zone.name.trim() === "") return `${what} name must be non-empty`;
+    if (seen.has(zone.name)) return `${what} "${zone.name}": duplicate name within the camera`;
     seen.add(zone.name);
     if (zone.polygon.length < 3) {
-      return `zone "${zone.name}": polygon must have at least 3 vertices`;
+      return `${what} "${zone.name}": polygon must have at least 3 vertices`;
     }
     for (const [x, y] of zone.polygon) {
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
-        return `zone "${zone.name}": polygon coordinates must be within [0.0, 1.0]`;
+        return `${what} "${zone.name}": polygon coordinates must be within [0.0, 1.0]`;
       }
     }
-    if (zone.sensitivity !== null) {
+    if (zone.sensitivity != null) {
       if (!Number.isFinite(zone.sensitivity) || zone.sensitivity <= 0 || zone.sensitivity > 1) {
-        return `zone "${zone.name}": sensitivity must be in (0.0, 1.0]`;
+        return `${what} "${zone.name}": sensitivity must be in (0.0, 1.0]`;
       }
     }
   }

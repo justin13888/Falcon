@@ -1,401 +1,162 @@
 <script lang="ts">
-  // Face management (ops-ui.md "Face management", S73): identity list with
-  // deletion, enrollment from uploaded photos through the REST API
-  // (adr/0073), and live match review over the `faceMatches` subscription.
-  // Every write is admin-gated and audited server-side.
+  // Who Falcon knows, enrolling and renaming them, and when each was seen
+  // (docs/cv/face.md). Every write is an administrator's and is audited.
   import { onMount } from "svelte";
 
-  import { emptyForm, submitEnrollment } from "../lib/enroll";
-  import { describeError, gql, subscribe, type SubscriptionStatus } from "../lib/graphql";
+  import EnrollForm from "../components/EnrollForm.svelte";
+  import UnknownFaces from "../components/UnknownFaces.svelte";
+  import { all, api, ok, type Schemas } from "../lib/api";
+  import { cameraName } from "../lib/cameras";
+  import { onEvent } from "../lib/events";
+  import { dateTime, percent } from "../lib/format";
   import { isAdmin } from "../lib/me";
   import { link } from "../lib/router";
+  import { Task } from "../lib/task.svelte";
 
-  interface Identity {
-    id: string;
-    name: string;
-    description: string | null;
-    createdAt: string;
-  }
+  const MATCHES = 100;
 
-  interface FaceMatch {
-    id: string;
-    cameraId: string;
-    identityId: string;
-    identityName: string;
-    similarity: number;
-    occurredAt: string;
-    recordingId: string | null;
-    segmentId: string | null;
-  }
+  let identities = $state<Schemas["FaceIdentity"][] | null>(null);
+  let matches = $state<Schemas["FaceMatch"][]>([]);
+  let shownId = $state("");
+  let renaming = $state<{ id: string; name: string; description: string } | null>(null);
+  const reading = new Task();
+  const matching = new Task();
+  const changing = new Task();
 
-  const MATCH_FIELDS =
-    "id cameraId identityId identityName similarity occurredAt recordingId segmentId";
-
-  const MAX_MATCH_ROWS = 50;
-
-  let identities = $state<Identity[] | null>(null);
-  let error = $state<string | null>(null);
-
-  let matches = $state<FaceMatch[]>([]);
-  let matchStatus = $state<SubscriptionStatus>("connecting");
-
-  // History: matches that fired before this page was open. Until the
-  // `faceMatches` query existed the feed below started empty on every load
-  // and a match five minutes old was simply unreachable.
-  let history = $state<FaceMatch[] | null>(null);
-  let historyIdentityId = $state("");
-  let historyError = $state<string | null>(null);
-
-  // Rename form, keyed by identity id; null when nothing is being renamed.
-  let renaming = $state<Identity | null>(null);
-  let renameName = $state("");
-  let renameError = $state<string | null>(null);
-
-  // Enrollment form.
-  let enrollForm = $state(emptyForm());
-  let enrollError = $state<string | null>(null);
-  let enrollBusy = $state(false);
-  let enrolled = $state(false);
-
-  async function load() {
-    try {
-      const data = await gql<{ faceIdentities: Identity[] }>(
-        "{ faceIdentities(limit: 500) { id name description createdAt } }",
+  const read = () =>
+    reading.run(async () => {
+      identities = await all((limit, offset) =>
+        ok(api.GET("/api/faces/identities", { params: { query: { limit, offset } } })),
       );
-      identities = data.faceIdentities;
-      error = null;
-    } catch (e) {
-      error = describeError(e);
-    }
-  }
+    });
 
-  onMount(() => {
-    void load();
-    return subscribe<{ faceMatches: FaceMatch }>(
-      `subscription { faceMatches { ${MATCH_FIELDS} } }`,
-      (data) => {
-        matches = [data.faceMatches, ...matches].slice(0, MAX_MATCH_ROWS);
-      },
-      (s) => {
-        matchStatus = s;
-      },
-    );
+  $effect(() => {
+    const query = { limit: MATCHES, ...(shownId === "" ? {} : { identity_id: shownId }) };
+    void matching.run(async () => {
+      const rows = await ok(api.GET("/api/faces/matches", { params: { query } }));
+      if (query.identity_id === (shownId || undefined)) matches = rows;
+    });
   });
 
-  /** Load recent matches for one identity, newest first. */
-  async function loadHistory(identityId: string) {
-    historyIdentityId = identityId;
-    historyError = null;
-    if (identityId === "") {
-      history = null;
-      return;
-    }
-    try {
-      const data = await gql<{ faceMatches: FaceMatch[] }>(
-        `query ($id: ID!) { faceMatches(identityId: $id, limit: 100) { ${MATCH_FIELDS} } }`,
-        { id: identityId },
-      );
-      history = data.faceMatches;
-    } catch (e) {
-      history = null;
-      historyError = describeError(e);
-    }
+  onMount(() => {
+    void read();
+    return onEvent("face_match", (match) => {
+      if (shownId === "" || match.identity_id === shownId) {
+        matches = [match, ...matches.filter((m) => m.id !== match.id)].slice(0, MATCHES);
+      }
+    });
+  });
+
+  async function rename(event: SubmitEvent) {
+    event.preventDefault();
+    const { id, name, description } = renaming ?? { id: "", name: "", description: "" };
+    const renamed = await changing.run(async () => {
+      const body = { name, description: description === "" ? null : description };
+      const path = { identity_id: id };
+      await ok(api.PATCH("/api/faces/identities/{identity_id}", { params: { path }, body }));
+    });
+    if (!renamed) return;
+    renaming = null;
+    await read();
   }
 
-  function startRename(identity: Identity) {
-    renaming = identity;
-    renameName = identity.name;
-    renameError = null;
+  async function remove(identity: Schemas["FaceIdentity"]) {
+    if (!confirm(`Forget ${identity.name}? They are no longer recognised.`)) return;
+    await changing.run(async () => {
+      const path = { identity_id: identity.id };
+      await ok(api.DELETE("/api/faces/identities/{identity_id}", { params: { path } }));
+      if (shownId === identity.id) shownId = "";
+      await read();
+    });
   }
-
-  async function submitRename(e: SubmitEvent) {
-    e.preventDefault();
-    const target = renaming;
-    if (target === null) return;
-    try {
-      await gql<{ renameFaceIdentity: Identity }>(
-        `mutation ($id: ID!, $name: String!, $description: String) {
-           renameFaceIdentity(id: $id, name: $name, description: $description) { id name }
-         }`,
-        { id: target.id, name: renameName, description: target.description },
-      );
-      renaming = null;
-      await load();
-      if (historyIdentityId !== "") await loadHistory(historyIdentityId);
-    } catch (err) {
-      renameError = describeError(err);
-    }
-  }
-
-  /**
-   * Deep link into the playback timeline at the moment of the match. The
-   * event's `recordingId`/`segmentId` say the footage exists; the timeline
-   * is addressed by instant, which stays correct even once retention has
-   * removed the exact segment the id names.
-   */
-  function footageHref(m: FaceMatch): string {
-    return `/ui/playback/${m.cameraId}?at=${encodeURIComponent(m.occurredAt)}`;
-  }
-
-  async function enroll(e: SubmitEvent) {
-    e.preventDefault();
-    enrolled = false;
-    enrollBusy = true;
-    enrollError = await submitEnrollment(enrollForm);
-    enrollBusy = false;
-    if (enrollError !== null) return;
-    enrollForm = emptyForm();
-    enrolled = true;
-    await load();
-  }
-
-  async function remove(identity: Identity) {
-    if (!confirm(`Delete face identity "${identity.name}"? It stops matching immediately.`)) return;
-    try {
-      await gql<{ deleteFaceIdentity: boolean }>(
-        `mutation ($id: ID!) { deleteFaceIdentity(id: $id) }`,
-        { id: identity.id },
-      );
-      await load();
-    } catch (err) {
-      error = describeError(err);
-    }
-  }
-
-  const matchStatusLabel = $derived(
-    matchStatus === "live"
-      ? "(live)"
-      : matchStatus === "retrying"
-        ? "(disconnected — retrying)"
-        : "(connecting…)",
-  );
 </script>
 
-<section>
-  <h2>Face identities</h2>
-  {#if error !== null}
-    <p class="error">{error}</p>
-  {/if}
-  {#if identities === null}
-    <p class="dim">loading…</p>
-  {:else if identities.length === 0}
-    <p class="dim">no identities enrolled</p>
-  {:else}
-    <ul class="identities">
-      {#each identities as identity (identity.id)}
+<div class="page">
+  <h1>Faces</h1>
+  <section class="panel stack">
+    <h2>People</h2>
+    {#if reading.error !== null}<p class="error" role="alert">{reading.error}</p>{/if}
+    <ul class="plain lines">
+      {#each identities ?? [] as identity (identity.id)}
         <li>
-          <span class="name">{identity.name}</span>
-          {#if identity.description}<span class="dim">{identity.description}</span>{/if}
-          <span class="dim">enrolled {new Date(identity.createdAt).toLocaleDateString()}</span>
+          <strong>{identity.name}</strong>
+          {#if identity.description}<span>{identity.description}</span>{/if}
+          <span class="dim">since {dateTime(identity.created_at)}</span>
           {#if $isAdmin}
-            <button onclick={() => startRename(identity)}>rename</button>
-            <button onclick={() => void remove(identity)}>delete</button>
+            <span class="row spread">
+              <button
+                aria-label={`Rename ${identity.name}`}
+                onclick={() =>
+                  (renaming = {
+                    id: identity.id,
+                    name: identity.name,
+                    description: identity.description ?? "",
+                  })}
+              >
+                Rename
+              </button>
+              <button
+                class="danger"
+                aria-label={`Forget ${identity.name}`}
+                disabled={changing.busy}
+                onclick={() => void remove(identity)}
+              >
+                Forget
+              </button>
+            </span>
           {/if}
         </li>
+      {:else}
+        <li class="dim">{identities === null ? "Loading…" : "Nobody is enrolled."}</li>
       {/each}
     </ul>
-  {/if}
-
-  {#if $isAdmin && renaming !== null}
-    <form class="enroll" onsubmit={submitRename}>
-      <h3>Rename &ldquo;{renaming.name}&rdquo;</h3>
-      <label>name <input type="text" bind:value={renameName} required /></label>
-      <div class="submit">
-        <button type="submit">save</button>
-        <button type="button" onclick={() => (renaming = null)}>cancel</button>
-        {#if renameError !== null}<span class="error">{renameError}</span>{/if}
-      </div>
-    </form>
-  {/if}
+    {#if renaming !== null}
+      <form class="fields" onsubmit={rename}>
+        <label class="field">New name <input bind:value={renaming.name} required /></label>
+        <label class="field">Description <input bind:value={renaming.description} /></label>
+        <div class="row">
+          <button class="primary" disabled={changing.busy}>Save</button>
+          <button type="button" onclick={() => (renaming = null)}>Cancel</button>
+        </div>
+      </form>
+    {/if}
+    {#if changing.error !== null}<p class="error" role="alert">{changing.error}</p>{/if}
+  </section>
 
   {#if $isAdmin}
-    <form class="enroll" onsubmit={enroll}>
-      <h3>Enroll a face</h3>
-      <label>
-        name
-        <input
-          type="text"
-          bind:value={enrollForm.name}
-          disabled={enrollForm.identityId !== ""}
-          required
-        />
-      </label>
-      <label>
-        identity
-        <select bind:value={enrollForm.identityId}>
-          <option value="">new identity</option>
-          {#each identities ?? [] as identity (identity.id)}
-            <option value={identity.id}>add to: {identity.name}</option>
-          {/each}
-        </select>
-      </label>
-      <label>
-        photos
-        <input
-          type="file"
-          accept="image/jpeg,image/png"
-          multiple
-          bind:files={enrollForm.files}
-          required
-        />
-      </label>
-      <p class="dim note">
-        1 to 10 JPEG or PNG photos, 12 MB in all, each showing this person and nobody else. The
-        photos are not kept, only what is needed to recognise the face.
-      </p>
-      <div class="submit">
-        <button type="submit" disabled={enrollBusy}>enroll</button>
-        {#if enrollError !== null}<span class="error">{enrollError}</span>{/if}
-        {#if enrolled}<span class="ok-note">enrolled — the matcher refreshes immediately</span>{/if}
-      </div>
-    </form>
+    <UnknownFaces identities={identities ?? []} onenrolled={() => void read()} />
+    <EnrollForm identities={identities ?? []} onenrolled={() => void read()} />
   {/if}
-</section>
 
-<section>
-  <h2>Face matches <span class="dim">{matchStatusLabel}</span></h2>
-  <ul class="matches">
-    {#if matches.length === 0}
-      <li class="dim">live matches appear here as they happen</li>
-    {/if}
-    {#each matches as match (match.id)}
-      <li>
-        <span class="at">{new Date(match.occurredAt).toLocaleTimeString()}</span>
-        <span class="name">{match.identityName}</span>
-        <span class="conf">{(match.similarity * 100).toFixed(0)}%</span>
-        <span class="dim cam">{match.cameraId.slice(0, 8)}</span>
-        <a href={footageHref(match)} onclick={link} class="footage">footage</a>
-      </li>
-    {/each}
-  </ul>
-</section>
-
-<section>
-  <h2>Match history</h2>
-  <label>
-    identity
-    <select
-      value={historyIdentityId}
-      onchange={(e) => void loadHistory((e.currentTarget as HTMLSelectElement).value)}
-    >
-      <option value="">choose an identity…</option>
-      {#each identities ?? [] as identity (identity.id)}
-        <option value={identity.id}>{identity.name}</option>
-      {/each}
-    </select>
-  </label>
-  {#if historyError !== null}
-    <p class="error">{historyError}</p>
-  {:else if historyIdentityId === ""}
-    <p class="dim">
-      The live feed above starts empty on every page load. Pick an identity to review matches
-      that already happened.
-    </p>
-  {:else if history === null}
-    <p class="dim">loading…</p>
-  {:else if history.length === 0}
-    <p class="dim">no matches recorded for this identity</p>
-  {:else}
-    <ul class="matches">
-      {#each history as match (match.id)}
+  <section class="panel stack">
+    <h2>Seen</h2>
+    <label class="check">
+      Show
+      <select bind:value={shownId}>
+        <option value="">Everybody</option>
+        {#each identities ?? [] as identity (identity.id)}
+          <option value={identity.id}>{identity.name}</option>
+        {/each}
+      </select>
+    </label>
+    {#if matching.error !== null}<p class="error" role="alert">{matching.error}</p>{/if}
+    <ul class="plain lines">
+      {#each matches as match (match.id)}
         <li>
-          <span class="at">{new Date(match.occurredAt).toLocaleString()}</span>
-          <span class="conf">{(match.similarity * 100).toFixed(0)}%</span>
-          <span class="dim cam">{match.cameraId.slice(0, 8)}</span>
-          <a href={footageHref(match)} onclick={link} class="footage">footage</a>
-          {#if match.recordingId === null}
-            <span class="dim" title="the camera was not recording when this match fired"
-              >not recorded</span
-            >
-          {/if}
+          <strong>{match.identity_name}</strong>
+          <span class="dim">{percent(match.similarity)} alike</span>
+          <span class="dim">{$cameraName(match.camera_id)}</span>
+          <a
+            class="spread"
+            href={`/ui/playback/${match.camera_id}?at=${encodeURIComponent(match.occurred_at)}`}
+            onclick={link}
+          >
+            {dateTime(match.occurred_at)}
+          </a>
         </li>
+      {:else}
+        <li class="dim">{matching.busy ? "Loading…" : "Nobody was recognised."}</li>
       {/each}
     </ul>
-  {/if}
-</section>
-
-<style>
-  .footage {
-    color: var(--accent);
-    text-decoration: none;
-  }
-  .footage:hover {
-    text-decoration: underline;
-  }
-  .identities,
-  .matches {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    max-width: 48rem;
-  }
-  .identities li,
-  .matches li {
-    display: flex;
-    gap: 0.75rem;
-    padding: 0.3rem 0.5rem;
-    border-bottom: 1px solid #232b34;
-    align-items: baseline;
-  }
-  .name {
-    font-weight: 600;
-    min-width: 7rem;
-  }
-  .conf {
-    color: var(--dim);
-  }
-  form.enroll {
-    margin-top: 1.25rem;
-    display: grid;
-    gap: 0.5rem;
-    max-width: 40rem;
-  }
-  form.enroll h3 {
-    margin: 0;
-    font-size: 0.95rem;
-  }
-  label {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-    color: var(--dim);
-  }
-  input,
-  select {
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--dim);
-    border-radius: 4px;
-    padding: 0.2rem 0.4rem;
-    font: inherit;
-  }
-  .note {
-    margin: 0;
-  }
-  .submit {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  button {
-    background: none;
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    border-radius: 4px;
-    padding: 0.2rem 0.7rem;
-    font: inherit;
-    cursor: pointer;
-  }
-  button:hover:enabled {
-    background: var(--accent);
-    color: var(--bg);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .ok-note {
-    color: var(--ok);
-  }
-</style>
+  </section>
+</div>
