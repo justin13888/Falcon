@@ -30,9 +30,9 @@ biome = "2.6.8"
 # Pages builds it.
 bun = "1.4.3"
 
-# `test`, `test:embed-ui`, `lint`, `all-features` and `docs:check` wait for `ui:install` and
-# `ui:build` when those are in the same run, as they are under `check`; alone,
-# they neither run nor wait for them. Asserted by
+# `test`, `test:embed-ui`, `lint`, `all-features` and `docs:check` wait for
+# `ui:install` and `ui:build` when those are in the same run, as they are
+# under `check`; alone, they neither run nor wait for them. Asserted by
 # .github/ci/check_order_test.sh.
 #
 # - `ui:install`: `npm ci` deletes and recreates falcon-server/ui/node_modules,
@@ -390,6 +390,14 @@ run = [
     "cd falcon-server/ui && npx playwright install --only-shell chromium",
     "cargo nextest run -p falcon-server --features embed-ui --test live_latency --run-ignored only --no-capture",
 ]
+
+[tasks."e2e:compose"]
+description = "The web app on the compose stack with a camera: setup to alert and export (deploy/e2e)"
+# Needs docker with compose, or podman with podman-compose. Builds the image
+# unless FALCON_E2E_IMAGE names one.
+depends = ["ui:install"]
+tools = { node = "22" }
+run = "deploy/e2e/run.sh"
 
 # --- Artefacts ------------------------------------------------------------
 

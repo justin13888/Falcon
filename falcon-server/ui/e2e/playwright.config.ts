@@ -4,7 +4,8 @@ import { defineConfig, devices } from "playwright/test";
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "*.spec.ts",
+  // The journey over the compose stack has a config of its own.
+  testIgnore: "stack/**",
   outputDir: "results",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

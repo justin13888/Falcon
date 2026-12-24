@@ -1,0 +1,40 @@
+# What the compose journey (run.sh) adds to deploy/compose.yaml, the stack an
+# operator runs: a camera to watch, and a browser to watch it with.
+#
+# Nothing is published on the host. The browser is in Caddy's network
+# namespace, so https://localhost is Falcon there, as it is on the host of a
+# default installation, and its webhook receiver is `caddy:9000` to Falcon.
+services:
+  falcon:
+    ports: !reset []
+    # Services of profiles that are off here; podman-compose looks for them
+    # all the same.
+    depends_on: !reset {}
+    # The files mounted from the checkout carry no container label.
+    security_opt: [label=disable]
+
+  caddy:
+    ports: !reset []
+    security_opt: [label=disable]
+
+  # A camera with a main and a substream; camera.yml says what it films.
+  camera:
+    image: docker.io/bluenviron/mediamtx:1.22.1-ffmpeg
+    security_opt: [label=disable]
+    volumes:
+      - ./e2e/camera.yml:/mediamtx.yml:ro
+      - ${FALCON_E2E_PHOTO:?run.sh sets it}:/person.jpg:ro
+
+  browser:
+    profiles: [browser]
+    # The version of `playwright` in falcon-server/ui/package.json.
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    network_mode: "service:caddy"
+    ipc: host
+    security_opt: [label=disable]
+    working_dir: /ui
+    environment:
+      SETUP_TOKEN: "${SETUP_TOKEN:-}"
+    volumes:
+      - ../falcon-server/ui:/ui
+    command: npx playwright test --config e2e/stack/playwright.config.ts
