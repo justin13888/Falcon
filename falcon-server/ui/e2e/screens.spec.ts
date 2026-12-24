@@ -592,7 +592,7 @@ test("users: an account whose grants could not be read is not saved without them
   await settled(page);
 
   api.refusals.delete(grants);
-  await page.getByRole("button", { name: "Read them again" }).click();
+  await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("checkbox", { name: "Front door" })).toBeChecked();
   await page.getByRole("button", { name: "Save user" }).click();
   await expect(page.getByRole("heading", { name: "Edit bob" })).toBeHidden();

@@ -28,20 +28,23 @@
   );
   let cameraIds = $state<string[]>([]);
   let groupIds = $state<string[]>([]);
+  /** Whether they were read: saved before that, they would be taken away. */
+  let granted = $state(false);
   let signedOut = $state(false);
   const task = new Task();
   const params = $derived({ params: { path: { user_id: account.id } } });
 
-  onMount(() => {
-    void task.run(async () => {
+  const readGrants = () =>
+    task.run(async () => {
       const [cameras, groups] = await Promise.all([
         ok(api.GET("/api/users/{user_id}/cameras", params)),
         ok(api.GET("/api/users/{user_id}/camera-groups", params)),
       ]);
       cameraIds = cameras.camera_ids;
       groupIds = groups.group_ids;
+      granted = true;
     });
-  });
+  onMount(() => void readGrants());
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -100,11 +103,11 @@
       <input type="checkbox" bind:checked={form.disabled} disabled={own} /> May not sign in
     </label>
   </div>
-  {#if !form.all_cameras && form.role !== "admin"}
+  {#if granted && !form.all_cameras && form.role !== "admin"}
     <CameraPicker legend="May see" bind:cameraIds bind:groupIds />
   {/if}
   <div class="row">
-    <button class="primary" disabled={task.busy}>Save user</button>
+    <button class="primary" disabled={task.busy || !granted}>Save user</button>
     <button type="button" onclick={() => onclose(false)}>Cancel</button>
     <button type="button" disabled={task.busy} onclick={() => void signOut()}>
       Sign out everywhere
@@ -117,4 +120,10 @@
     {#if signedOut}<span class="ok" role="status">Signed out.</span>{/if}
   </div>
   {#if task.error !== null}<p class="error" role="alert">{task.error}</p>{/if}
+  {#if !granted && !task.busy}
+    <p class="warn">
+      What this user may see could not be read.
+      <button type="button" onclick={() => void readGrants()}>Try again</button>
+    </p>
+  {/if}
 </form>
