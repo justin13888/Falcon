@@ -15,6 +15,9 @@ path = "src/main.rs"
 [features]
 default = []
 dev-noauth = ["falcon-api/dev-noauth"]
+# Embed the web app built in ui/dist (`mise run ui:build`, adr/0022). Without
+# it `/ui` serves a stub. The image and the released binaries enable it.
+embed-ui = ["dep:include_dir"]
 
 [dependencies]
 falcon-core = { workspace = true }
@@ -44,7 +47,7 @@ metrics = { workspace = true }
 clap = { workspace = true }
 figment = { workspace = true }
 axum = { workspace = true }
-include_dir = { workspace = true }
+include_dir = { workspace = true, optional = true }
 tower-http = { workspace = true }
 # The main listener hands each request to the current generation's router
 # (adr/0046).

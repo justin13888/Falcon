@@ -1,12 +1,13 @@
 //! Web frontend: the Vite + Svelte + TypeScript bundle, embedded
-//! ([server/ops-ui](../../docs/server/ops-ui.md), architecture.md D8).
+//! ([server/ops-ui](../../docs/server/ops-ui.md), adr/0022).
 //!
-//! The committed production build under `falcon-server/ui/dist/` is compiled
-//! into the binary (`include_dir!` for the asset tree, `include_str!` for the
-//! app shell), so `cargo build` needs no node toolchain and the runtime does
-//! no file reads — CI rebuilds the bundle and fails on drift. Served under
-//! `/ui`, mounted by the composition root only when `server.enable_ui` (404
-//! when disabled, api/http.md D3).
+//! With the `embed-ui` feature the production build under
+//! `falcon-server/ui/dist/` is compiled into the binary, so the runtime does
+//! no file reads. That build is not committed: `mise run ui:build` makes it,
+//! and the image builds it in a stage of its own. Without the feature `/ui`
+//! serves a stub that says so, and a Rust build needs no node toolchain.
+//! Served under `/ui`, mounted by the composition root only when
+//! `server.enable_ui` (404 when disabled, api/http.md D3).
 //!
 //! Three properties are pinned here:
 //!
@@ -20,29 +21,91 @@
 //!   JSON (`authEnabled`, `issuer`, `audience`, `clientId`) — the three
 //!   pieces the browser PKCE flow needs, none of them secret.
 //! - **Content-Security-Policy**: self-only plus exactly what the app needs —
-//!   `blob:` workers/media for hls.js, same-origin websockets for GraphQL
-//!   subscriptions, and the configured OIDC issuer for the token exchange and
-//!   the silent-renew iframe.
+//!   `blob:` workers, media and images, and the configured OIDC issuer for
+//!   the token exchange and the silent-renew iframe.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Path;
-use axum::http::header;
+use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use falcon_core::{AuthConfig, BuildInfo};
-use include_dir::{Dir, include_dir};
 
-/// The committed Vite build output (docs/server/ops-ui.md "Build and
-/// embedding"). `vendor/hls.min.js` — hls.js 1.6.16, SHA-256 pinned in
-/// ops-ui.md — is copied into it byte-identical by the build.
-static UI_DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
+/// What `/ui` serves: the app shell, and the files beside it.
+struct Bundle {
+    shell: Cow<'static, str>,
+    /// The file at a path under `/ui/`.
+    file: fn(&str) -> Option<&'static [u8]>,
+}
 
-/// The raw app shell. Embedded via `include_str!` (not looked up in
-/// [`UI_DIST`]) so a dist tree missing its `index.html` is a compile error,
-/// not a runtime panic.
-const SHELL_TEMPLATE: &str = include_str!("../ui/dist/index.html");
+/// The production build (docs/server/ops-ui.md "Build and embedding").
+#[cfg(feature = "embed-ui")]
+mod embedded {
+    use include_dir::{Dir, include_dir};
+
+    /// `vendor/hls.min.js` — hls.js 1.6.16, SHA-256 pinned in ops-ui.md — is
+    /// copied into it byte-identical by the build.
+    pub(super) static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
+
+    /// The raw app shell. Embedded via `include_str!` (not looked up in
+    /// [`DIST`]), so a missing build is a compile error rather than a
+    /// runtime panic, and cargo rebuilds when a new one names new assets.
+    ///
+    /// "couldn't read ui/dist/index.html" means the app is not built:
+    /// `mise run ui:build`, or build without the `embed-ui` feature.
+    pub(super) const SHELL: &str = include_str!("../ui/dist/index.html");
+
+    pub(super) fn bundle() -> super::Bundle {
+        super::Bundle {
+            shell: SHELL.into(),
+            file: |path| DIST.get_file(path).map(include_dir::File::contents),
+        }
+    }
+}
+
+#[cfg(feature = "embed-ui")]
+use embedded::bundle;
+
+/// The stub. It carries the source offer as the app does: AGPL-3.0 section
+/// 13 owes it to every network user, whatever this build left out.
+#[cfg(not(feature = "embed-ui"))]
+fn bundle() -> Bundle {
+    let build = BuildInfo::current();
+    let shell = format!(
+        r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Falcon</title>
+  </head>
+  <body>
+    <h1>Falcon</h1>
+    <p>This build has no web app: it was compiled without the <code>embed-ui</code> feature.</p>
+    <p>
+      The API is served as usual. The container image and the released binaries include the app;
+      to add it to a build of your own, run <code>mise run ui:build</code> and then
+      <code>cargo build --features falcon-server/embed-ui</code>.
+    </p>
+    <p>
+      Falcon {version} &mdash; {license}.
+      <a href="{source}" rel="license noopener noreferrer">Source code</a>
+    </p>
+  </body>
+</html>
+"#,
+        version = escape_attribute(build.version),
+        license = escape_attribute(build.license),
+        source = escape_attribute(build.source_url),
+    );
+    Bundle {
+        shell: shell.into(),
+        file: |_| None,
+    }
+}
 
 /// Placeholder in the shell's `falcon-config` meta tag, substituted at
 /// router construction.
@@ -53,14 +116,20 @@ const CONFIG_PLACEHOLDER: &str = "__FALCON_UI_CONFIG__";
 struct Shell {
     html: String,
     csp: String,
+    file: fn(&str) -> Option<&'static [u8]>,
 }
 
 /// Router for the `/ui` surface. Stateless beyond the pre-rendered shell;
 /// assets are compiled in.
 pub(crate) fn ui_router(auth: &AuthConfig) -> Router {
+    router(&bundle(), auth)
+}
+
+fn router(bundle: &Bundle, auth: &AuthConfig) -> Router {
     let shell = Arc::new(Shell {
-        html: render_shell(SHELL_TEMPLATE, auth),
+        html: render_shell(&bundle.shell, auth),
         csp: content_security_policy(auth),
+        file: bundle.file,
     });
     let root_shell = shell.clone();
     let slash_shell = shell.clone();
@@ -98,11 +167,13 @@ fn serve_path(path: &str, shell: &Shell) -> Response {
     if path == "index.html" {
         return shell_response(shell);
     }
-    match UI_DIST.get_file(path) {
-        Some(file) => {
+    match (shell.file)(path) {
+        Some(contents) => {
             // Hashed bundle assets are immutable by construction; the
             // version-pinned (but unhashed) vendored player only changes with
-            // a binary release, so a day of browser caching is safe.
+            // a binary release, so a day of browser caching is safe. The
+            // service worker is checked on every load, or an upgraded server
+            // would go on being shown through the old one.
             let cache = if path.starts_with("assets/") {
                 "max-age=31536000, immutable"
             } else if path == "hls.min.js" {
@@ -110,14 +181,23 @@ fn serve_path(path: &str, shell: &Shell) -> Response {
             } else {
                 "no-cache"
             };
-            (
+            let mut response = (
                 [
                     (header::CONTENT_TYPE, content_type_for(path)),
                     (header::CACHE_CONTROL, cache),
                 ],
-                file.contents(),
+                contents,
             )
-                .into_response()
+                .into_response();
+            if path == "sw.js" {
+                // A worker's scope ends at its own directory, `/ui/`, unless
+                // the server says otherwise, and the app opens at `/ui`.
+                response.headers_mut().insert(
+                    HeaderName::from_static("service-worker-allowed"),
+                    HeaderValue::from_static("/ui"),
+                );
+            }
+            response
         }
         None => shell_response(shell),
     }
@@ -188,9 +268,8 @@ fn escape_attribute(value: &str) -> String {
 /// - `worker-src blob:` + `media-src blob:`: hls.js spawns its demuxer
 ///   worker from a blob URL and attaches MediaSource objects as blob: media
 ///   URLs.
-/// - `connect-src ws: wss:`: the same-origin GraphQL WebSocket (scheme-only
-///   sources — the host is same-origin by A1; older UAs do not cover ws
-///   under 'self').
+/// - `img-src blob:`: signed in with OIDC the app holds a bearer token, which
+///   an `<img>` cannot send, so it fetches stills itself.
 /// - the issuer origin in `connect-src` (discovery + token exchange from the
 ///   browser, auth.md flow §1/§5) and `frame-src` (the `prompt=none`
 ///   silent-renew iframe). Only present when auth is enabled and an issuer
@@ -205,8 +284,9 @@ fn content_security_policy(auth: &AuthConfig) -> String {
         .as_deref()
         .map_or_else(String::new, |o| format!(" {o}"));
     format!(
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-         media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' ws: wss:{issuer}; \
+        "default-src 'self'; script-src 'self'; style-src 'self'; \
+         img-src 'self' data: blob:; \
+         media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'{issuer}; \
          frame-src 'self'{issuer}; object-src 'none'; base-uri 'self'; form-action 'self'; \
          frame-ancestors 'self'"
     )
@@ -219,7 +299,8 @@ fn content_type_for(path: &str) -> &'static str {
         Some("html") => "text/html; charset=utf-8",
         Some("js" | "mjs") => "text/javascript",
         Some("css") => "text/css",
-        Some("json" | "map" | "webmanifest") => "application/json",
+        Some("json" | "map") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("ico") => "image/x-icon",
@@ -247,6 +328,22 @@ mod tests {
         }
     }
 
+    /// A stand-in for the app's build, so what is served is tested in a build
+    /// without one.
+    fn app_router(auth: &AuthConfig) -> Router {
+        let bundle = Bundle {
+            shell: r#"<meta name="falcon-config" content="__FALCON_UI_CONFIG__" />"#.into(),
+            file: |path| match path {
+                "index.html" => Some(b"__FALCON_UI_CONFIG__"),
+                "assets/index-abc.js" | "sw.js" | "hls.min.js" => Some(b"js"),
+                "assets/index-abc.css" => Some(b"css"),
+                "manifest.webmanifest" => Some(b"{}"),
+                _ => None,
+            },
+        };
+        router(&bundle, auth)
+    }
+
     async fn get_response(router: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
         let resp = router
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -270,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn shell_served_at_ui_with_injected_config_and_csp() {
-        let router = ui_router(&auth_config(true, Some("https://idp.example/realm")));
+        let router = app_router(&auth_config(true, Some("https://idp.example/realm")));
         let (status, headers, body) = get_response(router, "/ui").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
@@ -295,7 +392,7 @@ mod tests {
         let csp = header(&headers, header::CONTENT_SECURITY_POLICY);
         assert!(csp.contains("default-src 'self'"), "{csp}");
         assert!(
-            csp.contains("connect-src 'self' ws: wss: https://idp.example"),
+            csp.contains("connect-src 'self' https://idp.example;"),
             "{csp}"
         );
         assert!(
@@ -309,13 +406,13 @@ mod tests {
 
     #[tokio::test]
     async fn dev_noauth_shell_has_no_issuer_and_self_only_csp() {
-        let router = ui_router(&auth_config(false, None));
+        let router = app_router(&auth_config(false, None));
         let (status, headers, body) = get_response(router, "/ui").await;
         assert_eq!(status, StatusCode::OK);
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains("&quot;authEnabled&quot;:false"), "{body}");
         let csp = header(&headers, header::CONTENT_SECURITY_POLICY);
-        assert!(csp.contains("connect-src 'self' ws: wss:;"), "{csp}");
+        assert!(csp.contains("connect-src 'self';"), "{csp}");
         assert!(csp.contains("frame-src 'self';"), "{csp}");
     }
 
@@ -329,7 +426,7 @@ mod tests {
             "/ui/cameras/0193a",
             "/ui/settings",
         ] {
-            let router = ui_router(&auth_config(false, None));
+            let router = app_router(&auth_config(false, None));
             let (status, headers, body) = get_response(router, deep_link).await;
             assert_eq!(status, StatusCode::OK, "{deep_link}");
             assert_eq!(
@@ -345,52 +442,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hashed_assets_served_with_content_type_and_immutable_cache() {
-        // Discover the hashed bundle names from the embedded tree rather than
-        // pinning them (they change with every rebuild).
-        let assets = UI_DIST.get_dir("assets").expect("dist/assets embedded");
-        let js = assets
-            .files()
-            .find(|f| f.path().extension().is_some_and(|e| e == "js"))
-            .expect("a hashed .js asset");
-        let css = assets
-            .files()
-            .find(|f| f.path().extension().is_some_and(|e| e == "css"))
-            .expect("a hashed .css asset");
-        for (file, content_type) in [(js, "text/javascript"), (css, "text/css")] {
-            let router = ui_router(&auth_config(false, None));
-            let uri = format!("/ui/{}", file.path().display());
-            let (status, headers, body) = get_response(router, &uri).await;
-            assert_eq!(status, StatusCode::OK, "{uri}");
-            assert_eq!(
-                header(&headers, header::CONTENT_TYPE),
-                content_type,
-                "{uri}"
-            );
-            assert_eq!(
-                header(&headers, header::CACHE_CONTROL),
+    async fn files_are_served_with_their_type_and_how_long_they_keep() {
+        for (path, content_type, cache) in [
+            (
+                "assets/index-abc.js",
+                "text/javascript",
                 "max-age=31536000, immutable",
-                "{uri}"
-            );
-            assert_eq!(body, file.contents(), "{uri}");
+            ),
+            (
+                "assets/index-abc.css",
+                "text/css",
+                "max-age=31536000, immutable",
+            ),
+            ("hls.min.js", "text/javascript", "max-age=86400"),
+            ("sw.js", "text/javascript", "no-cache"),
+            (
+                "manifest.webmanifest",
+                "application/manifest+json",
+                "no-cache",
+            ),
+        ] {
+            let router = app_router(&auth_config(false, None));
+            let (status, headers, body) = get_response(router, &format!("/ui/{path}")).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(header(&headers, header::CONTENT_TYPE), content_type);
+            assert_eq!(header(&headers, header::CACHE_CONTROL), cache, "{path}");
+            assert!(body.len() <= 3, "{path}");
+            // The app opens at `/ui`, above the worker's own directory.
+            let scope = headers.get("service-worker-allowed");
+            assert_eq!(scope.is_some_and(|s| s == "/ui"), path == "sw.js");
         }
     }
 
     #[tokio::test]
-    async fn vendored_hls_served_from_dist_root() {
-        // hls.js 1.6.16, SHA-256-pinned in ops-ui.md; copied byte-identical
-        // into dist/ by the Vite build (publicDir: vendor).
-        let router = ui_router(&auth_config(false, None));
-        let (status, headers, body) = get_response(router, "/ui/hls.min.js").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(header(&headers, header::CONTENT_TYPE), "text/javascript");
-        assert_eq!(header(&headers, header::CACHE_CONTROL), "max-age=86400");
-        assert_eq!(body, include_bytes!("../ui/vendor/hls.min.js"));
-    }
-
-    #[tokio::test]
     async fn raw_index_html_is_never_served_with_placeholder() {
-        let router = ui_router(&auth_config(false, None));
+        let router = app_router(&auth_config(false, None));
         let (status, _, body) = get_response(router, "/ui/index.html").await;
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -415,19 +501,52 @@ mod tests {
         assert_eq!(content_type_for("index.html"), "text/html; charset=utf-8");
         assert_eq!(content_type_for("hls.min.js"), "text/javascript");
         assert_eq!(content_type_for("favicon.svg"), "image/svg+xml");
+        assert_eq!(content_type_for("icons/icon-192.png"), "image/png");
         assert_eq!(content_type_for("unknown.bin"), "application/octet-stream");
     }
 
-    #[test]
-    fn shell_template_carries_the_placeholder_and_asset_refs() {
-        // The committed dist must be the Vite output wired for /ui: hashed
-        // assets and the vendored player, no dev-server script tag.
-        assert!(SHELL_TEMPLATE.contains(CONFIG_PLACEHOLDER));
-        assert!(SHELL_TEMPLATE.contains("/ui/assets/"));
-        assert!(SHELL_TEMPLATE.contains("/ui/hls.min.js"));
-        assert!(
-            !SHELL_TEMPLATE.contains("/src/main.ts"),
-            "dist must be a production build"
-        );
+    /// Without the feature every path says how to get the app, and offers
+    /// the source (AGPL-3.0 section 13).
+    #[cfg(not(feature = "embed-ui"))]
+    #[tokio::test]
+    async fn a_build_without_the_app_serves_a_stub() {
+        for path in ["/ui", "/ui/", "/ui/cameras", "/ui/sw.js"] {
+            let router = ui_router(&auth_config(true, None));
+            let (status, headers, body) = get_response(router, path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(
+                header(&headers, header::CONTENT_TYPE),
+                "text/html; charset=utf-8"
+            );
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains("embed-ui"), "{body}");
+            assert!(body.contains(BuildInfo::current().source_url), "{body}");
+        }
+    }
+
+    /// The embedded build is Vite's, wired for `/ui`: hashed assets, the
+    /// vendored player byte for byte, and what makes the app installable.
+    #[cfg(feature = "embed-ui")]
+    #[tokio::test]
+    async fn the_app_is_embedded_whole() {
+        let shell = embedded::SHELL;
+        assert!(shell.contains(CONFIG_PLACEHOLDER));
+        assert!(!shell.contains("/src/main.ts"), "not a production build");
+        let referenced: Vec<&str> = shell
+            .split('"')
+            .filter(|s| s.starts_with("/ui/") && s.contains('.'))
+            .collect();
+        for part in ["/ui/assets/", "/ui/hls.min.js", "/ui/manifest.webmanifest"] {
+            assert!(referenced.iter().any(|r| r.contains(part)), "{part}");
+        }
+        for path in referenced.into_iter().chain(["/ui/sw.js"]) {
+            let router = ui_router(&auth_config(false, None));
+            let (_, headers, _) = get_response(router, path).await;
+            let content_type = header(&headers, header::CONTENT_TYPE);
+            assert_ne!(content_type, "text/html; charset=utf-8", "{path}");
+        }
+        let router = ui_router(&auth_config(false, None));
+        let (_, _, player) = get_response(router, "/ui/hls.min.js").await;
+        assert_eq!(player, include_bytes!("../ui/vendor/hls.min.js"));
     }
 }

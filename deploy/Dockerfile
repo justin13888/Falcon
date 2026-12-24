@@ -1,5 +1,6 @@
 ## Falcon container image. Multi-stage build: cargo-chef for dependency
-## caching, then a build stage, then a distroless runtime image.
+## caching, a node stage for the web app, then a build stage, then a
+## distroless runtime image.
 ##
 ## One published image, CPU only (adr/0013):
 ##   docker build -f deploy/Dockerfile . -> falcon:X.Y.Z (distroless)
@@ -95,7 +96,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 # -----------------------------------------------------------------------------
 FROM chef AS cacher
 COPY --from=planner /build/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json --features falcon-server/embed-ui
 
 # -----------------------------------------------------------------------------
 # 2b) ONNX Runtime fetch stages. Kept separate from the build so the download
@@ -130,12 +131,22 @@ RUN set -eux; \
     test -s /opt/onnxruntime/lib/libonnxruntime_providers_shared.so
 
 # -----------------------------------------------------------------------------
-# 3) Build stage: compile the binary on top of the cooked dependencies. There
-#    is deliberately NO node stage: the web frontend's production build
-#    (falcon-server/ui/dist) is committed to the repository and embedded by
-#    `include_dir!` at cargo build time (docs/server/ops-ui.md "Build and
-#    embedding"); CI rebuilds the bundle from source and fails when the
-#    committed dist has drifted.
+# 2c) Web app stage (docs/server/ops-ui.md "Build and embedding", adr/0022).
+#     It takes only the app's own tree, so a change to the Rust sources does
+#     not build it again, nor a change to it the dependencies above. Its
+#     output is the same on every architecture, so BuildKit runs it natively.
+#     Node's major is the one mise.toml pins.
+# -----------------------------------------------------------------------------
+FROM --platform=${BUILDPLATFORM} node:22-${DEBIAN_SUITE}-slim AS ui
+WORKDIR /ui
+COPY falcon-server/ui/package.json falcon-server/ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY falcon-server/ui/ ./
+RUN npm run build
+
+# -----------------------------------------------------------------------------
+# 3) Build stage: compile the binary on top of the cooked dependencies, with
+#    the web app built above embedded in it.
 #
 #    FALCON_GIT_SHA reaches the compiler only when it is a commit id:
 #    falcon-core reads it with `option_env!`, so an empty value would be
@@ -147,13 +158,14 @@ RUN set -eux; \
 FROM cacher AS builder
 ARG FALCON_GIT_SHA
 COPY . .
+COPY --from=ui /ui/dist falcon-server/ui/dist
 RUN set -eu; \
     if [ -z "${FALCON_GIT_SHA:-}" ]; then \
       unset FALCON_GIT_SHA; \
     elif ! printf '%s' "$FALCON_GIT_SHA" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "FALCON_GIT_SHA must be a full 40-hex commit id" >&2; exit 1; \
     fi; \
-    cargo build --release --bin falcon
+    cargo build --release --bin falcon --features falcon-server/embed-ui
 # The bundled models (adr/0055), installed by the binary just built from the
 # manifest compiled into it, so the image and `falcon models fetch` can never
 # disagree on a pin. Each is verified against its SHA-256 before it is

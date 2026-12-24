@@ -1,3 +1,4 @@
-# Toolchain state only. dist/ is deliberately COMMITTED (docs/server/ops-ui.md):
-# the Rust build embeds it via include_dir! with no node toolchain required.
+# Build output. The embed-ui feature embeds dist/ (docs/server/ops-ui.md).
 node_modules/
+dist/
+e2e/results/

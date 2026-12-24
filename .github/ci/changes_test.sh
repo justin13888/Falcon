@@ -26,7 +26,6 @@ expect "toolchain pin" "rust" rust-toolchain.toml
 expect "crate README may be rustdoc" "rust" falcon-api/README.md
 expect "SQL migration" "rust" falcon-db/migrations/0001_init.sql
 expect "unclassified path runs rust" "rust" deploy/falcon.example.toml
-expect "embedded ui dist" "rust ui" falcon-server/ui/dist/index.html
 expect "embedded ui vendor" "rust ui" falcon-server/ui/vendor/hls.min.js
 expect "ui source only" "ui" falcon-server/ui/src/App.svelte
 expect "openapi document generates the ui types" "rust ui" falcon-api/openapi.json

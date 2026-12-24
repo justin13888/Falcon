@@ -62,6 +62,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
+      # The combinations with `embed-ui` embed the web app's build.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: falcon-server/ui/package-lock.json
+      - name: build the web app
+        working-directory: falcon-server/ui
+        run: npm ci && npm run build
       - name: every reachable feature combination
         run: cargo hack check --workspace --feature-powerset --no-dev-deps
 

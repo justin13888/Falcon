@@ -225,6 +225,8 @@ jobs:
           echo "GET /version: $body"
           jq -e --arg v "$VERSION" --arg r "$REVISION" \
             '.version == $v and .revision == $r' <<<"$body"
+          # The app, and not the stub of a build without `embed-ui`.
+          curl -fsS http://127.0.0.1:38123/ui | grep -F '/ui/assets/'
           docker exec falcon-smoke falcon config import /etc/falcon/settings.toml
           # The server polls its stored settings every 10 s.
           for _ in $(seq 30); do
@@ -334,11 +336,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the web app
+        working-directory: falcon-server/ui
+        run: npm ci && npm run build
       - name: Build
         env:
           TARGET: ${{ matrix.target }}
           FALCON_GIT_SHA: ${{ needs.meta.outputs.revision }}
-        run: cargo zigbuild --release --locked --bin falcon --target "$TARGET"
+        run: cargo zigbuild --release --locked --bin falcon --features falcon-server/embed-ui --target "$TARGET"
       - name: Verify and package
         env:
           TARGET: ${{ matrix.target }}

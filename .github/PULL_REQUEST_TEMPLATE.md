@@ -22,7 +22,7 @@ two years. End with `Closes #N` for the issue it delivers. -->
 <!-- The commands you actually ran and what they said. `mise run check` is
 the gate; add `mise run features:check` when you touched a feature flag,
 and the UI's `npm run check && npm test && npm run build` when you touched
-falcon-server/ui (the committed dist must be rebuilt). -->
+falcon-server/ui. -->
 
 ## Checklist
 
@@ -32,4 +32,4 @@ falcon-server/ui (the committed dist must be rebuilt). -->
 - [ ] A bug fix pushes a red test first, then the fix
 - [ ] Every decision this makes is an ADR in `adr/` (new, or superseding an old one)
 - [ ] A new dependency is argued against ADR 0031 (minimal dependencies, no unsafe code)
-- [ ] `falcon-server/ui/dist` rebuilt if the frontend changed
+- [ ] A screen of the web app that changed is covered in `falcon-server/ui/e2e`
