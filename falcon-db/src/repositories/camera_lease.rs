@@ -24,21 +24,39 @@ use crate::signals::Signal;
 ///
 /// PostgreSQL's is `clock_timestamp()`, not `now()`: a statement that waited
 /// for a row judges it by the time it got it, not by when it began.
+///
+/// `for_update!()` is likewise the clause that locks the rows a `SELECT`
+/// returns, in the order it returns them. SQLite has none and needs none:
+/// it has one writer at a time.
 macro_rules! on_clock {
     ($pool:expr, |$p:ident| $body:expr) => {
         match $pool.inner() {
             $crate::pool::Inner::Sqlite($p) => {
+                #[allow(unused_macros, reason = "not every body reads the clock")]
                 macro_rules! now {
                     () => {
                         "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
                     };
                 }
+                #[allow(unused_macros, reason = "not every body locks rows")]
+                macro_rules! for_update {
+                    () => {
+                        ""
+                    };
+                }
                 $body
             }
             $crate::pool::Inner::Postgres($p) => {
+                #[allow(unused_macros, reason = "not every body reads the clock")]
                 macro_rules! now {
                     () => {
                         "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)"
+                    };
+                }
+                #[allow(unused_macros, reason = "not every body locks rows")]
+                macro_rules! for_update {
+                    () => {
+                        " FOR UPDATE"
                     };
                 }
                 $body
@@ -204,10 +222,21 @@ impl CameraLeaseRepo for SqlxCameraLeaseRepo {
             .bind(FORGET_REPLICA_MS)
             .execute(&mut *tx)
             .await?;
+            // Locked in id order, as `acquire` does, so neither ever waits
+            // for the other while holding what it wants. An UPDATE alone
+            // locks rows in whatever order it finds them.
             let held = sqlx::query_scalar(concat!(
-                "UPDATE camera_leases SET expires_at = $1 + ",
+                "WITH mine AS MATERIALIZED (
+                     SELECT camera_id FROM camera_leases
+                     WHERE holder = $2 AND expires_at > ",
                 now!(),
-                " WHERE holder = $2 AND expires_at > ",
+                " ORDER BY camera_id",
+                for_update!(),
+                ")
+                 UPDATE camera_leases SET expires_at = $1 + ",
+                now!(),
+                " WHERE camera_id IN (SELECT camera_id FROM mine)
+                 AND holder = $2 AND expires_at > ",
                 now!(),
                 " RETURNING camera_id"
             ))
@@ -296,10 +325,19 @@ impl CameraLeaseRepo for SqlxCameraLeaseRepo {
     #[instrument(skip(self), fields(replica = %replica))]
     async fn leave(&self, replica: ReplicaId) -> Result<(), DbError> {
         let id = replica.to_string();
-        on_pool!(self.pool, |p| {
+        on_clock!(self.pool, |p| {
             let mut tx = p.begin().await?;
             for gone in [
-                "DELETE FROM camera_leases WHERE holder = $1",
+                // In id order, as in `heartbeat`.
+                concat!(
+                    "WITH mine AS MATERIALIZED (
+                         SELECT camera_id FROM camera_leases WHERE holder = $1
+                         ORDER BY camera_id",
+                    for_update!(),
+                    ")
+                     DELETE FROM camera_leases
+                     WHERE camera_id IN (SELECT camera_id FROM mine) AND holder = $1"
+                ),
                 "DELETE FROM replicas WHERE id = $1",
             ] {
                 sqlx::query(gone).bind(&id).execute(&mut *tx).await?;
