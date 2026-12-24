@@ -204,9 +204,11 @@ jobs:
 
   # CI itself (`mise run ci:test`, part of `mise run check`): actionlint
   # over every workflow, shellcheck over the CI scripts and the nextest
-  # setup script, the path-filter and slot cases, the setup script against a
-  # stub container CLI (.config/nextest/postgres-server_test.sh), and the
-  # issue forms against GitHub's form schema
+  # setup script, the path-filter and slot cases, the order `mise run check`
+  # gives its cargo tasks and the ops UI tasks
+  # (.github/ci/check_order_test.sh), the setup script against a stub
+  # container CLI (.config/nextest/postgres-server_test.sh), and the issue
+  # forms against GitHub's form schema
   # (`mise run templates:check`, also part of `mise run check`). Unfiltered:
   # it is seconds long, and a filter that wrongly skips this job would hide
   # its own defect. Only actionlint, shellcheck and pkl are installed; jq

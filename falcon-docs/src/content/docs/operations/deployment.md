@@ -507,7 +507,8 @@ not classify runs the Rust gates. A *slot* is a job keyed on a mise task
 whose subject has not landed: it passes with a notice until `mise.toml`
 defines the task, then runs it, installing only the tools that task names
 (`.github/ci/slot.sh`). `mise run ci:test` lints every workflow with
-actionlint and asserts the path-filter and slot cases.
+actionlint and asserts the path-filter and slot cases, and that `mise run
+check` compiles nothing while an ops UI task rewrites what cargo reads.
 
 `check` (PR tier; part of `mise run check`): `cargo fmt
 --all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
