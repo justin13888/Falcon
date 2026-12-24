@@ -62,9 +62,12 @@ embedded into the binary at cargo build time
 ([ops-ui](../server/ops-ui.md)), so a Svelte type error or a stale
 `ui/dist` ships in the release artifact exactly as a Rust error would. A
 gate that catches those only after a push is on the wrong side of the
-handoff. `ui:build` therefore carries the same committed-`dist` drift guard
-CI runs (`git add -N dist && git diff --exit-code -- dist`), which is what
-makes "rebuilt from source" a checkable claim rather than a convention.
+handoff. `ui:build` therefore fails on the same `dist` drift CI's guard
+does, changed, deleted or untracked files alike, which is what makes
+"rebuilt from source" a checkable claim rather than a convention. It and
+`ui:gen-api:check` look for drift without taking git's `index.lock`, unlike
+CI's `git add -N`: `check` runs them in parallel, and only one process at a
+time can hold it.
 
 ### Workspace lints (`Cargo.toml:114-137`)
 
