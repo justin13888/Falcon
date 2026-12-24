@@ -95,6 +95,10 @@ together. Safari plays HLS by itself.
 What a caller may not do is not offered, by the `permissions` of
 `GET /api/me`. The server refuses it all the same.
 
+The stream's review items carry no marks, neither the household's nor the
+caller's. One that is listed keeps the marks it has; one that is not is looked
+up under the queue's filter before it is shown, as it may have been reviewed.
+
 ### Screens
 
 | Path under `/ui` | Screen | Needs |

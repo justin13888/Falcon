@@ -170,6 +170,35 @@ test("review: marks outlast news of an item, which says nothing of them", async 
   api.emit({ kind: "review_item", ...next });
   await expect(page.getByRole("heading", { name: "bicycle" })).toBeVisible();
   await expect(cards).toHaveCount(2);
+
+  // Shown rather than missed when the server cannot say how it is marked.
+  const search = "GET /api/review/search";
+  api.refusals.set(search, [503, "the database is away"]);
+  api.emit({ kind: "review_item", ...reviewItem({ labels: ["bus"], ended_at: null }) });
+  await expect(page.getByRole("heading", { name: "bus" })).toBeVisible();
+  api.refusals.delete(search);
+
+  // News of an item that comes while the server is asked about it is not lost.
+  const brief = reviewItem({ labels: ["bird"], started_at: ago(30), ended_at: null });
+  api.review.push({ item: { ...brief } });
+  let asked = false;
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route("**/api/review/search?*", async (route) => {
+    asked = true;
+    await answered;
+    await route.continue();
+  });
+  api.emit({ kind: "review_item", ...brief });
+  await expect.poll(() => asked).toBe(true);
+  api.emit({ kind: "review_item", ...brief, labels: ["bird", "cat"], ended_at: ago(20) });
+  // Sent after it on the same stream, so shown after it was heard.
+  api.emit({ kind: "alert", ...notification({ title: "Heard" }) });
+  await expect(page.getByRole("link", { name: "Heard" })).toBeVisible();
+  answer();
+  await expect(page.getByRole("heading", { name: "bird, cat" })).toBeVisible();
 });
 
 test("review: an item's picture is shown once it is stored", async ({ page, api }) => {
