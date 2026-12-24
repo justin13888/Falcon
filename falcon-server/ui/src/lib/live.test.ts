@@ -3,7 +3,7 @@
 // records what it was given, and a stubbed API that numbers its tokens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_RESTARTS, freshVodUrl, playLive, playRecorded, renewalDelay, withToken } from "./live";
+import { MAX_RESTARTS, playLive, playRecorded, renewalDelay, withToken } from "./live";
 
 const ORIGIN = "https://nvr.example";
 const TOKEN_LIFE_MS = 600_000;
@@ -317,14 +317,5 @@ describe("playRecorded", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(video.src).toBe("/streams/cam/vod.m3u8?start=a&end=b&token=t2");
     expect(video.currentTime).toBe(300);
-  });
-});
-
-describe("freshVodUrl", () => {
-  it("replaces the token the timeline came with by one issued now", async () => {
-    const url = "/streams/cam/vod.m3u8?start=a&end=b&token=old";
-    await expect(freshVodUrl("cam", url)).resolves.toBe(url.replace("old", "t1"));
-    up = false;
-    await expect(freshVodUrl("cam", url)).rejects.toThrow("HTTP 503");
   });
 });

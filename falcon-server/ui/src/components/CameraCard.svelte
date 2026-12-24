@@ -1,34 +1,42 @@
 <script lang="ts">
-  // One camera tile: its muted, autoplaying live stream (lib/live.ts). A
-  // camera in a non-streaming state also shows why. All text renders through
-  // Svelte's escaping; there is no {@html} anywhere in this tree.
-  import { onMount } from "svelte";
-
-  import { playLive } from "../lib/live";
+  // One camera of the live grid: its substream, or once chosen its main
+  // stream across the whole grid. A camera that is not healthy says why.
+  import type { Camera } from "../lib/cameras";
   import { link } from "../lib/router";
-  import type { Camera } from "./CameraGrid.svelte";
+  import CameraState from "./CameraState.svelte";
+  import LiveVideo from "./LiveVideo.svelte";
 
-  let { camera }: { camera: Camera } = $props();
-
-  let video: HTMLVideoElement | undefined = $state();
-
-  onMount(() => (video ? playLive(video, camera.id) : undefined));
+  let { camera, chosen, onchoose }: { camera: Camera; chosen: boolean; onchoose: () => void } =
+    $props();
 </script>
 
-<div class="camera">
-  <!-- svelte-ignore a11y_media_has_caption -- live surveillance streams carry no captions -->
-  <video bind:this={video} muted autoplay playsinline controls></video>
-  <div class="meta">
-    <a class="name" href={`/ui/cameras/${camera.id}`} onclick={link}>{camera.name}</a>
-    <a class="dim" href={`/ui/playback/${camera.id}`} onclick={link}>playback</a>
-    <span class="state {camera.state.toLowerCase()}" title={camera.stateDetail ?? ""}>
-      {camera.state.toLowerCase()}
-    </span>
+<li class={chosen ? "camera chosen" : "camera"}>
+  <div class="frame">
+    {#key chosen}
+      <LiveVideo
+        cameraId={camera.id}
+        name={camera.name}
+        {...chosen ? { stream: "main" as const } : {}}
+      />
+    {/key}
+    <button
+      class="zoom"
+      aria-pressed={chosen}
+      aria-label={`Show ${camera.name} at full quality`}
+      onclick={onchoose}
+    ></button>
   </div>
-  {#if camera.state !== "HEALTHY" && camera.stateDetail}
-    <p class="detail dim">{camera.stateDetail}</p>
+  <div class="row meta">
+    <a class="name" href={`/ui/cameras/${camera.id}`} onclick={link}>{camera.name}</a>
+    <a href={`/ui/playback/${camera.id}`} onclick={link} aria-label={`Playback of ${camera.name}`}>
+      Playback
+    </a>
+    <span class="spread"><CameraState state={camera.state} /></span>
+  </div>
+  {#if camera.state !== "healthy" && camera.state_detail}
+    <p class="detail dim">{camera.state_detail}</p>
   {/if}
-</div>
+</li>
 
 <style>
   .camera {
@@ -36,49 +44,37 @@
     border-radius: 6px;
     overflow: hidden;
   }
-  video {
+  .chosen {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+  .frame {
+    position: relative;
+  }
+  .zoom,
+  .zoom:hover:enabled {
+    position: absolute;
+    inset: 0;
     width: 100%;
-    aspect-ratio: 16/9;
-    background: #000;
-    display: block;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    cursor: zoom-in;
+  }
+  .chosen .zoom {
+    cursor: zoom-out;
+  }
+  .zoom:focus-visible {
+    outline-offset: -3px;
   }
   .meta {
-    display: flex;
-    gap: 0.5rem;
-    padding: 0.45rem 0.6rem;
-    align-items: baseline;
+    padding: 0.5rem 0.7rem;
   }
   .name {
     font-weight: 600;
     color: var(--text);
-    text-decoration: none;
-  }
-  .name:hover {
-    color: var(--accent);
-  }
-  a.dim {
-    text-decoration: none;
-  }
-  a.dim:hover {
-    color: var(--accent);
-  }
-  .state {
-    margin-left: auto;
-  }
-  .state.healthy {
-    color: var(--ok);
-  }
-  .state.connecting,
-  .state.degraded {
-    color: var(--warn);
-  }
-  .state.unhealthy,
-  .state.disabled {
-    color: var(--bad);
   }
   .detail {
-    margin: 0;
-    padding: 0 0.6rem 0.5rem;
-    overflow-wrap: anywhere;
+    padding: 0 0.7rem 0.6rem;
   }
 </style>

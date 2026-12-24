@@ -1,0 +1,38 @@
+amends "Adr.pkl"
+
+id = 79
+title = "Make the web app installable, working only with its server"
+status = "accepted"
+date = "2026-12-24"
+context {
+  "The web app is to install on a phone or a desktop and look like an app there."
+  "What it shows is footage, names and faces, which a lost or shared device must not keep."
+  "An installed app that opens to the browser's own error page while the server is away reads as broken."
+}
+decision {
+  "The app has a web app manifest, raster and maskable icons, and a service worker with scope `/ui`."
+  "The worker caches the app's own files and its shell. It never handles `/api` or `/streams`, so nothing of the cameras is stored on the device or shown out of date."
+  "The shell is asked of the server first and taken from the cache only when that fails, as it carries the server's sign-in settings and the source offer. A build's files are taken from the cache first."
+  "A new build replaces the cache as soon as its worker installs. There is no prompt to update."
+  "The manifest and worker are written by hand and put together by `vite.config.ts`. No PWA package is added (record 31)."
+  "Notifications reach the app over the event stream while it is open. Web Push is left to a record of its own."
+}
+consequences {
+  "Browsers offer to install the app only over HTTPS or on localhost, as they require of service workers."
+  "Away from its server the app opens, says that it cannot reach it, and offers to try again."
+  "With the app closed, alerts arrive by the alert channels alone."
+  "The icons are drawn from one SVG by `npm run icons`, which needs a browser, and are committed."
+}
+alternatives {
+  new {
+    option = "Cache API answers and thumbnails for use offline"
+    rejectedBecause =
+      "It leaves footage on the device after sign-out and shows a state of the house that has passed."
+  }
+  new {
+    option = "`vite-plugin-pwa` with Workbox"
+    rejectedBecause = "It brings hundreds of packages for a worker of under a hundred lines."
+  }
+}
+issues { 50 }
+tags { "ui"; "pwa" }

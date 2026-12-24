@@ -1,0 +1,25 @@
+{
+  "id": "/ui",
+  "name": "Falcon",
+  "short_name": "Falcon",
+  "description": "Live view, playback and alerts of your cameras",
+  "start_url": "/ui",
+  "scope": "/ui",
+  "display": "standalone",
+  "background_color": "#101418",
+  "theme_color": "#1a2027",
+  "icons": [
+    { "src": "/ui/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/ui/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    {
+      "src": "/ui/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Review", "url": "/ui/review" },
+    { "name": "Notifications", "url": "/ui/notifications" }
+  ]
+}

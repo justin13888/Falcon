@@ -5,20 +5,11 @@
 
 import { derived, writable, type Readable } from "svelte/store";
 
+import type { components } from "../api/client";
 import { apiFetch, onUnauthorized } from "./auth";
 
-/** The caller as `GET /api/me` describes it (falcon-api `Me`). */
-export interface Me {
-  /** Absent for the development principal. */
-  id: string | null;
-  username: string;
-  role: "viewer" | "operator" | "admin";
-  /** What this credential may do. */
-  permissions: ("view" | "operate" | "admin")[];
-  all_cameras: boolean;
-  cameras: string[];
-  credential: "session" | "api_token" | "oidc" | "development";
-}
+/** The caller as `GET /api/me` describes it. */
+export type Me = components["schemas"]["Me"];
 
 const store = writable<Me | null>(null);
 
@@ -33,6 +24,12 @@ export const me: Readable<Me | null> = { subscribe: store.subscribe };
 export const isAdmin: Readable<boolean> = derived(
   me,
   ($me) => $me?.permissions.includes("admin") ?? false,
+);
+
+/** Whether the current user may acknowledge, bookmark and arm. */
+export const canOperate: Readable<boolean> = derived(
+  me,
+  ($me) => $me?.permissions.includes("operate") ?? false,
 );
 
 /** Refresh `me` once the auth store settles (App.svelte calls this). */

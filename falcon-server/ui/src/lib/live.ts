@@ -216,12 +216,6 @@ export function playLive(
   );
 }
 
-/** A VOD playlist's URL with a token issued now, to be opened outside the player. */
-export async function freshVodUrl(cameraId: string, vodUrl: string): Promise<string> {
-  const { token } = await streamToken(cameraId);
-  return withToken(vodUrl, token);
-}
-
 /** Play recorded footage from a VOD playlist's URL. `onGiveUp` hears of footage that cannot be. */
 export function playRecorded(
   video: HTMLVideoElement,

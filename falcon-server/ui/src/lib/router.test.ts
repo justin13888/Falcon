@@ -19,6 +19,21 @@ describe("matchRoute", () => {
     expect(matchRoute("/ui/faces")).toEqual({ view: "faces" });
   });
 
+  it("maps a camera's own pages, and the page that adds one", () => {
+    expect(matchRoute("/ui/cameras/new")).toEqual({ view: "camera-new" });
+    const of = { cameraId: "0193a" };
+    expect(matchRoute("/ui/cameras/0193a/zones")).toEqual({ view: "camera-zones", ...of });
+    expect(matchRoute("/ui/cameras/0193a/settings")).toEqual({ view: "camera-settings", ...of });
+    expect(matchRoute("/ui/cameras/0193a/zones/1")).toEqual({ view: "dashboard" });
+  });
+
+  it("maps the single pages", () => {
+    for (const view of ["review", "search", "exports", "alerts", "users", "system", "account"]) {
+      expect(matchRoute(`/ui/${view}`)).toEqual({ view });
+      expect(matchRoute(`/ui/${view}/x`)).toEqual({ view: "dashboard" });
+    }
+  });
+
   it("tolerates trailing slashes", () => {
     expect(matchRoute("/ui/cameras/")).toEqual({ view: "cameras" });
     expect(matchRoute("/ui/faces/")).toEqual({ view: "faces" });

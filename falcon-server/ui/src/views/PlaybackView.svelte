@@ -1,174 +1,177 @@
 <script lang="ts">
-  // Historical playback (ops-ui.md "Playback timeline", S72): the scrub bar
-  // is drawn from `playbackTimeline` (paged through the shared limit/offset
-  // policy, api/graphql.md D7), seeking loads the window's time-range VOD
-  // playlist (`vodPlaylistUrl` → /streams/{id}/vod.m3u8?start=&end=,
-  // stream/hls.md) into the same hls.js player the live grid uses, a seek
-  // into a hole shows a gap indicator — never an error — and range export is
-  // a URL the operator can open or copy, with a stream token issued as they
-  // do: the one the timeline came with lasts minutes. The 6 h
-  // `VOD_MAX_SPAN` is enforced client-side so the limit never surfaces as a
-  // server error mid-export.
+  // Recorded footage (ops-ui.md "Playback timeline"): the timeline of a
+  // window of at most 6 hours, the VOD playlist of that window in the player
+  // the live view uses, and exporting a part of it. A seek into a hole says
+  // so and goes on to the next footage.
   import { onMount, untrack } from "svelte";
 
-  import { gql } from "../lib/graphql";
-  import { freshVodUrl, playRecorded } from "../lib/live";
+  import ExportForm from "../components/ExportForm.svelte";
+  import Timeline, { type Thumbnail } from "../components/Timeline.svelte";
+  import { api, ok, type Schemas } from "../lib/api";
+  import { cameraName } from "../lib/cameras";
+  import { clock, toLocalInput } from "../lib/format";
+  import { playRecorded } from "../lib/live";
+  import { link } from "../lib/router";
+  import { Task } from "../lib/task.svelte";
   import {
-    computeGaps,
     instantForMediaOffset,
-    isValidVodRange,
     mediaOffsetForInstant,
     mergePages,
-    vodUrlForRange,
-    VOD_MAX_SPAN_MS,
-    type TimelineGap,
-    type TimelinePage,
+    type Preview,
     type TimelineSegment,
+    VOD_MAX_SPAN_MS,
   } from "../lib/timeline";
-  import Timeline from "../components/Timeline.svelte";
 
   let { cameraId, atMs = null }: { cameraId: string; atMs?: number | null } = $props();
 
-  /**
-   * When an event feed linked here with `?at=`, open a window centred on
-   * that instant instead of the last hour, and drop the playhead on it.
-   * Half an hour either side is wide enough to see context around the
-   * event and far short of the 6 h VOD span cap.
-   */
-  const AT_WINDOW_HALF_MS = 30 * 60 * 1000;
-
-  // Read once, deliberately. `at` seeds the initial window and playhead; it
-  // must not fight the window picker afterwards, so a later prop change is
-  // not meant to reset what the operator has since scrubbed to. `untrack`
-  // states that intent rather than leaving it to a lint suppression.
-  const seedAtMs = untrack(() => atMs);
-  const seedFrom = seedAtMs === null ? Date.now() - 60 * 60 * 1000 : seedAtMs - AT_WINDOW_HALF_MS;
-  const seedTo = seedAtMs === null ? Date.now() : seedAtMs + AT_WINDOW_HALF_MS;
-
+  const MINUTE = 60_000;
+  /** Context either side of the moment a link named. */
+  const AT_WINDOW_HALF_MS = 30 * MINUTE;
+  /** How much before that moment to start playing. */
+  const LEAD_MS = 3_000;
   const PAGE_LIMIT = 500;
-  /** 6 h at the fastest plausible cadence still fits well under this. */
-  const MAX_PAGES = 48;
+  /** 6 h of 1 s segments, the shortest there are. */
+  const MAX_PAGES = 44;
 
-  let cameraName = $state<string | null>(null);
-  let fromMs = $state(seedFrom);
-  let toMs = $state(seedTo);
-  let segments = $state<TimelineSegment[]>([]);
-  let gaps = $state<TimelineGap[]>([]);
-  let vodUrl = $state<string | null>(null);
-  let loading = $state(false);
-  let error = $state<string | null>(null);
+  // Read once: the link names where to start, and what has been scrubbed to
+  // since stands. App.svelte mounts a new view for a new link.
+  const seedAtMs = untrack(() => atMs);
+  const now = Date.now();
+  let fromMs = $state(seedAtMs === null ? now - 60 * MINUTE : seedAtMs - AT_WINDOW_HALF_MS);
+  let toMs = $state(seedAtMs === null ? now : Math.min(now, seedAtMs + AT_WINDOW_HALF_MS));
+  let fromInput = $state(untrack(() => toLocalInput(fromMs)));
+  let toInput = $state(untrack(() => toLocalInput(toMs)));
+
+  let segments = $state.raw<TimelineSegment[]>([]);
+  let activity = $state.raw<Schemas["ActivitySeries"] | null>(null);
+  let previews = $state.raw<Preview[]>([]);
+  let thumbnails = $state.raw<Thumbnail[]>([]);
+  let vodUrl: string | null = null;
+  let windowError = $state<string | null>(null);
   let gapNotice = $state<string | null>(null);
-  let playheadMs = $state<number | null>(seedAtMs);
+  let playheadMs = $state<number | null>(null);
   let selection = $state<{ fromMs: number; toMs: number } | null>(null);
-  let copied = $state(false);
-  let exportError = $state<string | null>(null);
   /** The player gave up on the footage; a seek starts it again. */
   let unplayable = $state(false);
-
-  // Window picker (datetime-local works in local time).
-  let fromInput = $state(toLocalInput(seedFrom));
-  let toInput = $state(toLocalInput(seedTo));
-  let windowError = $state<string | null>(null);
+  const loading = new Task();
 
   let video: HTMLVideoElement | undefined = $state();
   let stopPlayer: (() => void) | null = null;
+  /** Counts the windows asked for, so an answer about an earlier one is dropped. */
+  let asked = 0;
 
-  function toLocalInput(ms: number): string {
-    const d = new Date(ms);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
+  const params = (from: number, to: number) => ({
+    path: { camera_id: cameraId },
+    query: { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
+  });
 
-  interface TimelineResponse extends TimelinePage {
-    vodPlaylistUrl: string;
-  }
-
-  async function load(from: number, to: number): Promise<void> {
-    loading = true;
-    error = null;
+  async function load(from: number, to: number, seekTo: number | null): Promise<void> {
+    const mine = ++asked;
     gapNotice = null;
     selection = null;
     playheadMs = null;
-    try {
-      const pages: TimelinePage[] = [];
-      let url: string | null = null;
+    [activity, previews, thumbnails] = [null, [], []];
+    void decorate(from, to, mine);
+    await loading.run(async () => {
+      const pages: Schemas["PlaybackTimeline"][] = [];
       for (let page = 0; page < MAX_PAGES; page++) {
-        const data = await gql<{ playbackTimeline: TimelineResponse }>(
-          `query ($id: ID!, $from: DateTime!, $to: DateTime!, $limit: Int, $offset: Int) {
-            playbackTimeline(cameraId: $id, from: $from, to: $to, limit: $limit, offset: $offset) {
-              vodPlaylistUrl
-              hasMore
-              recordings { recordingId segments { startedAt durationSeconds } }
-            }
-          }`,
-          {
-            id: cameraId,
-            from: new Date(from).toISOString(),
-            to: new Date(to).toISOString(),
-            limit: PAGE_LIMIT,
-            offset: page * PAGE_LIMIT,
-          },
+        const { path, query } = params(from, to);
+        const next = await ok(
+          api.GET("/api/cameras/{camera_id}/timeline", {
+            params: { path, query: { ...query, limit: PAGE_LIMIT, offset: page * PAGE_LIMIT } },
+          }),
         );
-        pages.push(data.playbackTimeline);
-        url ??= data.playbackTimeline.vodPlaylistUrl;
-        if (!data.playbackTimeline.hasMore) break;
+        pages.push(next);
+        if (!next.has_more) break;
       }
-      fromMs = from;
-      toMs = to;
+      if (mine !== asked) return;
+      [fromMs, toMs] = [from, to];
       segments = mergePages(pages);
-      // Gaps are recomputed over the merged pages with the server's own
-      // tolerance (timeline.ts) — per-page server gaps would double-count
-      // page seams once more than one page is merged.
-      gaps = computeGaps(segments, from, to);
-      vodUrl = url;
+      vodUrl = pages[0]?.vod_playlist_url ?? null;
       attachPlayer();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
+      if (seekTo !== null && segments.length > 0) seek(seekTo);
+    });
+  }
+
+  /** What the timeline shows besides the footage, each part left out where it cannot be read. */
+  async function decorate(from: number, to: number, mine: number): Promise<void> {
+    const { path, query } = params(from, to);
+    const stills = (kind: Schemas["StillKind"]) =>
+      ok(
+        api.GET("/api/stills", {
+          params: {
+            query: {
+              camera_id: cameraId,
+              kind,
+              since: query.from,
+              until: query.to,
+              limit: PAGE_LIMIT,
+            },
+          },
+        }),
+      );
+    const [series, sheets, thumbs] = await Promise.allSettled([
+      ok(api.GET("/api/cameras/{camera_id}/activity", { params: { path, query } })),
+      stills("preview"),
+      stills("thumbnail"),
+    ]);
+    if (mine !== asked) return;
+    if (series.status === "fulfilled") activity = series.value;
+    if (sheets.status === "fulfilled") {
+      previews = sheets.value.flatMap(({ id, started_at, ended_at, tiles }) =>
+        tiles ? [{ id, startMs: Date.parse(started_at), endMs: Date.parse(ended_at), tiles }] : [],
+      );
+    }
+    if (thumbs.status === "fulfilled") {
+      thumbnails = thumbs.value.map(({ id, started_at, label }) => ({
+        id,
+        startMs: Date.parse(started_at),
+        label: label ?? null,
+      }));
     }
   }
 
-  function applyWindow() {
-    const from = Date.parse(fromInput);
-    const to = Date.parse(toInput);
-    if (Number.isNaN(from) || Number.isNaN(to) || from >= to) {
-      windowError = "invalid range: from must be before to";
-      return;
-    }
-    if (to - from > VOD_MAX_SPAN_MS) {
-      // The VOD route's pinned maximum span (stream/hls.md); a longer export
-      // is walked as consecutive in-bound windows instead.
-      windowError = "window exceeds the 6 hour VOD maximum span — narrow it";
-      return;
-    }
-    windowError = null;
-    void load(from, to);
-  }
-
-  function preset(minutes: number) {
-    const to = Date.now();
-    const from = to - minutes * 60 * 1000;
+  function show(from: number, to: number) {
     fromInput = toLocalInput(from);
     toInput = toLocalInput(to);
     windowError = null;
-    void load(from, to);
+    void load(from, to, null);
+  }
+
+  function applyWindow(event: SubmitEvent) {
+    event.preventDefault();
+    const [from, to] = [Date.parse(fromInput), Date.parse(toInput)];
+    if (!(from < to)) {
+      windowError = "The start must be before the end.";
+      return;
+    }
+    if (to - from > VOD_MAX_SPAN_MS) {
+      windowError = "At most 6 hours can be shown at once.";
+      return;
+    }
+    show(from, to);
+  }
+
+  /** The window as long as it is, moved by its own length. */
+  function shift(direction: 1 | -1) {
+    const span = (toMs - fromMs) * direction;
+    show(fromMs + span, toMs + span);
   }
 
   function attachPlayer() {
     if (!video || vodUrl === null) return;
     stopPlayer?.();
+    stopPlayer = null;
     unplayable = false;
+    if (segments.length === 0) return;
     stopPlayer = playRecorded(video, cameraId, vodUrl, () => (unplayable = true));
   }
 
   function seek(instantMs: number) {
-    if (!video) return;
+    if (!video || segments.length === 0) return;
     if (unplayable) attachPlayer();
     const { offsetSeconds, inGap } = mediaOffsetForInstant(segments, instantMs);
-    gapNotice = inGap
-      ? `no footage at ${new Date(instantMs).toLocaleTimeString()} — jumped to the next footage`
-      : null;
+    gapNotice = inGap ? `No footage at ${clock(instantMs)}; this is the nearest.` : null;
     video.currentTime = offsetSeconds;
     void video.play().catch(() => {
       /* autoplay policies may refuse; the operator presses play */
@@ -176,191 +179,88 @@
     playheadMs = inGap ? (instantForMediaOffset(segments, offsetSeconds) ?? instantMs) : instantMs;
   }
 
-  function onTimeUpdate() {
-    if (!video) return;
-    playheadMs = instantForMediaOffset(segments, video.currentTime);
-  }
-
-  const exportUrl = $derived(
-    selection !== null && vodUrl !== null && isValidVodRange(selection.fromMs, selection.toMs)
-      ? vodUrlForRange(vodUrl, selection.fromMs, selection.toMs)
-      : null,
-  );
-  const selectionTooLong = $derived(
-    selection !== null && selection.toMs - selection.fromMs > VOD_MAX_SPAN_MS,
-  );
-
-  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-  async function openExport() {
-    if (exportUrl === null) return;
-    exportError = null;
-    // Opened before the token is asked for: browsers block a tab opened
-    // once the click is over.
-    const tab = window.open("", "_blank");
-    if (tab === null) {
-      exportError = "the browser blocked the new tab";
-      return;
-    }
-    tab.opener = null;
-    try {
-      const url = await freshVodUrl(cameraId, exportUrl);
-      tab.location.replace(new URL(url, location.origin).toString());
-    } catch (e) {
-      tab.close();
-      exportError = message(e);
-    }
-  }
-
-  async function copyExportUrl() {
-    if (exportUrl === null) return;
-    exportError = null;
-    try {
-      const url = await freshVodUrl(cameraId, exportUrl);
-      await navigator.clipboard.writeText(new URL(url, location.origin).toString());
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-    } catch (e) {
-      exportError = message(e);
+  function ontimeupdate() {
+    if (video && segments.length > 0) {
+      playheadMs = instantForMediaOffset(segments, video.currentTime);
     }
   }
 
   onMount(() => {
-    void gql<{ camera: { name: string } | null }>("query ($id: ID!) { camera(id: $id) { name } }", {
-      id: cameraId,
-    })
-      .then((data) => (cameraName = data.camera?.name ?? null))
-      .catch(() => {});
-    void load(fromMs, toMs);
-    return () => stopPlayer?.();
+    void load(fromMs, toMs, seedAtMs === null ? null : seedAtMs - LEAD_MS);
+    return () => {
+      asked++;
+      stopPlayer?.();
+    };
   });
 </script>
 
-<section>
-  <h2>Playback <span class="dim">{cameraName ?? cameraId.slice(0, 8)}</span></h2>
+<div class="page">
+  <h1>Playback of {$cameraName(cameraId)}</h1>
+  <p><a href={`/ui/cameras/${cameraId}`} onclick={link}>See it live</a></p>
 
-  <div class="window">
-    <label>from <input type="datetime-local" bind:value={fromInput} /></label>
-    <label>to <input type="datetime-local" bind:value={toInput} /></label>
-    <button onclick={applyWindow} disabled={loading}>apply</button>
-    <span class="presets">
-      <button onclick={() => preset(15)} disabled={loading}>15 m</button>
-      <button onclick={() => preset(60)} disabled={loading}>1 h</button>
-      <button onclick={() => preset(360)} disabled={loading}>6 h</button>
-    </span>
-    {#if windowError !== null}<span class="error">{windowError}</span>{/if}
-  </div>
+  <form class="row" onsubmit={applyWindow}>
+    <label class="check">
+      From <input type="datetime-local" bind:value={fromInput} required />
+    </label>
+    <label class="check">
+      to <input type="datetime-local" bind:value={toInput} required />
+    </label>
+    <button disabled={loading.busy}>Show</button>
+    <button type="button" onclick={() => shift(-1)} disabled={loading.busy}>Earlier</button>
+    <button type="button" onclick={() => shift(1)} disabled={loading.busy}>Later</button>
+    {#each [{ label: "15 min", minutes: 15 }, { label: "1 h", minutes: 60 }, { label: "6 h", minutes: 360 }] as { label, minutes } (label)}
+      <button
+        type="button"
+        aria-label={`The last ${label}`}
+        onclick={() => show(Date.now() - minutes * MINUTE, Date.now())}
+        disabled={loading.busy}
+      >
+        {label}
+      </button>
+    {/each}
+  </form>
+  {#if windowError !== null}<p class="error" role="alert">{windowError}</p>{/if}
+  {#if loading.error !== null}<p class="error" role="alert">{loading.error}</p>{/if}
 
-  {#if error !== null}
-    <p class="error">{error}</p>
-  {:else}
-    <!-- svelte-ignore a11y_media_has_caption -- surveillance footage carries no captions -->
-    <video bind:this={video} controls playsinline ontimeupdate={onTimeUpdate}></video>
-    {#if unplayable}
-      <p class="error">this footage could not be loaded — seek to try again</p>
-    {/if}
-    {#if gapNotice !== null}
-      <p class="gap-notice">{gapNotice}</p>
-    {/if}
-    <Timeline
-      {fromMs}
-      {toMs}
-      {segments}
-      {gaps}
-      {playheadMs}
-      {selection}
-      onSeek={seek}
-      onSelect={(s) => (selection = s)}
-    />
-    {#if loading}
-      <p class="dim">loading timeline…</p>
-    {:else if segments.length === 0}
-      <p class="dim">no footage in this window — nothing was recorded then</p>
-    {/if}
-    {#if selection !== null}
-      <div class="export">
-        <span class="dim">
-          {new Date(selection.fromMs).toLocaleTimeString()} – {new Date(selection.toMs).toLocaleTimeString()}
-        </span>
-        {#if selectionTooLong}
-          <span class="error">selection exceeds the 6 hour VOD maximum span</span>
-        {:else if exportUrl !== null}
-          <button onclick={() => void openExport()}>open VOD playlist</button>
-          <button onclick={() => void copyExportUrl()}>{copied ? "copied" : "copy link"}</button>
-        {/if}
-        <button onclick={() => (selection = null)}>clear</button>
-        {#if exportError !== null}<span class="error">{exportError}</span>{/if}
-      </div>
-    {:else}
-      <p class="dim hint">click the bar to seek; drag to select a range for export</p>
-    {/if}
+  <!-- svelte-ignore a11y_media_has_caption -- surveillance footage carries no captions -->
+  <video
+    bind:this={video}
+    controls
+    playsinline
+    aria-label={`Footage of ${$cameraName(cameraId)}`}
+    {ontimeupdate}
+  ></video>
+  {#if unplayable}
+    <p class="error" role="alert">This footage could not be loaded. Seek to try again.</p>
   {/if}
-</section>
+  {#if gapNotice !== null}<p class="warn" role="status">{gapNotice}</p>{/if}
+  {#if loading.busy}
+    <p class="dim" role="status">Loading…</p>
+  {:else if segments.length === 0 && loading.error === null}
+    <p class="dim" role="status">Nothing was recorded in this window.</p>
+  {/if}
+
+  <Timeline
+    {fromMs}
+    {toMs}
+    {segments}
+    {activity}
+    {previews}
+    {thumbnails}
+    {playheadMs}
+    {selection}
+    onSeek={seek}
+    onSelect={(range) => (selection = range)}
+  />
+  <ExportForm {cameraId} {fromMs} {toMs} {playheadMs} bind:selection />
+</div>
 
 <style>
-  .window {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-    flex-wrap: wrap;
-    margin-bottom: 0.75rem;
-  }
-  .window label {
-    display: flex;
-    gap: 0.3rem;
-    align-items: center;
-    color: var(--dim);
-  }
-  input[type="datetime-local"] {
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--dim);
-    border-radius: 4px;
-    padding: 0.2rem 0.4rem;
-    font: inherit;
-  }
-  button {
-    background: none;
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    border-radius: 4px;
-    padding: 0.2rem 0.7rem;
-    font: inherit;
-    cursor: pointer;
-  }
-  button:hover:enabled {
-    background: var(--accent);
-    color: var(--bg);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .presets {
-    display: flex;
-    gap: 0.3rem;
-  }
   video {
     width: 100%;
     max-width: 64rem;
     aspect-ratio: 16/9;
     background: #000;
-    display: block;
     border-radius: 6px;
-    margin-bottom: 0.6rem;
-  }
-  .gap-notice {
-    color: var(--warn);
-    margin: 0 0 0.5rem;
-  }
-  .export {
-    display: flex;
-    gap: 0.7rem;
-    align-items: center;
-    margin-top: 0.5rem;
-    flex-wrap: wrap;
-  }
-  .hint {
-    margin-top: 0.4rem;
   }
 </style>
