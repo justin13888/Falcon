@@ -12,7 +12,7 @@ use crate::error::CvError;
 /// distant object needs some surroundings to be recognisable.
 const MIN_CROP: u32 = 96;
 
-pub(super) fn encode(image: &RgbImage, quality: u8) -> Result<Vec<u8>, CvError> {
+pub(in crate::analysis) fn encode(image: &RgbImage, quality: u8) -> Result<Vec<u8>, CvError> {
     let mut out = Vec::new();
     image.write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality))?;
     Ok(out)

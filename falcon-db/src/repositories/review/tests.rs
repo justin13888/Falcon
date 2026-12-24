@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use falcon_core::{FaceIdentityId, RecordingId};
+use falcon_core::{FaceIdentityId, FaceLabel, FaceSightingRow, RecordingId};
 use jiff::SignedDuration;
 use proptest::collection::vec;
 use proptest::option;
@@ -10,6 +10,7 @@ use proptest::test_runner::TestRunner;
 
 use super::*;
 use crate::repositories::face::{FaceRepo, SqlxFaceRepo};
+use crate::repositories::face_sighting::{FaceSightingRepo, SqlxFaceSightingRepo};
 use crate::repositories::user::{SqlxUserRepo, UserRepo, tests::user};
 use crate::testing::contract_tests;
 use crate::types::{FaceIdentity, FaceMatchRow};
@@ -457,6 +458,7 @@ async fn list_filters_and_orders_newest_first(pool: Pool) {
 const LABELS: [&str; 4] = ["car", "dog", "person", "O'Brien, 100%"];
 const ZONES: [&str; 3] = ["porch", "yard", "nowhere"];
 const SCORES: [f32; 4] = [0.3, 0.55, 0.7, 0.9];
+const SEEN: [FaceLabel; 3] = [FaceLabel::Unknown, FaceLabel::CantTell, FaceLabel::Known];
 const CAMERAS: usize = 3;
 const PEOPLE: usize = 3;
 const USERS: usize = 2;
@@ -471,6 +473,8 @@ struct Drawn {
     labels: BTreeMap<usize, Option<usize>>,
     zones: [bool; 2],
     faces: [bool; 2],
+    /// Of `SEEN`: known is on no item.
+    seen: [bool; 2],
     marks: [bool; 3],
     reviewed: [bool; USERS],
 }
@@ -484,6 +488,7 @@ struct Asked {
     min_score: Option<usize>,
     zones: Vec<usize>,
     people: Vec<usize>,
+    seen: Vec<usize>,
     severity: Option<bool>,
     marks: [Option<bool>; 3],
     reviewed: Option<bool>,
@@ -499,7 +504,7 @@ fn drawn() -> impl Strategy<Value = Drawn> {
         0..240_i64,
         any::<bool>(),
         proptest::collection::btree_map(0..3_usize, option::of(0..SCORES.len()), 1..4),
-        any::<([bool; 2], [bool; 2], [bool; 3], [bool; USERS])>(),
+        any::<([bool; 2], [bool; 2], [bool; 3], [bool; USERS], [bool; 2])>(),
     )
         .prop_map(|(camera, half_hours, alert, labels, rest)| Drawn {
             camera,
@@ -510,6 +515,7 @@ fn drawn() -> impl Strategy<Value = Drawn> {
             faces: rest.1,
             marks: rest.2,
             reviewed: rest.3,
+            seen: rest.4,
         })
 }
 
@@ -528,7 +534,12 @@ fn asked() -> impl Strategy<Value = Asked> {
         option::weighted(some, any::<bool>()),
         proptest::array::uniform3(option::weighted(0.2, any::<bool>())),
         option::weighted(some, any::<bool>()),
-        (0..=USERS, 1..8_u32, -840..=840_i32),
+        (
+            0..=USERS,
+            1..8_u32,
+            -840..=840_i32,
+            prop_oneof![2 => Just(Vec::new()), 1 => vec(0..SEEN.len(), 1..3)],
+        ),
     )
         .prop_map(|q| Asked {
             cameras: q.0,
@@ -544,6 +555,7 @@ fn asked() -> impl Strategy<Value = Asked> {
             viewer: q.10.0,
             page: q.10.1,
             offset: q.10.2,
+            seen: q.10.3,
         })
 }
 
@@ -571,6 +583,7 @@ impl Asked {
             && labelled
             && any_of(&self.zones, |z| d.zones.get(z) == Some(&true))
             && any_of(&self.people, |p| d.faces.get(p) == Some(&true))
+            && any_of(&self.seen, |l| d.seen.get(l) == Some(&true))
             && self.severity.is_none_or(|alert| alert == d.alert)
             && self
                 .marks
@@ -600,6 +613,7 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
     for u in &users {
         SqlxUserRepo::new(pool.clone()).create(u).await.unwrap();
     }
+    let sightings = SqlxFaceSightingRepo::new(pool.clone());
     let faces = SqlxFaceRepo::new(pool.clone());
     let people: [FaceIdentityId; PEOPLE] = std::array::from_fn(|_| FaceIdentityId::new());
     for id in people {
@@ -615,6 +629,8 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
             .unwrap();
     }
 
+    // One face of each label, which stays in view from item to item.
+    let in_view = SEEN.map(|_| falcon_core::FaceSightingId::new());
     let mut stored: Vec<(ReviewItemRow, &Drawn)> = Vec::new();
     for d in &world {
         let camera = cameras[d.camera];
@@ -668,6 +684,23 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
                 .await
                 .unwrap();
         }
+        for ((label, id), _) in SEEN.iter().zip(&in_view).zip(d.seen).filter(|(_, s)| *s) {
+            sightings
+                .record(&FaceSightingRow {
+                    id: *id,
+                    camera_id: camera,
+                    recording_id: None,
+                    segment_id: None,
+                    review_item_id: Some(row.id),
+                    occurred_at: row.started_at,
+                    label: *label,
+                    identity_id: None,
+                    confidence: 0.8,
+                    bbox: [0.0; 4],
+                })
+                .await
+                .unwrap();
+        }
         stored.push((row, d));
     }
     stored.sort_by_key(|(row, _)| std::cmp::Reverse((row.started_at, row.id.to_string())));
@@ -686,6 +719,7 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
             min_score: q.min_score.map(|i| SCORES[i]),
             zones: q.zones.iter().map(|i| ZONES[*i].into()).collect(),
             identities: q.people.iter().map(|i| people[*i]).collect(),
+            faces: q.seen.iter().map(|i| SEEN[*i]).collect(),
             severity: q.severity.map(|alert| {
                 if alert {
                     ReviewSeverity::Alert

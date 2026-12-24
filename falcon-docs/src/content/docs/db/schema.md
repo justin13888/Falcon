@@ -562,6 +562,20 @@ lets a rule answer to system faults. `alert_rules` gains `triggers_json`
 every row of `face_enrollments`: their embeddings were made without
 alignment. Identities and `face_matches` stay.
 
+### Migration 0029 — face sightings
+
+`0029_face_sightings.sql` (adr/0074, [cv/face](../cv/face.md)) adds
+`face_sightings`, one row per tracked person who showed a face, with `label`
+(`known`, `unknown`, `cant_tell`) and an `identity_id` set only when known;
+deleting an identity resets its sightings to `cant_tell`. It holds no
+biometrics. `face_sighting_items` links a sighting to every review item its
+person was in view during. `review_item_id` is only the one open when the face
+was first seen: `NULL` if none was, and it stays `NULL` when a later item is
+linked.
+`unassigned_faces` holds the faces kept to enroll people from:
+`embedding` and `thumbnail` are sealed under the camera's data key, and rows
+expire.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -584,6 +598,8 @@ alignment. Identities and `face_matches` stay.
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
+| `face_sightings`, `face_sighting_items` | **no FKs at all** (an item's row may be written after the link) | sightings survive |
+| `unassigned_faces.camera_id` → `cameras` | `ON DELETE CASCADE` | kept faces go |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
 | `camera_group_members.camera_id` → `cameras`, `.group_id` → `camera_groups` | `ON DELETE CASCADE` | the membership goes with either; the group stays |

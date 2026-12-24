@@ -28,9 +28,6 @@ use tokio_util::sync::CancellationToken;
 /// seconds of a 15 fps substream. Ingest never waits on it.
 const ANALYSIS_FEED_CAPACITY: usize = 64;
 
-/// Face attempts per tracked person before giving up on it.
-const MAX_FACE_ATTEMPTS: u32 = 5;
-
 /// How often the analysis pipeline's deferred detection and face rows are
 /// retried: the cadence of the other deferred-write queues.
 const DEFERRED_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -197,7 +194,6 @@ impl AnalysisRig {
             tracker: tracker_config(&self.detection),
             event_debounce: self.detection.event_debounce,
             faces: self.faces.clone().filter(|_| cfg.face_enabled),
-            max_face_attempts: MAX_FACE_ATTEMPTS,
             decode_failure_threshold: self.detection.decode_failure_threshold,
             motion: AnalysisMotion::new(cfg.motion_source, device),
             masks: cfg.masks.clone(),

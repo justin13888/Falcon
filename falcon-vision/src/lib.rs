@@ -32,10 +32,11 @@ mod scheduler;
 pub use analysis::{
     AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
     CameraAnalyzer, CameraAnalyzerConfig, DeviceMotion, DeviceMotionConfig, DeviceVerdict,
-    FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
-    InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
-    RegionTargets, ReviewFootage, ReviewGrouper, SeenObject, SheddingConfig, SubstreamDecoder,
-    Track, TrackEvent, Tracker, TrackerConfig, YuvFrame, ZoneEvaluator, keyframe_jpeg,
+    FaceRules, FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome,
+    InferenceScheduler, InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector,
+    PixelRect, RegionCrop, RegionTargets, ReviewFootage, ReviewGrouper, SeenObject, SheddingConfig,
+    SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame, ZoneEvaluator,
+    keyframe_jpeg,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,
@@ -49,11 +50,11 @@ pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use enroll::{EnrollError, FaceEnroller};
 pub use error::CvError;
 pub use face::{
-    FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher,
+    FaceDetection, FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatch, FaceMatcher, FaceVerdict,
     StubFaceDetector, StubFaceEmbedder, cosine_similarity,
 };
 pub use face_align::align_face;
-pub use matcher::CosineFaceMatcher;
+pub use matcher::{CosineFaceMatcher, MatchRules};
 pub use model_store::{ModelHandle, ModelStore};
 pub use motion::onvif::{
     OnvifBackedGate, OnvifMotionFanout, OnvifMotionGate, OnvifMotionSink, OnvifMotionSource,

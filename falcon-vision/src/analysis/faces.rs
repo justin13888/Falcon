@@ -1,16 +1,49 @@
 //! Faces on tracked people only (adr/0011-cpu-only-analysis.pkl): the face
 //! detector runs on a confirmed `person` track's crop, never the whole
 //! frame, so a scene without people costs no face inference at all.
+//!
+//! That a face is there is always recorded; whose it is only when several
+//! usable frames agree (adr/0074).
+
+mod tally;
+mod worker;
 
 use std::sync::Arc;
 
+use falcon_core::FaceMemory;
 use image::DynamicImage;
 use tracing::debug;
 
+pub(super) use self::worker::{FaceWatch, Moment};
 use super::frame::{PixelRect, YuvFrame};
 use crate::detector::BoundingBox;
-use crate::face::{FaceDetector, FaceEmbedder, FaceMatch, FaceMatcher};
+use crate::error::CvError;
+use crate::face::{FaceDetector, FaceEmbedder, FaceEmbedding, FaceMatcher, FaceVerdict};
 use crate::face_align::align_face;
+
+/// What a face must be like to be recognised by, and how often (adr/0074).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaceRules {
+    /// Least length of the face's shorter side, in frame pixels.
+    pub min_size: f32,
+    /// Least sharpness of the aligned face: the variance of its Laplacian.
+    pub min_sharpness: f32,
+    /// Least confidence of the detector that it is a face.
+    pub min_confidence: f32,
+    /// Frames that must agree on whose it is.
+    pub match_frames: u32,
+}
+
+impl Default for FaceRules {
+    fn default() -> Self {
+        Self {
+            min_size: 40.0,
+            min_sharpness: 30.0,
+            min_confidence: 0.65,
+            match_frames: 3,
+        }
+    }
+}
 
 /// The face stack run on tracked people.
 #[derive(Clone)]
@@ -18,6 +51,9 @@ pub struct FaceStack {
     pub detector: Arc<dyn FaceDetector>,
     pub embedder: Arc<dyn FaceEmbedder>,
     pub matcher: Arc<dyn FaceMatcher>,
+    pub rules: FaceRules,
+    /// Where the faces of people not recognised are kept; `None` keeps none.
+    pub memory: Option<Arc<dyn FaceMemory>>,
 }
 
 impl std::fmt::Debug for FaceStack {
@@ -25,8 +61,20 @@ impl std::fmt::Debug for FaceStack {
         f.debug_struct("FaceStack")
             .field("detector", &self.detector.name())
             .field("embedder", &self.embedder.name())
+            .field("rules", &self.rules)
             .finish_non_exhaustive()
     }
+}
+
+/// A face found on a person.
+struct SeenFace {
+    /// In frame pixels.
+    bbox: BoundingBox,
+    confidence: f32,
+    /// How good a view it is, to rank one person's by.
+    quality: f32,
+    /// The aligned crop, when the face can be recognised by it.
+    usable: Option<DynamicImage>,
 }
 
 /// The pixel rectangle a box covers, at least one pixel each way.
@@ -40,16 +88,10 @@ fn rect_of(b: &BoundingBox) -> PixelRect {
 }
 
 impl FaceStack {
-    /// Detect the most confident face inside `person` (a box in `frame`),
-    /// align and embed it, and match it against the gallery. Returns the
-    /// match and the face's box in frame coordinates. Failures, a face that
-    /// cannot be aligned among them, are logged and count as no match: the
-    /// caller retries on a later frame.
-    pub(crate) async fn match_person(
-        &self,
-        frame: &YuvFrame,
-        person: &BoundingBox,
-    ) -> Option<(FaceMatch, BoundingBox)> {
+    /// The most confident face inside `person` (a box in `frame`). A failed
+    /// detection is logged and finds none: the caller looks again on a later
+    /// frame.
+    async fn find(&self, frame: &YuvFrame, person: &BoundingBox) -> Option<SeenFace> {
         let rect = rect_of(person);
         let crop = DynamicImage::ImageRgb8(frame.crop_rgb(rect));
         let found = match self.detector.detect_faces(crop.clone()).await {
@@ -62,31 +104,69 @@ impl FaceStack {
         let face = found
             .into_iter()
             .max_by(|a, b| a.confidence.total_cmp(&b.confidence))?;
-        let Some(aligned) = face.landmarks.and_then(|l| align_face(&crop, &l)) else {
-            debug!("a face has no landmarks to align it by; not matched");
-            return None;
+        let size = (face.bbox.xmax - face.bbox.xmin).min(face.bbox.ymax - face.bbox.ymin);
+        // Written to refuse NaN too.
+        let promising = size >= self.rules.min_size && face.confidence >= self.rules.min_confidence;
+        let usable = face
+            .landmarks
+            .filter(|_| promising)
+            .and_then(|landmarks| align_face(&crop, &landmarks))
+            .filter(|aligned| sharpness(aligned) >= self.rules.min_sharpness);
+        Some(SeenFace {
+            bbox: BoundingBox {
+                xmin: face.bbox.xmin + rect.x as f32,
+                ymin: face.bbox.ymin + rect.y as f32,
+                xmax: face.bbox.xmax + rect.x as f32,
+                ymax: face.bbox.ymax + rect.y as f32,
+            },
+            confidence: face.confidence,
+            quality: face.confidence * size,
+            usable,
+        })
+    }
+
+    /// Embed an aligned face and compare it with everyone enrolled.
+    async fn judge(&self, aligned: DynamicImage) -> Result<(FaceEmbedding, FaceVerdict), CvError> {
+        let embedding = self.embedder.embed(aligned).await?;
+        let verdict = self.matcher.match_face(&embedding).await?;
+        Ok((embedding, verdict))
+    }
+}
+
+/// How sharp `image` is: the variance of its Laplacian over the luma, which
+/// blur lowers. Only images of one size compare.
+fn sharpness(image: &DynamicImage) -> f32 {
+    let luma = image.to_luma8();
+    let row_len = luma.width() as usize;
+    if row_len < 3 {
+        return 0.0;
+    }
+    let rows: Vec<&[u8]> = luma.as_raw().chunks_exact(row_len).collect();
+    let (mut n, mut sum, mut squares) = (0.0f64, 0.0f64, 0.0f64);
+    for window in rows.windows(3) {
+        let [above, row, below] = window else {
+            continue;
         };
-        let matched = match self.embedder.embed(aligned).await {
-            Ok(embedding) => self.matcher.match_face(&embedding).await,
-            Err(e) => Err(e),
-        };
-        match matched {
-            Ok(Some(m)) => Some((
-                m,
-                BoundingBox {
-                    xmin: face.bbox.xmin + rect.x as f32,
-                    ymin: face.bbox.ymin + rect.y as f32,
-                    xmax: face.bbox.xmax + rect.x as f32,
-                    ymax: face.bbox.ymax + rect.y as f32,
-                },
-            )),
-            Ok(None) => None,
-            Err(e) => {
-                debug!(error = %e, "face embedding or matching failed");
-                None
-            }
+        for ((beside, up), down) in row
+            .windows(3)
+            .zip(above.iter().skip(1))
+            .zip(below.iter().skip(1))
+        {
+            let [left, centre, right] = beside else {
+                continue;
+            };
+            let around = i32::from(*left) + i32::from(*right) + i32::from(*up) + i32::from(*down);
+            let edge = f64::from(around - 4 * i32::from(*centre));
+            n += 1.0;
+            sum += edge;
+            squares += edge * edge;
         }
     }
+    if n == 0.0 {
+        return 0.0;
+    }
+    let mean = sum / n;
+    (squares / n - mean * mean) as f32
 }
 
 #[cfg(test)]
@@ -97,6 +177,13 @@ mod tests {
     use super::*;
     use crate::face::{
         FaceDetection, MockFaceEmbedder, MockFaceMatcher, StubFaceDetector, StubFaceEmbedder,
+    };
+
+    const LENIENT: FaceRules = FaceRules {
+        min_size: 0.0,
+        min_sharpness: 0.0,
+        min_confidence: 0.0,
+        match_frames: 1,
     };
 
     const LANDMARKS: [[f32; 2]; 5] = [
@@ -153,34 +240,107 @@ mod tests {
             .once()
             .returning(|_| Ok(vec![1.0]));
         let mut matcher = MockFaceMatcher::new();
-        matcher.expect_match_face().once().returning(|_| {
-            Ok(Some(FaceMatch {
-                identity_id: falcon_core::FaceIdentityId::new(),
-                enrollment_id: falcon_core::FaceEnrollmentId::new(),
-                similarity: 0.9,
-            }))
-        });
+        matcher
+            .expect_match_face()
+            .once()
+            .returning(|_| Ok(FaceVerdict::Stranger));
         let stack = FaceStack {
             detector: detector(Some(LANDMARKS)),
             embedder: Arc::new(embedder),
             matcher: Arc::new(matcher),
+            rules: LENIENT,
+            memory: None,
         };
-        let (_, bbox) = stack.match_person(&frame, &person).await.unwrap();
-        assert_eq!(bbox.as_array(), [70.0, 40.0, 110.0, 85.0]);
+        let face = stack.find(&frame, &person).await.unwrap();
+        assert_eq!(face.bbox.as_array(), [70.0, 40.0, 110.0, 85.0]);
+        let judged = stack.judge(face.usable.unwrap()).await.unwrap();
+        assert_eq!(judged, (vec![1.0], FaceVerdict::Stranger));
     }
 
-    /// The gallery holds aligned embeddings only: a face that cannot be
-    /// aligned is not compared with it.
+    /// adr/0074: a face too small, blurred or doubtful, or one that cannot be
+    /// aligned, is found all the same, with nothing to recognise it by.
     #[tokio::test]
-    async fn a_face_without_landmarks_is_never_matched() {
+    async fn a_poor_view_is_found_but_not_usable() {
         let (frame, person) = scene();
-        let mut matcher = MockFaceMatcher::new();
-        matcher.expect_match_face().never();
-        let stack = FaceStack {
-            detector: detector(None),
-            embedder: Arc::new(StubFaceEmbedder::one_hot(4, 0)),
-            matcher: Arc::new(matcher),
-        };
-        assert!(stack.match_person(&frame, &person).await.is_none());
+        let sharp = sharpness(
+            &align_face(
+                &DynamicImage::ImageRgb8(frame.crop_rgb(rect_of(&person))),
+                &LANDMARKS,
+            )
+            .unwrap(),
+        );
+        // The face is 40 by 45 pixels, found with confidence 0.9.
+        for (landmarks, rules, usable) in [
+            (Some(LANDMARKS), LENIENT, true),
+            (None, LENIENT, false),
+            (Some([[20.0, 20.0]; 5]), LENIENT, false),
+            (
+                Some(LANDMARKS),
+                FaceRules {
+                    min_size: 40.0,
+                    ..LENIENT
+                },
+                true,
+            ),
+            (
+                Some(LANDMARKS),
+                FaceRules {
+                    min_size: 41.0,
+                    ..LENIENT
+                },
+                false,
+            ),
+            (
+                Some(LANDMARKS),
+                FaceRules {
+                    min_confidence: 0.95,
+                    ..LENIENT
+                },
+                false,
+            ),
+            (
+                Some(LANDMARKS),
+                FaceRules {
+                    min_sharpness: sharp,
+                    ..LENIENT
+                },
+                true,
+            ),
+            (
+                Some(LANDMARKS),
+                FaceRules {
+                    min_sharpness: sharp + 1.0,
+                    ..LENIENT
+                },
+                false,
+            ),
+        ] {
+            let stack = FaceStack {
+                detector: detector(landmarks),
+                embedder: Arc::new(StubFaceEmbedder::zeros(4)),
+                matcher: Arc::new(MockFaceMatcher::new()),
+                rules,
+                memory: None,
+            };
+            let face = stack.find(&frame, &person).await.unwrap();
+            assert_eq!(face.usable.is_some(), usable, "{landmarks:?} {rules:?}");
+        }
+    }
+
+    /// Blur lowers sharpness, and a flat image has none.
+    #[test]
+    fn blur_lowers_sharpness() {
+        let checks = DynamicImage::ImageRgb8(image::RgbImage::from_fn(112, 112, |x, y| {
+            image::Rgb([if (x / 8 + y / 8) % 2 == 0 { 40 } else { 200 }; 3])
+        }));
+        let measured = [
+            sharpness(&checks),
+            sharpness(&checks.blur(1.0)),
+            sharpness(&checks.blur(3.0)),
+        ];
+        assert!(measured.is_sorted_by(|a, b| a > b), "{measured:?}");
+        for side in [1, 2, 112] {
+            assert_eq!(sharpness(&DynamicImage::new_luma8(side, side)), 0.0);
+        }
     }
 }

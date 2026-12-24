@@ -35,7 +35,7 @@ model be swapped in the composition root.
 |---|---|
 | `FaceDetector::detect_faces(image)` (`face.rs:26`) | all faces above the impl's confidence threshold, bboxes in source px |
 | `FaceEmbedder::embed(face_crop)` (`face.rs:33`) | embedding for an aligned face crop (D4); `dimension()` pins the vector length |
-| `FaceMatcher::match_face(&[f32])` (`face.rs:51`) | best enrolled match above threshold, else `None`; `refresh()` reloads the index from the DB |
+| `FaceMatcher::match_face(&[f32])` (`face.rs:51`) | a `FaceVerdict`: `Match` (one person clearly leads), `Stranger` (like nobody enrolled) or `Unsure`; `refresh()` reloads the index from the DB |
 
 Mocks are generated for all three under the `mocks` feature.
 
@@ -54,10 +54,11 @@ An in-memory index mirroring the `face_enrollments` table
 - The index is `Arc<ArcSwap<Vec<IndexEntry>>>` (`matcher.rs:19`); each entry
   holds `identity_id`, `enrollment_id`, `embedding`.
 - `match_face` loads the current index snapshot lock-free and linearly scans
-  every enrollment, keeping the best similarity that clears `threshold`
-  (`matcher.rs:56`). Threshold comes from the `face.match_threshold` config
-  key, default 0.55 (`falcon-core/src/config.rs:349`,
-  `falcon-server/src/wiring.rs:77`).
+  every enrollment for each person's best similarity. The verdict is `Match`
+  when the best person reaches `face.match_threshold` (0.55) and leads the
+  next-best person by `face.match_margin` (0.1), `Stranger` when nobody
+  reaches `face.unknown_threshold` (0.3), and `Unsure` otherwise. It is an
+  open-set search: a face may be nobody's.
 - `refresh()` re-reads **all** enrollments via `FaceRepo::list_enrollments`
   and atomically swaps in the new index (`matcher.rs:79`). It is cheap
   (one query + one allocation), idempotent, and safe to call concurrently
@@ -70,6 +71,39 @@ right after they commit, so a just-enrolled face is matchable, and a
 just-deleted one is not, without a restart. The timer is a safety net for
 database edits that bypass the API; [server/wiring.md](../server/wiring.md)
 runs it.
+
+### Seen, then named (`analysis/faces.rs`, adr/0074)
+
+That a face is there matters more than whose it is. The first time a tracked
+person shows a face, a **sighting** is stored and `face_seen` is published,
+however poor the view. Its label says what is known of whose it is:
+
+| Label | When |
+|---|---|
+| `cant_tell` | at first, and for good unless enough frames agree |
+| `known` | `face.match_frames` (3) usable frames named one person, and none said otherwise |
+| `unknown` | as many were like nobody enrolled, and none named anyone |
+
+- A frame is **usable** when the face's shorter side is at least
+  `face.min_face_size` pixels, its aligned crop is at least
+  `face.min_sharpness` sharp (the variance of its Laplacian), and the
+  detector is at least `face.recognition_confidence` sure of it.
+- One frame that contradicts the others ends it at `cant_tell`, as do three
+  times `match_frames` usable frames without a result. The label changes at
+  most once, with a second `face_seen` of the same `id`.
+- Each camera's recognition is a task of its own, offered a frame only while
+  idle (`faces/worker.rs`). Detections, review items and alerts never wait
+  for it and never depend on its answer. If it fails it is restarted.
+- `GET /api/faces/sightings` lists sightings, and `GET /api/review/search`
+  finds review items by label (`face=unknown`). No label says whether
+  somebody is welcome.
+- Somebody who stays in view keeps their one sighting. It is linked to every
+  review item that opens meanwhile, so a loitering alert is found by the face
+  seen before it.
+
+The tests prove these rules on fixed embeddings. They say nothing about how
+often a real camera names the right person: treat a name as a hint, and
+raise `match_margin`, `min_sharpness` or `match_frames` if wrong ones appear.
 
 ### Alignment (`face_align.rs`)
 
@@ -107,6 +141,34 @@ then nothing is stored. Only embeddings are stored, never the photos. With
 Pick sharp, frontal photos of the person alone, a few of them in different
 light. Upgrading past migration 0028 drops every earlier enrollment:
 identities remain, but each person must be enrolled again to be recognised.
+
+### Enrolling from a sighting (adr/0074)
+
+With `face.memory_enabled` set, **off by default**, Falcon keeps the best
+usable face of each person it did not recognise, so an administrator can
+enroll them from it. These are people who never agreed to it: check what the
+law where you are asks before turning it on.
+
+- Kept are the embedding and the aligned 112x112 crop, both encrypted under
+  the camera's data key even with footage encryption off. Without a readable
+  master key nothing is kept, and the log says so.
+- Faces expire after `face.memory_retention` (7 days), and the oldest go
+  beyond `face.memory_max_faces` (500). Turning the memory off or removing
+  the camera deletes them. A database snapshot holds the encrypted faces for
+  as long as the snapshot is kept.
+- Only administrators reach them:
+
+| Operation | Does |
+|---|---|
+| `GET /api/faces/unassigned` | lists kept faces, alike ones grouped (at `face.match_threshold`, a suggestion) |
+| `GET /api/faces/unassigned/{face_id}/image` | the crop, `image/jpeg` |
+| `POST /api/faces/unassigned/enrollments` | enrolls 1 to 10 `face_ids` under a new `name` or an `identity_id` |
+| `DELETE /api/faces/unassigned/{face_id}` | forgets one |
+
+Enrolling moves the stored embeddings to the identity in one transaction and
+refreshes the matcher; no model runs, so live analysis is not held up.
+Removing an enrollment takes effect as promptly. Sightings already recorded
+keep their label.
 
 ### `OrtArcFaceEmbedder` (`ort_arcface.rs:38`)
 
@@ -234,7 +296,8 @@ config — same posture as the YOLO detector, [detection.md](detection.md) A1).
 - **A2** — All stored enrollments were produced by the same embedder and
   normalization as live traffic. Changing the embedder model, its
   normalization or the alignment invalidates stored embeddings; no photo is
-  kept, so everyone must be enrolled again.
+  kept, so everyone must be enrolled again, and unassigned faces kept from
+  before must be deleted, not assigned.
 - **A3** — The matcher's DB mirror may lag mutations by at most one refresh
   interval; a just-enrolled face missing for seconds is acceptable, missing
   until restart is not (hence the freshness contract). The mutation-triggered

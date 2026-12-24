@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
+use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
 use crate::stills::MediaStills;
@@ -147,12 +148,18 @@ impl Generation {
             .check()
             .map_err(|e| eyre::eyre!("invalid runtime settings: {e}"))?;
         let decoder = wire_vision::keyframe_decoder();
+        let face_memory = SealedFaces::new(
+            repos.unassigned_faces.clone(),
+            crate::keys::envelope(config, repos),
+            clock.clone(),
+            &settings.face,
+        );
         let wire_models::Models {
             object_detector,
             faces,
             face_matcher,
             face_enroller,
-        } = wire_models::select(settings, repos).await?;
+        } = wire_models::select(settings, repos, &face_memory).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
         let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
@@ -247,6 +254,7 @@ impl Generation {
         }
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
+        handles.push(face_memory.spawn_sweep(scope));
 
         // Cameras: the reconciler starts every stored camera. One that
         // cannot be built is marked unhealthy and does not hold up boot.
@@ -267,6 +275,7 @@ impl Generation {
             hls_registry,
             face_matcher,
             face_enroller,
+            face_memory,
             camera_registry: &registry,
             camera_lifecycle: Arc::new(ReconcilerLifecycle(reconciler)),
             settings_lifecycle: Arc::new(ReloadLifecycle(reloads.clone())),
@@ -308,3 +317,6 @@ impl Generation {
         handles
     }
 }
+
+#[cfg(test)]
+mod tests;

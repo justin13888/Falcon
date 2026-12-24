@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use falcon_core::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+    UnassignedFaceId,
 };
 use jiff::Timestamp;
 use tracing::instrument;
@@ -28,18 +29,23 @@ pub trait FaceRepo: Send + Sync + 'static {
         name: String,
         description: Option<String>,
     ) -> Result<(), DbError>;
+    /// Delete the identity with its enrollments and matches. That its face
+    /// was seen stays on record, without saying whose (adr/0074).
     async fn delete_identity(&self, id: FaceIdentityId) -> Result<(), DbError>;
     async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, DbError>;
     async fn list_identities(&self, limit: u32, offset: u32) -> Result<Vec<FaceIdentity>, DbError>;
 
     // Enrollments
     /// Insert `enrollments`, and with `create` the identity they belong to,
+    /// and delete the kept faces `used` they were made of (adr/0074),
     /// atomically. A taken name is `Conflict`; an identity that does not
-    /// exist is `NotFound("face_identity")`.
+    /// exist is `NotFound("face_identity")`, a kept face that is gone
+    /// `NotFound("unassigned_face")`.
     async fn enroll<'a>(
         &self,
         create: Option<&'a FaceIdentity>,
         enrollments: &[FaceEnrollment],
+        used: &[UnassignedFaceId],
     ) -> Result<(), DbError>;
     async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError>;
     async fn delete_enrollment(&self, id: FaceEnrollmentId) -> Result<(), DbError>;
@@ -145,13 +151,21 @@ impl FaceRepo for SqlxFaceRepo {
 
     #[instrument(skip(self), fields(identity_id = %id))]
     async fn delete_identity(&self, id: FaceIdentityId) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
-            "DELETE FROM face_identities WHERE id = $1"
-        )
-        .bind(id.to_string())
-        .execute(p)
-        .await?
-        .rows_affected());
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            sqlx::query("DELETE FROM face_identities WHERE id = $1")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE face_sightings SET label = 'cant_tell', identity_id = NULL
+                 WHERE identity_id = $1",
+            )
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        });
         Ok(())
     }
 
@@ -189,9 +203,23 @@ impl FaceRepo for SqlxFaceRepo {
         &self,
         create: Option<&'a FaceIdentity>,
         enrollments: &[FaceEnrollment],
+        used: &[UnassignedFaceId],
     ) -> Result<(), DbError> {
         on_pool!(self.pool, |p| {
             let mut tx = p.begin().await?;
+            for face in used {
+                let deleted = sqlx::query("DELETE FROM unassigned_faces WHERE id = $1")
+                    .bind(face.to_string())
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                if deleted == 0 {
+                    return Err(DbError::NotFound {
+                        entity: "unassigned_face",
+                        id: face.to_string(),
+                    });
+                }
+            }
             if let Some(identity) = create {
                 sqlx::query(INSERT_IDENTITY)
                     .bind(identity.id.to_string())
@@ -662,18 +690,20 @@ mod tests {
         // The second row fails on its duplicate id, after the person and the
         // first were written.
         let twice = [first.clone(), first.clone()];
-        repo.enroll(Some(&gail), &twice).await.unwrap_err();
+        repo.enroll(Some(&gail), &twice, &[]).await.unwrap_err();
         assert!(repo.get_identity(gail.id).await.unwrap().is_none());
         assert!(repo.list_enrollments().await.unwrap().is_empty());
 
         // The name is still free, so a retry succeeds.
-        repo.enroll(Some(&gail), &[first, second]).await.unwrap();
+        repo.enroll(Some(&gail), &[first, second], &[])
+            .await
+            .unwrap();
         assert!(repo.get_identity(gail.id).await.unwrap().is_some());
         let enrolled = repo.list_enrollments_for_identity(gail.id).await.unwrap();
         assert_eq!(enrolled.len(), 2);
 
         // An existing person gains to their enrollments.
-        repo.enroll(None, &[make_enrollment(gail.id)])
+        repo.enroll(None, &[make_enrollment(gail.id)], &[])
             .await
             .unwrap();
         let enrolled = repo.list_enrollments_for_identity(gail.id).await.unwrap();
@@ -681,12 +711,12 @@ mod tests {
 
         let namesake = make_identity("Gail");
         let err = repo
-            .enroll(Some(&namesake), &[make_enrollment(namesake.id)])
+            .enroll(Some(&namesake), &[make_enrollment(namesake.id)], &[])
             .await
             .unwrap_err();
         assert!(matches!(err, DbError::Conflict { .. }), "{err}");
         let gone = make_enrollment(FaceIdentityId::new());
-        let err = repo.enroll(None, &[gone]).await.unwrap_err();
+        let err = repo.enroll(None, &[gone], &[]).await.unwrap_err();
         assert!(
             matches!(
                 err,

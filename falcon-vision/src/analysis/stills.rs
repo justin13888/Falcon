@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::warn;
 
+pub(super) use self::jpeg::encode as encode_jpeg;
 use self::writer::Writer;
 use super::decode::SubstreamDecoder;
 use super::frame::{PixelRect, YuvFrame};

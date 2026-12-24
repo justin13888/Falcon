@@ -25,7 +25,7 @@ use crate::alerts::AlertNotification;
 use crate::ids::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
 };
-use crate::records::ReviewItemRow;
+use crate::records::{FaceSightingRow, ReviewItemRow};
 
 /// Body of a single event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,6 +33,9 @@ use crate::records::ReviewItemRow;
 pub enum EventPayload {
     DetectionEvent(DetectionEvent),
     FaceMatchEvent(FaceMatchEvent),
+    /// A tracked person's face was seen, or what is known of whose it is
+    /// changed (adr/0074).
+    FaceSeen(FaceSeenEvent),
     AudioEvent(AudioEvent),
     SegmentWritten(SegmentWrittenEvent),
     CameraStateChanged(CameraStateChangedEvent),
@@ -115,6 +118,17 @@ pub struct FaceMatchEvent {
     pub identity_name: String,
     pub similarity: f32,
     pub bbox: [f32; 4],
+}
+
+/// A [`FaceSightingRow`] as it stands: published when a person's face is
+/// first seen and once more if its label is settled. The envelope's id is
+/// the event's own, as one sighting may have two.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FaceSeenEvent {
+    pub sighting: FaceSightingRow,
+    /// The name of a [`FaceLabel::Known`](crate::FaceLabel::Known) one's
+    /// person.
+    pub identity_name: Option<String>,
 }
 
 /// A classified sound event ([cv/audio](../../docs/cv/audio.md)). Published

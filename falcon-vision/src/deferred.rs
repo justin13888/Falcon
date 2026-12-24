@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use falcon_core::{
-    AudioEventRow, Clock, DetectionEventRow, DetectionSink, FaceMatchRow, HealthSignal,
+    AudioEventRow, Clock, DetectionEventRow, DetectionSink, FaceMatchRow, FaceSightingRow,
+    HealthSignal,
 };
 use jiff::Timestamp;
 use metrics::{counter, gauge};
@@ -32,6 +33,7 @@ use tracing::{debug, error, warn};
 pub enum DeferredWrite {
     Detection(DetectionEventRow),
     FaceMatch(FaceMatchRow),
+    FaceSighting(FaceSightingRow),
     Audio(AudioEventRow),
 }
 
@@ -40,6 +42,7 @@ impl DeferredWrite {
         match self {
             Self::Detection(_) => "detection",
             Self::FaceMatch(_) => "face_match",
+            Self::FaceSighting(_) => "face_sighting",
             Self::Audio(_) => "audio",
         }
     }
@@ -53,6 +56,9 @@ impl DeferredWrite {
             ),
             Self::FaceMatch(row) => {
                 format!("face match {} (camera {})", row.id, row.camera_id)
+            }
+            Self::FaceSighting(row) => {
+                format!("face sighting {} (camera {})", row.id, row.camera_id)
             }
             Self::Audio(row) => format!(
                 "audio event {} (camera {}, label {:?})",
@@ -199,6 +205,7 @@ impl DeferredWriteQueue {
             let result = match &write {
                 DeferredWrite::Detection(row) => sink.insert_detection(row).await,
                 DeferredWrite::FaceMatch(row) => sink.record_face_match(row).await,
+                DeferredWrite::FaceSighting(row) => sink.record_face_sighting(row).await,
                 DeferredWrite::Audio(row) => sink.insert_sound_event(row).await,
             };
             match result {

@@ -1,7 +1,7 @@
 //! Which review items a query is about (adr/0069), as SQL both databases
 //! read alike, but for the day an item started on.
 
-use falcon_core::{CameraId, FaceIdentityId, ReviewSeverity, UserId};
+use falcon_core::{CameraId, FaceIdentityId, FaceLabel, ReviewSeverity, UserId};
 use jiff::Timestamp;
 use sqlx::encode::Encode;
 use sqlx::types::Type;
@@ -35,6 +35,9 @@ pub struct ReviewFilter {
     /// Only items a face of any of these identities matched during; empty
     /// is any item.
     pub identities: Vec<FaceIdentityId>,
+    /// Only items during which somebody whose face has any of these labels
+    /// was in view (adr/0074); empty is any item.
+    pub faces: Vec<FaceLabel>,
     /// `Some(true)` only items `viewer` reviewed, `Some(false)` only the
     /// rest.
     pub reviewed: Option<bool>,
@@ -113,6 +116,19 @@ where
             q,
             "identity_id",
             filter.identities.iter().map(ToString::to_string),
+        );
+        q.push(")");
+    }
+    if !filter.faces.is_empty() {
+        q.push(
+            " AND EXISTS (SELECT 1 FROM face_sighting_items l
+             JOIN face_sightings s ON s.id = l.sighting_id
+             WHERE l.review_item_id = review_items.id",
+        );
+        push_any_of(
+            q,
+            "label",
+            filter.faces.iter().map(|l| l.as_str().to_owned()),
         );
         q.push(")");
     }

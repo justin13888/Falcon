@@ -14,8 +14,9 @@
 //! tracker; every confirmed track matched is offered to the camera's review
 //! item with the zones it counts in (adr/0038), which leaves out a stationary
 //! one that was only re-checked (adr/0059), a newly confirmed track becomes
-//! one detection event under that item, and a confirmed `person` track is
-//! handed to the face stack, cropped, until it is matched or out of attempts.
+//! one detection event under that item, and confirmed `person` tracks are
+//! offered to the face stack, which looks at them in a task of its own and
+//! holds nothing here up (adr/0074).
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference nor the face stack (adr/0038), nor
@@ -28,7 +29,6 @@
 //! decodes only while that detector reports motion, resuming at a
 //! keyframe, and infers on whole-frame tiles instead of luma regions.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,7 @@ use super::activity::ActivitySeries;
 use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
 use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
 use super::emit::{AnalysisOutputs, Emitter};
-use super::faces::FaceStack;
+use super::faces::{FaceStack, FaceWatch, Moment};
 use super::feed::AnalysisAccessUnit;
 use super::frame::{PixelRect, YuvFrame};
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
@@ -55,7 +55,7 @@ use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, fu
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::shedding::{RateShedder, SheddingConfig};
 use super::stills::{Sighting, StillCapture};
-use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
+use super::tracker::{TrackEvent, Tracker, TrackerConfig};
 use super::zones::ZoneEvaluator;
 use crate::decoder::KeyframeCodec;
 
@@ -69,10 +69,8 @@ pub struct CameraAnalyzerConfig {
     pub tracker: TrackerConfig,
     /// Per-label debounce on reported tracks.
     pub event_debounce: Duration,
-    /// Face matching on confirmed `person` tracks, when present.
+    /// Faces looked for on confirmed `person` tracks, when present.
     pub faces: Option<FaceStack>,
-    /// Face attempts per person track before giving up on it.
-    pub max_face_attempts: u32,
     /// Consecutive decode failures before `cv:camera:{id}` degrades; `0`
     /// never degrades.
     pub decode_failure_threshold: u32,
@@ -213,7 +211,7 @@ impl CameraAnalyzer {
         state.inflight = None;
         self.write_activity(&mut state, Timestamp::MAX).await;
         self.scheduler.forget(self.camera_id);
-        state.stills.finish(&closed).await;
+        tokio::join!(state.stills.finish(&closed), state.faces.finish());
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
     }
 
@@ -473,46 +471,25 @@ impl CameraAnalyzer {
                     }
                 }
                 TrackEvent::Lost(track) => {
-                    state.face_attempts.remove(&track.id);
+                    state.faces.lost(track.id);
                     state.zones.forget(track.id);
                     state.review.forget(track.id);
                 }
             }
         }
-        if let Some(faces) = &self.config.faces {
-            let people: Vec<Track> = state
-                .tracker
-                .tracks()
-                .iter()
-                .filter(|t| t.confirmed && t.label == "person" && t.last_seen == pts)
-                .filter(|t| {
-                    state
-                        .face_attempts
-                        .get(&t.id)
-                        .is_none_or(|a| *a < self.config.max_face_attempts)
-                })
-                .cloned()
-                .collect();
-            for person in people {
-                let found = faces.match_person(&inflight.frame, &person.bbox).await;
-                let matched = found.is_some();
-                if let Some((m, face_box)) = found
-                    && let Err(e) = state
-                        .emitter
-                        .face_matched(&self.outputs, &m, face_box, review_item_id)
-                        .await
-                {
-                    warn!(camera_id = %self.camera_id, error = %e, "face match not recorded");
-                }
-                let attempts = state.face_attempts.entry(person.id).or_insert(0);
-                // A matched person needs no further attempts.
-                *attempts = if matched {
-                    self.config.max_face_attempts
-                } else {
-                    *attempts + 1
-                };
-            }
-        }
+        let people = state
+            .tracker
+            .tracks()
+            .iter()
+            .filter(|t| t.confirmed && t.label == "person" && t.last_seen == pts)
+            .map(|t| (t.id, t.bbox));
+        let moment = Moment {
+            at: self.outputs.clock.now(),
+            recording_id,
+            segment_id,
+            review_item_id,
+        };
+        state.faces.offer(&inflight.frame, moment, people);
     }
 
     /// Write `rows` after any still pending from a failed write, in order.
@@ -645,7 +622,7 @@ struct State {
     stills: StillCapture,
     activity: ActivitySeries,
     inflight: Option<Inflight>,
-    face_attempts: HashMap<u64, u32>,
+    faces: FaceWatch,
     decode_failures: u32,
     codec_excluded: bool,
     resync: Resync,
@@ -685,7 +662,11 @@ impl State {
             stills: StillCapture::start(analyzer.camera_id, analyzer.outputs.stills.clone()),
             activity: ActivitySeries::new(analyzer.camera_id),
             inflight: None,
-            face_attempts: HashMap::new(),
+            faces: FaceWatch::start(
+                analyzer.camera_id,
+                analyzer.config.faces.clone(),
+                &analyzer.outputs,
+            ),
             decode_failures: 0,
             codec_excluded: false,
             resync: Resync::default(),

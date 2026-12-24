@@ -1,9 +1,11 @@
-//! `/api/faces`: enrolled identities, their enrollments, and the matches
-//! against them.
+//! `/api/faces`: enrolled identities, their enrollments, the matches
+//! against them, and every face seen.
 //!
 //! Every write that changes what can match refreshes the face matcher after
 //! it commits, so the change applies without a restart (cv/face.md
 //! freshness contract).
+
+pub(crate) mod unassigned;
 
 use std::sync::Arc;
 
@@ -20,7 +22,9 @@ use crate::auth::CameraAccess;
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
-use crate::types::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
+use crate::types::{
+    EnrollFace, FaceIdentity, FaceLabel, FaceMatch, FaceSighting, RenameFaceIdentity,
+};
 
 /// Most photos one request enrolls.
 const MAX_PHOTOS: usize = 10;
@@ -42,6 +46,27 @@ pub(crate) struct EnrollmentPath {
 pub(crate) struct MatchQuery {
     pub camera_id: Option<Uuid>,
     pub identity_id: Option<Uuid>,
+    /// Rows to return: 50 when absent, at most 500.
+    pub limit: Option<u32>,
+    /// Rows to skip: 0 when absent.
+    pub offset: Option<u32>,
+}
+
+/// Which face sightings to list. Every filter is optional; none lists all.
+#[derive(Debug, Default, Schema, QueryParams)]
+pub(crate) struct SightingQuery {
+    /// Only this camera's sightings.
+    pub camera_id: Option<Uuid>,
+    /// Only sightings of known people, of unknown ones, or of ones that
+    /// cannot be told.
+    pub label: Option<FaceLabel>,
+    /// Only sightings of people in view during this review item, their faces
+    /// seen then or earlier.
+    pub review_item_id: Option<Uuid>,
+    /// Only sightings at or after this instant.
+    pub since: Option<Timestamp>,
+    /// Only sightings before this instant.
+    pub until: Option<Timestamp>,
     /// Rows to return: 50 when absent, at most 500.
     pub limit: Option<u32>,
     /// Rows to skip: 0 when absent.
@@ -158,7 +183,7 @@ pub(crate) async fn enroll_face(
         .collect();
     api.repositories
         .faces
-        .enroll(created.as_ref(), &enrollments)
+        .enroll(created.as_ref(), &enrollments, &[])
         .await?;
     refresh_matcher(&api, "enroll_face").await;
     record_audit(
@@ -202,7 +227,8 @@ pub(crate) async fn rename_face_identity(
     Ok(Json(identity(&api, id).await?))
 }
 
-/// Deletes a face identity with its enrollments and its match history.
+/// Deletes a face identity with its enrollments and its match history. That
+/// its face was seen stays on record, as one that cannot be told.
 #[kynos::delete("/faces/identities/{identity_id}")]
 pub(crate) async fn delete_face_identity(
     caller: Scoped<Caller, Admin>,
@@ -298,4 +324,33 @@ pub(crate) async fn list_face_matches(
         }
     };
     Ok(Json(rows.into_iter().map(FaceMatch::from).collect()))
+}
+
+/// Lists the faces seen, newest first, whether or not anybody was recognised
+/// by them. Each tracked person has one sighting.
+#[kynos::get("/faces/sightings")]
+pub(crate) async fn list_face_sightings(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Query(query): Query<SightingQuery>,
+) -> Result<Json<Vec<FaceSighting>>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let page = Page {
+        limit: query.limit,
+        offset: query.offset,
+    };
+    let filter = falcon_db::FaceSightingFilter {
+        camera_id: query.camera_id.map(Into::into),
+        label: query.label.map(Into::into),
+        review_item_id: query.review_item_id.map(Into::into),
+        since: query.since,
+        until: query.until,
+        cameras: caller.cameras.filter(),
+    };
+    let rows = api
+        .repositories
+        .face_sightings
+        .list(&filter, page.limit(), page.offset())
+        .await?;
+    Ok(Json(rows.into_iter().map(FaceSighting::from).collect()))
 }

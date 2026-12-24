@@ -1,0 +1,61 @@
+amends "Adr.pkl"
+
+id = 74
+title = "Record every face seen, name few, enroll from sightings"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "That a face was there matters more than whose it was, yet a face that matched nobody left no trace."
+  "One frame above one threshold named a person. People look alike and surveillance video is blurry, so that names the wrong person sooner or later."
+  "Face inference ran inside a camera's analysis loop, where a slow model delayed the detections of the frames after it."
+  "Enrolling took photos, though Falcon had often seen the person already."
+  "The face of someone nobody enrolled is biometric data they did not offer."
+}
+decision {
+  "The first time a tracked person shows a face, analysis records a sighting and publishes `face_seen`, however poor the view and whoever it is."
+  "A sighting is labelled `known`, `unknown` or `cant_tell`. It starts as `cant_tell` and moves to one of the others at most once. No label says whether somebody is welcome."
+  "A sighting is linked to every review item during which its person is in view, not only the one open when their face was first seen, and searching review items by label follows those links."
+  "Recognition runs in a task of its own per camera and is offered a frame only when idle. It never holds up, changes or suppresses a detection, a review item or an alert."
+  "A frame counts only if the face is usable: `face.min_face_size` pixels on its shorter side, `face.min_sharpness` once aligned, and `face.recognition_confidence`."
+  "Matching stays an open-set nearest-neighbour search: a frame names the most alike person at `face.match_threshold` or above who leads the next-best person by `face.match_margin`. Below `face.unknown_threshold` it is a stranger's."
+  "`known` takes `face.match_frames` frames naming one person, `unknown` as many naming nobody, and one frame that says otherwise leaves `cant_tell`. After three times as many usable frames recognition gives up on the person."
+  "`face.memory_enabled`, off by default, keeps the best usable face of each person who was not recognised: its embedding and its aligned 112x112 crop, both sealed under the camera's data key. Without a master key nothing is kept."
+  "Kept faces expire after `face.memory_retention`, 7 days by default, and the oldest go beyond `face.memory_max_faces`, 500 by default. Turning the memory off or removing the camera deletes them."
+  "Only administrators list, view, delete or assign kept faces. Lists group faces alike at `face.match_threshold`; groups are computed when read and never stored."
+  "Assigning 1 to 10 kept faces to a new or existing identity moves their embeddings into its enrollments in one transaction and deletes the kept faces. It runs no model and refreshes the matcher, as removing an enrollment does."
+  "Sightings hold no biometrics and keep their label when a face is assigned later. Deleting an identity turns its sightings into `cant_tell`."
+}
+consequences {
+  "Fewer people are named, a few frames later, and more faces read `cant_tell`. That is the intended side to err on."
+  "The tests prove these rules on fixed embeddings. How often a real camera names the right person is not measured, and the defaults for size, sharpness and margin are starting points."
+  "Someone who turns up once and is never assigned is forgotten after the retention time, except from database backups, which hold the sealed face for as long as they are kept."
+  "Faces matched before this change have no sighting, so searching by label starts at the upgrade."
+}
+alternatives {
+  new {
+    option = "Train a closed-set classifier on the enrolled people"
+    rejectedBecause = "It has to answer with somebody it knows, so every stranger is given a name."
+  }
+  new {
+    option = "Name a person from their single best frame"
+    rejectedBecause =
+      "One blurred or lucky frame is where false names come from, and frames of a track are cheap."
+  }
+  new {
+    option = "Keep unassigned faces by default"
+    rejectedBecause =
+      "A store of passers-by's faces is the operator's decision to make, not a default's."
+  }
+  new {
+    option = "Store clusters of unassigned faces"
+    rejectedBecause =
+      "At the cap of a few hundred faces grouping them on each read is quick, and stored clusters would have to be repaired on every expiry."
+  }
+  new {
+    option = "Relabel past sightings when a face is assigned"
+    rejectedBecause =
+      "A label says what was recognised at the time. Rewriting it would show a name nobody had when the review item was judged."
+  }
+}
+issues { 79 }
+tags { "vision"; "api"; "database"; "security" }

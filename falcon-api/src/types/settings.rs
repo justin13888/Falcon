@@ -129,8 +129,35 @@ pub struct FaceSettings {
     pub detector_model_sha256: Option<String>,
     pub embedder_model_path: String,
     pub embedder_model_sha256: Option<String>,
-    /// Cosine similarity at which a face matches, 0 to 1.
+    /// Least cosine similarity to an enrolled person that can name them,
+    /// 0 to 1.
     pub match_threshold: f64,
+    /// How much more alike to that person than to the next-best one a face
+    /// must be to be named, 0 to 1.
+    pub match_margin: f64,
+    /// Below this similarity to everyone enrolled a face is unknown; from
+    /// here up to `match_threshold` it cannot be told. 0 to 1.
+    pub unknown_threshold: f64,
+    /// Usable frames of a person that must agree before they are known or
+    /// unknown, 1 to 20.
+    pub match_frames: u32,
+    /// Shorter side in pixels below which a face is seen but not recognised
+    /// by, up to 1000.
+    pub min_face_size: u32,
+    /// Sharpness below which a face is seen but not recognised by; 0 takes
+    /// any.
+    pub min_sharpness: f64,
+    /// Detection confidence below which a face is seen but not recognised
+    /// by, 0 to 1.
+    pub recognition_confidence: f64,
+    /// Keep the best view of people who were not recognised, sealed under
+    /// the master key, for administrators to enroll them from. Off deletes
+    /// what was kept.
+    pub memory_enabled: bool,
+    /// How long such a face is kept, 1 hour to 90 days.
+    pub memory_retention_seconds: f64,
+    /// How many are kept, the newest first; 1 to 1000.
+    pub memory_max_faces: u32,
     /// Minimum face detection confidence, 0 to 1.
     pub detector_confidence: f64,
 }
@@ -321,22 +348,43 @@ impl From<&FaceConfig> for FaceSettings {
             embedder_model_path: path(&c.embedder_model_path),
             embedder_model_sha256: c.embedder_model_sha256.clone(),
             match_threshold: wide(c.match_threshold),
+            match_margin: wide(c.match_margin),
+            unknown_threshold: wide(c.unknown_threshold),
+            match_frames: c.match_frames,
+            min_face_size: c.min_face_size,
+            min_sharpness: wide(c.min_sharpness),
+            recognition_confidence: wide(c.recognition_confidence),
+            memory_enabled: c.memory_enabled,
+            memory_retention_seconds: seconds(c.memory_retention),
+            memory_max_faces: c.memory_max_faces,
             detector_confidence: wide(c.detector_confidence),
         }
     }
 }
 
 impl FaceSettings {
-    fn into_config(self) -> FaceConfig {
-        FaceConfig {
+    fn into_config(self) -> Result<FaceConfig, String> {
+        Ok(FaceConfig {
             enabled: self.enabled,
             detector_model_path: PathBuf::from(self.detector_model_path),
             detector_model_sha256: self.detector_model_sha256,
             embedder_model_path: PathBuf::from(self.embedder_model_path),
             embedder_model_sha256: self.embedder_model_sha256,
             match_threshold: narrow(self.match_threshold),
+            match_margin: narrow(self.match_margin),
+            unknown_threshold: narrow(self.unknown_threshold),
+            match_frames: self.match_frames,
+            min_face_size: self.min_face_size,
+            min_sharpness: narrow(self.min_sharpness),
+            recognition_confidence: narrow(self.recognition_confidence),
+            memory_enabled: self.memory_enabled,
+            memory_retention: duration(
+                "face.memory_retention_seconds",
+                self.memory_retention_seconds,
+            )?,
+            memory_max_faces: self.memory_max_faces,
             detector_confidence: narrow(self.detector_confidence),
-        }
+        })
     }
 }
 
@@ -403,7 +451,7 @@ impl UpdateSettings {
         Ok(RuntimeSettings {
             ingest: self.ingest.into_config()?,
             detection: self.detection.into_config()?,
-            face: self.face.into_config(),
+            face: self.face.into_config()?,
             audio: self.audio.into_config()?,
         })
     }

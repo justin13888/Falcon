@@ -8,6 +8,7 @@ mod camera_registry;
 mod cli;
 mod config_import;
 mod discovery_backend;
+mod face_memory;
 mod keys;
 mod live_path;
 mod reconciler;

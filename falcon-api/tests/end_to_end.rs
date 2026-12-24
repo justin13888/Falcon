@@ -119,7 +119,12 @@ async fn an_enrolled_face_is_matchable_without_restart() {
 
     let embedding = embedding();
     assert!(
-        matcher.match_face(&embedding).await.unwrap().is_none(),
+        matcher
+            .match_face(&embedding)
+            .await
+            .unwrap()
+            .matched()
+            .is_none(),
         "empty index must not match"
     );
 
@@ -137,6 +142,7 @@ async fn an_enrolled_face_is_matchable_without_restart() {
         .match_face(&embedding)
         .await
         .unwrap()
+        .matched()
         .expect("enrolled face must match after the write-triggered refresh");
     assert!((m.similarity - 1.0).abs() < 1e-6);
 
@@ -147,7 +153,12 @@ async fn an_enrolled_face_is_matchable_without_restart() {
         .await
         .assert_status(204);
     assert!(
-        matcher.match_face(&embedding).await.unwrap().is_none(),
+        matcher
+            .match_face(&embedding)
+            .await
+            .unwrap()
+            .matched()
+            .is_none(),
         "deleted identity must not match after the write-triggered refresh"
     );
     h.client.assert_conformance();

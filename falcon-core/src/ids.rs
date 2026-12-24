@@ -133,6 +133,16 @@ define_id!(
     "FaceEnrollmentId"
 );
 define_id!(
+    /// Identifier for one tracked person's face having been seen (adr/0074).
+    FaceSightingId,
+    "FaceSightingId"
+);
+define_id!(
+    /// Identifier for a kept face nobody is assigned to (adr/0074).
+    UnassignedFaceId,
+    "UnassignedFaceId"
+);
+define_id!(
     /// Identifier for a Falcon account, local or linked to an OIDC subject
     /// (adr/0005).
     UserId,

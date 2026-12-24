@@ -50,8 +50,8 @@ pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
     AudioClass, AudioEvent, BroadcastEventBus, CameraState, CameraStateChangedEvent,
     DetectionEvent, Event, EventBus, EventPayload, EventStream, EvictionLimit, FaceMatchEvent,
-    FootageEvictedEvent, HealthRegistry, HealthSignal, HealthStatus, SegmentWrittenEvent,
-    SystemHealthEvent,
+    FaceSeenEvent, FootageEvictedEvent, HealthRegistry, HealthSignal, HealthStatus,
+    SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use export::{
     ClipBody, ClipExporter, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportJob, ExportState,
@@ -59,21 +59,23 @@ pub use export::{
 };
 pub use ids::{
     AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
-    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, HoldId, IdParseError,
-    RecordingId, ReviewItemId, SegmentId, SessionId, StillId, UserId,
+    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, FaceSightingId, HoldId,
+    IdParseError, RecordingId, ReviewItemId, SegmentId, SessionId, StillId, UnassignedFaceId,
+    UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink, StillStore};
+pub use ports::{DetectionSink, FaceGallery, FaceMemory, PortError, ReviewSink, StillStore};
 pub use recording::{
     ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
     validate_recording_settings,
 };
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use records::{
-    ActivityBucketRow, AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity,
-    FaceMatchRow, PreviewTiles, ReviewItemRow, ReviewSeverity, StillKind, StillRow,
+    ActivityBucketRow, AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceLabel,
+    FaceMatchRow, FaceSightingRow, PreviewTiles, ReviewItemRow, ReviewSeverity, StillKind,
+    StillRow, UnassignedFace,
 };
 pub use shutdown::{GracefulShutdown, await_with_timeout};
 pub use supervise::{
@@ -87,4 +89,6 @@ pub use clock::MockClock;
 #[cfg(any(test, feature = "mocks"))]
 pub use event_bus::MockEventBus;
 #[cfg(any(test, feature = "mocks"))]
-pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink, MockStillStore};
+pub use ports::{
+    MockDetectionSink, MockFaceGallery, MockFaceMemory, MockReviewSink, MockStillStore,
+};

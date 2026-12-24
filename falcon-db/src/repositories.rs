@@ -24,6 +24,7 @@ mod chunk;
 mod data_key;
 mod detection;
 mod face;
+mod face_sighting;
 mod grant;
 mod hold;
 mod journal;
@@ -36,6 +37,7 @@ mod settings;
 mod still;
 mod store_identity;
 mod system_event;
+mod unassigned_face;
 mod user;
 
 use std::sync::Arc;
@@ -56,6 +58,9 @@ pub use chunk::{CameraWrites, ChunkRepo, SqlxChunkRepo, TierUsage};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
+pub use face_sighting::{
+    FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
+};
 pub use grant::{GrantRepo, SqlxGrantRepo};
 pub use hold::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
@@ -72,6 +77,7 @@ pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use still::{SqlxStillRepo, StillFilter, StillRepo};
 pub use store_identity::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
+pub use unassigned_face::{SqlxUnassignedFaceRepo, UnassignedFaceRepo, UnassignedFaceRow};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
 #[cfg(any(test, feature = "mocks"))]
@@ -105,6 +111,8 @@ pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use face::MockFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use face_sighting::MockFaceSightingRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use grant::MockGrantRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use hold::MockHoldRepo;
@@ -128,6 +136,8 @@ pub use still::MockStillRepo;
 pub use store_identity::MockStoreIdentityRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use unassigned_face::MockUnassignedFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use user::MockUserRepo;
 
@@ -162,6 +172,10 @@ pub struct Repositories {
     pub detections: Arc<dyn DetectionRepo>,
     pub audio: Arc<dyn AudioRepo>,
     pub faces: Arc<dyn FaceRepo>,
+    /// Faces seen, recognised or not (adr/0074).
+    pub face_sightings: Arc<dyn FaceSightingRepo>,
+    /// Kept faces nobody is assigned to (adr/0074).
+    pub unassigned_faces: Arc<dyn UnassignedFaceRepo>,
     pub system_events: Arc<dyn SystemEventRepo>,
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
@@ -204,6 +218,8 @@ impl Repositories {
             detections: Arc::new(SqlxDetectionRepo::new(pool.clone())),
             audio: Arc::new(SqlxAudioRepo::new(pool.clone())),
             faces: Arc::new(SqlxFaceRepo::new(pool.clone())),
+            face_sightings: Arc::new(SqlxFaceSightingRepo::new(pool.clone())),
+            unassigned_faces: Arc::new(SqlxUnassignedFaceRepo::new(pool.clone())),
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
             audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
             journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
@@ -256,6 +272,16 @@ impl falcon_core::DetectionSink for Repositories {
     ) -> Result<(), falcon_core::PortError> {
         self.faces
             .record_match(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn record_face_sighting(
+        &self,
+        row: &falcon_core::FaceSightingRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.face_sightings
+            .record(row)
             .await
             .map_err(falcon_core::PortError::new)
     }

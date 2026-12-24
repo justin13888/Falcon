@@ -107,7 +107,7 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `ingest.read_timeout`, `detection.motion_calibration`,
 `detection.motion_static_time`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
-`audio.event_debounce`, `audio.trigger_cooldown`.
+`audio.event_debounce`, `audio.trigger_cooldown`, `face.memory_retention`.
 
 ### `[server]` (`falcon-core/src/config.rs:143-172`)
 
@@ -271,7 +271,20 @@ load with an error naming the keys.
 | `embedder_model_path` | `"models/arcface-mbf.onnx"` | — |
 | `embedder_model_sha256` | unset | — |
 | `match_threshold` | `0.55` | `[0.0, 1.0]` |
+| `match_margin` | `0.1` | `[0.0, 1.0]` |
+| `unknown_threshold` | `0.3` | `[0.0, 1.0]` |
+| `match_frames` | `3` | `[1, 20]` |
+| `min_face_size` | `40` | `[0, 1000]`, pixels |
+| `min_sharpness` | `30.0` | `>= 0.0` |
+| `recognition_confidence` | `0.65` | `[0.0, 1.0]` |
+| `memory_enabled` | `false` | needs the master key |
+| `memory_retention` | `7d` | `[1h, 90d]` |
+| `memory_max_faces` | `500` | `[1, 1000]` |
 | `detector_confidence` | `0.5` | `[0.0, 1.0]` |
+
+`match_margin` to `recognition_confidence` decide when a face is named, and
+the `memory_*` keys whether faces nobody recognised are kept to enroll from:
+see [cv/face](cv/face.md).
 
 ### `[audio]`
 

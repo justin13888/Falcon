@@ -3,27 +3,34 @@
 mod activity;
 mod stills;
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats,
     DetectionEventRow, DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId,
-    FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, PortError, ReviewItemId,
-    ReviewSeverity, ReviewSink, StillStore, WallClock,
+    FaceGallery, FaceIdentity, FaceIdentityId, FaceLabel, FaceMatchRow, FaceSightingRow, PortError,
+    ReviewItemId, ReviewSeverity, ReviewSink, StillStore, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
 use parking_lot::Mutex;
 
 use super::*;
+use crate::analysis::FaceRules;
 use crate::analysis::decode::AccessUnitDecoder;
 use crate::analysis::device_motion::{DeviceMotion, DeviceMotionConfig};
 use crate::analysis::feed::AnalysisFeed;
 use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
 use crate::analysis::test_stream::moving_square_stream;
+use crate::analysis::tracker::Track;
 use crate::detector::{BoundingBox, Detection};
 use crate::error::CvError;
-use crate::face::{FaceDetection, FaceMatch, FaceMatcher, StubFaceDetector, StubFaceEmbedder};
+use crate::face::{
+    FaceDetection, FaceDetector, FaceMatch, FaceMatcher, FaceVerdict, StubFaceDetector,
+    StubFaceEmbedder,
+};
 
 /// "Detects" a person wherever a crop has near-white pixels.
 struct BrightPersonDetector;
@@ -67,6 +74,8 @@ impl BatchDetector for BrightPersonDetector {
 struct MemorySink {
     detections: Mutex<Vec<DetectionEventRow>>,
     faces: Mutex<Vec<FaceMatchRow>>,
+    /// Every face sighting written, in order.
+    sightings: Mutex<Vec<FaceSightingRow>>,
     /// Review items by id, as the last upsert left them.
     reviews: Mutex<Vec<ReviewItemRow>>,
     /// Upserts to fail before the sink starts accepting them.
@@ -125,6 +134,10 @@ impl DetectionSink for MemorySink {
         self.faces.lock().push(row.clone());
         Ok(())
     }
+    async fn record_face_sighting(&self, row: &FaceSightingRow) -> Result<(), PortError> {
+        self.sightings.lock().push(row.clone());
+        Ok(())
+    }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
         Ok(())
     }
@@ -141,15 +154,21 @@ impl DetectionSink for MemorySink {
     }
 }
 
-struct EmptyGallery;
+struct OnePersonGallery;
 
 #[async_trait]
-impl FaceGallery for EmptyGallery {
+impl FaceGallery for OnePersonGallery {
     async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, PortError> {
         Ok(Vec::new())
     }
-    async fn get_identity(&self, _id: FaceIdentityId) -> Result<Option<FaceIdentity>, PortError> {
-        Ok(None)
+    async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, PortError> {
+        Ok(Some(FaceIdentity {
+            id,
+            name: "Alice".into(),
+            description: None,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        }))
     }
 }
 
@@ -161,9 +180,9 @@ struct AlwaysMatcher {
 
 #[async_trait]
 impl FaceMatcher for AlwaysMatcher {
-    async fn match_face(&self, _embedding: &[f32]) -> Result<Option<FaceMatch>, CvError> {
+    async fn match_face(&self, _embedding: &[f32]) -> Result<FaceVerdict, CvError> {
         *self.calls.lock() += 1;
-        Ok(Some(FaceMatch {
+        Ok(FaceVerdict::Match(FaceMatch {
             identity_id: FaceIdentityId::new(),
             enrollment_id: FaceEnrollmentId::new(),
             similarity: 0.9,
@@ -264,6 +283,9 @@ struct Setup {
     /// A longer pause after the access unit at this index.
     pause_after: Option<(usize, Duration)>,
     stills: Option<Arc<dyn StillStore>>,
+    detector: Arc<CountingDetector>,
+    /// Finds one small face on everybody unless given.
+    face_detector: Option<Arc<dyn FaceDetector>>,
 }
 
 impl Default for Setup {
@@ -287,6 +309,8 @@ impl Default for Setup {
             pace: Duration::from_millis(30),
             pause_after: None,
             stills: None,
+            detector: Arc::new(CountingDetector::default()),
+            face_detector: None,
         }
     }
 }
@@ -306,17 +330,32 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         pace,
         pause_after,
         stills,
+        detector,
+        face_detector,
     } = setup;
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
-    let detector = Arc::new(CountingDetector::default());
+    let face_detector = face_detector.unwrap_or_else(|| {
+        Arc::new(StubFaceDetector {
+            faces: vec![FaceDetection {
+                bbox: BoundingBox {
+                    xmin: 1.0,
+                    ymin: 1.0,
+                    xmax: 10.0,
+                    ymax: 10.0,
+                },
+                confidence: 0.9,
+                landmarks: Some([[2.0, 2.0], [8.0, 2.0], [5.0, 5.0], [3.0, 8.0], [7.0, 8.0]]),
+            }],
+        })
+    });
     let scheduler = Arc::new(
         InferenceScheduler::start(detector.clone(), InferenceSchedulerConfig::default()).unwrap(),
     );
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
         reviews: sink.clone(),
-        gallery: Arc::new(EmptyGallery),
+        gallery: Arc::new(OnePersonGallery),
         event_bus: bus.clone(),
         clock: WallClock::shared(),
         cursors: None,
@@ -330,22 +369,18 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         tracker,
         event_debounce: Duration::from_secs(10),
         faces: faces.then(|| FaceStack {
-            detector: Arc::new(StubFaceDetector {
-                faces: vec![FaceDetection {
-                    bbox: BoundingBox {
-                        xmin: 1.0,
-                        ymin: 1.0,
-                        xmax: 10.0,
-                        ymax: 10.0,
-                    },
-                    confidence: 0.9,
-                    landmarks: Some([[2.0, 2.0], [8.0, 2.0], [5.0, 5.0], [3.0, 8.0], [7.0, 8.0]]),
-                }],
-            }),
+            detector: face_detector,
             embedder: Arc::new(StubFaceEmbedder::zeros(4)),
             matcher: matcher.clone(),
+            // The person is 24 pixels tall.
+            rules: FaceRules {
+                min_size: 5.0,
+                min_sharpness: 0.0,
+                min_confidence: 0.5,
+                match_frames: 1,
+            },
+            memory: None,
         }),
-        max_face_attempts: 3,
         decode_failure_threshold: 3,
         motion,
         masks,
@@ -1010,6 +1045,13 @@ async fn a_tracked_person_is_face_matched_once() {
     let stream = moving_square_stream(320, 192, 12, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
     let rig = analyse(units(stream), true).await;
     assert_eq!(*rig.matcher.calls.lock(), 1);
+    let sightings = rig.sink.sightings.lock().clone();
+    assert_eq!(
+        sightings.iter().map(|s| s.label).collect::<Vec<_>>(),
+        [FaceLabel::CantTell, FaceLabel::Known],
+        "the face is recorded before it is recognised"
+    );
+    assert_eq!(sightings[0].id, sightings[1].id);
     let faces = rig.sink.faces.lock().clone();
     assert_eq!(faces.len(), 1);
     let detections = rig.sink.detections.lock().clone();
@@ -1021,6 +1063,57 @@ async fn a_tracked_person_is_face_matched_once() {
     let _ = rig.bus;
 }
 
+/// A face detector that answers only once analysis went on without it.
+struct SlowFaceDetector {
+    objects: Arc<CountingDetector>,
+    /// Whether it did, for each call.
+    went_on: Mutex<Vec<bool>>,
+}
+
+#[async_trait]
+impl FaceDetector for SlowFaceDetector {
+    async fn detect_faces(&self, _: image::DynamicImage) -> Result<Vec<FaceDetection>, CvError> {
+        let before = *self.objects.crops.lock();
+        let went_on = tokio::time::timeout(Duration::from_secs(10), async {
+            while *self.objects.crops.lock() < before + 5 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .is_ok();
+        self.went_on.lock().push(went_on);
+        Ok(Vec::new())
+    }
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+}
+
+/// adr/0074: recognition never holds detection up. While the face models are
+/// busy with one frame, the frames after it are still searched for objects.
+#[tokio::test]
+async fn objects_are_detected_while_the_face_models_are_busy() {
+    let objects = Arc::new(CountingDetector::default());
+    let slow = Arc::new(SlowFaceDetector {
+        objects: objects.clone(),
+        went_on: Mutex::default(),
+    });
+    let stream = moving_square_stream(320, 192, 16, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
+    let rig = analyse_full(
+        units(stream),
+        Setup {
+            faces: true,
+            detector: objects,
+            face_detector: Some(slow.clone()),
+            ..Setup::default()
+        },
+    )
+    .await;
+    assert_eq!(slow.went_on.lock().first(), Some(&true));
+    assert_eq!(rig.sink.detections.lock().len(), 1);
+    assert!(rig.sink.sightings.lock().is_empty(), "no face was found");
+}
+
 /// The published envelope carries the persisted row's identity.
 #[tokio::test]
 async fn detection_events_are_published_with_the_row_id() {
@@ -1030,7 +1123,7 @@ async fn detection_events_are_published_with_the_row_id() {
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
         reviews: sink.clone(),
-        gallery: Arc::new(EmptyGallery),
+        gallery: Arc::new(OnePersonGallery),
         event_bus: bus.clone(),
         clock: WallClock::shared(),
         cursors: None,
@@ -1320,7 +1413,6 @@ impl LiveCamera {
             tracker: TrackerConfig::default(),
             event_debounce: Duration::from_secs(10),
             faces: None,
-            max_face_attempts: 0,
             decode_failure_threshold: 3,
             motion: AnalysisMotion::Onvif(device_after(&[true], None)),
             masks: Vec::new(),
@@ -1337,7 +1429,7 @@ impl LiveCamera {
             AnalysisOutputs {
                 sink: sink.clone(),
                 reviews: sink,
-                gallery: Arc::new(EmptyGallery),
+                gallery: Arc::new(OnePersonGallery),
                 event_bus: bus,
                 clock: WallClock::shared(),
                 cursors: None,

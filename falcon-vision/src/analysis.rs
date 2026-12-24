@@ -36,7 +36,7 @@ pub use camera::{CameraAnalyzer, CameraAnalyzerConfig};
 pub use decode::{FrameSampler, SubstreamDecoder};
 pub use device_motion::{AnalysisMotion, DeviceMotion, DeviceMotionConfig, DeviceVerdict};
 pub use emit::AnalysisOutputs;
-pub use faces::FaceStack;
+pub use faces::{FaceRules, FaceStack};
 pub use feed::{AnalysisAccessUnit, AnalysisFeed};
 pub use frame::{PixelRect, YuvFrame};
 #[cfg(any(test, feature = "mocks"))]

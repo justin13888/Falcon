@@ -11,8 +11,8 @@ mod support;
 
 use falcon_api::run_journal_writer;
 use falcon_core::{
-    AudioClass, AudioEvent, CameraId, Event, EventPayload, EvictionLimit, FootageEvictedEvent,
-    HealthStatus, SystemHealthEvent,
+    AudioClass, AudioEvent, CameraId, Event, EventPayload, EvictionLimit, FaceLabel, FaceSeenEvent,
+    FaceSightingId, FaceSightingRow, FootageEvictedEvent, HealthStatus, SystemHealthEvent,
 };
 use jiff::Timestamp;
 use kynos::test::TestEvent;
@@ -175,6 +175,49 @@ async fn evicted_footage_is_streamed_as_its_cameras() {
     assert_eq!(data["chunks"], 3);
     assert_eq!(data["event_chunks"], 1);
     assert_eq!(data["bytes"], 300);
+    h.client.assert_conformance();
+}
+
+/// A face is announced when it is first seen and again when its label is
+/// settled: two events of one sighting, only on its camera's stream.
+#[tokio::test]
+async fn a_face_is_streamed_as_seen_and_as_settled() {
+    let h = Harness::new().await;
+    let seen = |camera_id, label| {
+        Event::new(EventPayload::FaceSeen(FaceSeenEvent {
+            sighting: FaceSightingRow {
+                id: FaceSightingId::from_uuid(uuid::Uuid::from_u128(7)),
+                camera_id,
+                recording_id: None,
+                segment_id: None,
+                review_item_id: None,
+                occurred_at: Timestamp::UNIX_EPOCH,
+                label,
+                identity_id: None,
+                confidence: 0.5,
+                bbox: [0.0; 4],
+            },
+            identity_name: None,
+        }))
+    };
+    let (mine, other) = (CameraId::new(), CameraId::new());
+    journal(
+        &h,
+        vec![
+            seen(other, FaceLabel::CantTell),
+            seen(mine, FaceLabel::CantTell),
+            seen(mine, FaceLabel::Unknown),
+        ],
+    )
+    .await;
+
+    let events = stream(&h, Some("0"), &format!("?camera_id={mine}")).await;
+    assert_eq!(ids(&events), ["2", "3"]);
+    let data: Vec<Value> = events.iter().map(TestEvent::json).collect();
+    assert_eq!(events[0].event.as_deref(), Some("face_seen"));
+    assert_eq!(data[0]["label"], "cant_tell");
+    assert_eq!(data[1]["label"], "unknown");
+    assert_eq!(data[0]["id"], data[1]["id"]);
     h.client.assert_conformance();
 }
 

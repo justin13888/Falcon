@@ -631,7 +631,7 @@ impl DetectionScheduler {
                 continue;
             };
             let embedding = embedder.embed(crop).await?;
-            let Some(m) = matcher.match_face(&embedding).await? else {
+            let Some(m) = matcher.match_face(&embedding).await?.matched() else {
                 continue;
             };
             let identity = self.gallery.get_identity(m.identity_id).await?;
@@ -1003,7 +1003,7 @@ mod tests {
             }],
         });
         let face_embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 0));
-        let matcher = CosineFaceMatcher::new(repos(&pool), 0.9);
+        let matcher = CosineFaceMatcher::new(repos(&pool), crate::matcher::MatchRules::default());
         matcher.refresh().await.unwrap();
         let face_matcher: Arc<dyn FaceMatcher> = Arc::new(matcher);
 

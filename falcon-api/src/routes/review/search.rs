@@ -22,7 +22,7 @@ use crate::routes::camera_groups::camera_filter;
 use crate::routes::me::account;
 use crate::routes::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::security::{Caller, View, principal};
-use crate::types::{ReviewDay, ReviewPage, ReviewSeverity, ReviewedItem};
+use crate::types::{FaceLabel, ReviewDay, ReviewPage, ReviewSeverity, ReviewedItem};
 
 /// What was in the review items to search or count. An item must pass every
 /// filter given, here and in [`ReviewState`]; each of these repeats, and
@@ -47,6 +47,11 @@ pub(crate) struct ReviewContent {
     /// names. Repeat for several.
     #[serde(default)]
     pub zone: Vec<String>,
+    /// Only items during which somebody whose face has one of these labels
+    /// was in view, their face seen then or earlier. Repeat for several: all
+    /// three find every item with a face.
+    #[serde(default)]
+    pub face: Vec<FaceLabel>,
 }
 
 // Written out because the derives read and write one value per parameter.
@@ -72,6 +77,12 @@ impl DecodeQuery for ReviewContent {
                 "label" => out.label.push(value.into_owned()),
                 "identity_id" => out.identity_id.push(id(&name, &value)?),
                 "zone" => out.zone.push(value.into_owned()),
+                "face" => out
+                    .face
+                    .push(value.parse().map_err(|_| QueryRejection::Invalid {
+                        name: name.to_string(),
+                        detail: "expected known, unknown or cant_tell".to_owned(),
+                    })?),
                 _ => {}
             }
         }
@@ -92,6 +103,7 @@ impl EncodeQuery for ReviewContent {
         for (name, texts) in [("label", &self.label), ("zone", &self.zone)] {
             out.extend_pairs(texts.iter().map(|text| (name, text)));
         }
+        out.extend_pairs(self.face.iter().map(|label| ("face", label.to_string())));
         out.finish()
     }
 }
@@ -233,6 +245,7 @@ async fn filter(
         min_score: state.min_score,
         zones: content.zone,
         identities: content.identity_id.into_iter().map(Into::into).collect(),
+        faces: content.face.into_iter().map(Into::into).collect(),
         reviewed: state.reviewed,
         viewer: caller.user_id,
         ..ReviewFilter::default()
@@ -353,6 +366,8 @@ mod tests {
             ids in proptest::collection::vec(any::<u128>(), 0..3),
             label in proptest::collection::vec(".*", 0..3),
             zone in proptest::collection::vec(".*", 0..3),
+            face in proptest::sample::subsequence(
+                vec![FaceLabel::Known, FaceLabel::Unknown, FaceLabel::CantTell], 0..=3),
             min_score in proptest::option::of(0.0_f32..=1.0),
             reviewed in proptest::option::of(any::<bool>()),
         ) {
@@ -363,6 +378,7 @@ mod tests {
                     label,
                     identity_id: ids.iter().skip(1).copied().map(Uuid::from_u128).collect(),
                     zone,
+                    face,
                 },
                 ReviewState { min_score, reviewed, ..ReviewState::default() },
             );
@@ -394,6 +410,7 @@ mod tests {
             "camera_id=front",
             "since=today",
             "reviewed=yes",
+            "face=friend",
         ] {
             assert!(ReviewSelection::decode(Some(bad)).is_err(), "{bad}");
         }

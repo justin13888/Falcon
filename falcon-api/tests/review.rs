@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use falcon_api::{AuthSettings, PROBLEM_BASE};
 use falcon_core::{
     CameraGroupId, CameraId, DetectionEventRow, EventId, FaceEnrollmentId, FaceIdentity,
-    FaceIdentityId, FaceMatchRow, ReviewItemId, ReviewItemRow, ReviewSeverity,
+    FaceIdentityId, FaceLabel, FaceMatchRow, FaceSightingId, FaceSightingRow, ReviewItemId,
+    ReviewItemRow, ReviewSeverity,
 };
 use falcon_db::{CameraGroup, Role};
 use jiff::{SignedDuration, Timestamp};
@@ -347,6 +348,26 @@ async fn search_filters_by_what_was_in_an_item() {
         })
         .await
         .unwrap();
+    for (row, label, identity_id) in [
+        (&both, FaceLabel::Known, Some(who.id)),
+        (&both, FaceLabel::CantTell, None),
+        (&person, FaceLabel::Unknown, None),
+    ] {
+        let sighting = FaceSightingRow {
+            id: FaceSightingId::new(),
+            camera_id: row.camera_id,
+            recording_id: None,
+            segment_id: None,
+            review_item_id: Some(row.id),
+            occurred_at: base,
+            label,
+            identity_id,
+            confidence: 0.8,
+            bbox: [0.0; 4],
+        };
+        let sightings = &h.infra.repos.face_sightings;
+        sightings.record(&sighting).await.unwrap();
+    }
     for (row, mark) in [(&person, "bookmarked"), (&dog, "false-positive")] {
         h.client
             .put(&format!("/api/review/{}/{mark}", row.id))
@@ -384,6 +405,9 @@ async fn search_filters_by_what_was_in_an_item() {
         ),
         (format!("identity_id={}", who.id), vec![&both]),
         (format!("identity_id={}", FaceIdentityId::new()), vec![]),
+        ("face=known".into(), vec![&both]),
+        ("face=unknown&face=cant_tell".into(), vec![&both, &person]),
+        ("face=unknown&label=car".into(), vec![]),
         ("severity=alert".into(), vec![&dog, &person]),
         ("bookmarked=true".into(), vec![&person]),
         ("false_positive=false".into(), vec![&both, &person]),
