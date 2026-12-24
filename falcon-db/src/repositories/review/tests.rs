@@ -629,6 +629,8 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
             .unwrap();
     }
 
+    // One face of each label, which stays in view from item to item.
+    let in_view = SEEN.map(|_| falcon_core::FaceSightingId::new());
     let mut stored: Vec<(ReviewItemRow, &Drawn)> = Vec::new();
     for d in &world {
         let camera = cameras[d.camera];
@@ -682,10 +684,10 @@ async fn search_and_summary_match_an_in_memory_model(pool: Pool) {
                 .await
                 .unwrap();
         }
-        for (label, _) in SEEN.iter().zip(d.seen).filter(|(_, seen)| *seen) {
+        for ((label, id), _) in SEEN.iter().zip(&in_view).zip(d.seen).filter(|(_, s)| *s) {
             sightings
                 .record(&FaceSightingRow {
-                    id: falcon_core::FaceSightingId::new(),
+                    id: *id,
                     camera_id: camera,
                     recording_id: None,
                     segment_id: None,

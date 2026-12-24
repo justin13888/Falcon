@@ -215,6 +215,7 @@ mod tests {
 
     contract_tests!(
         a_label_settles_once_in_any_order,
+        a_sighting_is_found_by_every_review_item_it_was_recorded_in,
         list_filters_and_orders_newest_first,
         deleting_a_person_leaves_their_sightings_unnamed,
     );
@@ -277,6 +278,34 @@ mod tests {
                 identity_name: Some("Alice".into()),
             }]
         );
+    }
+
+    /// Somebody who stays in view is recorded again in each item that opens,
+    /// and is still one sighting, of the item they were first seen in.
+    async fn a_sighting_is_found_by_every_review_item_it_was_recorded_in(pool: Pool) {
+        let repo = SqlxFaceSightingRepo::new(pool);
+        let first = sighting(FaceLabel::Unknown, None);
+        let later = FaceSightingRow {
+            review_item_id: Some(ReviewItemId::new()),
+            ..first.clone()
+        };
+        for row in [&first, &later, &later] {
+            repo.record(row).await.unwrap();
+        }
+        assert_eq!(all(&repo).await.len(), 1);
+        for (item, found) in [
+            (first.review_item_id, vec![first.clone()]),
+            (later.review_item_id, vec![first.clone()]),
+            (Some(ReviewItemId::new()), vec![]),
+        ] {
+            let filter = FaceSightingFilter {
+                review_item_id: item,
+                ..FaceSightingFilter::default()
+            };
+            let got = repo.list(&filter, 50, 0).await.unwrap();
+            let got: Vec<_> = got.into_iter().map(|s| s.sighting).collect();
+            assert_eq!(got, found);
+        }
     }
 
     async fn list_filters_and_orders_newest_first(pool: Pool) {

@@ -100,6 +100,8 @@ struct Rig {
     matches: Arc<Mutex<Vec<FaceIdentityId>>>,
     kept: Arc<Mutex<Vec<(UnassignedFace, Bytes)>>>,
     events: EventStream,
+    /// The camera's open review item.
+    item: ReviewItemId,
     /// Media time of the next look, in milliseconds.
     pts: u64,
 }
@@ -200,6 +202,7 @@ impl Rig {
             matches,
             kept,
             events,
+            item: ReviewItemId::new(),
             pts: 0,
         }
     }
@@ -208,13 +211,20 @@ impl Rig {
     /// it to be over.
     async fn look(&mut self, track: u64, view: View) {
         *self.models.view.lock() = view;
+        self.offer(track);
+        let over = self.watch.idle.acquire().await.unwrap();
+        drop(over);
+    }
+
+    /// Offer a frame with person `track` in it, 100 ms after the last one.
+    fn offer(&mut self, track: u64) {
         self.pts += 100;
         let frame = YuvFrame::solid(160, 120, 90, Duration::from_millis(self.pts));
         let moment = Moment {
             at: Timestamp::now(),
             recording_id: None,
             segment_id: None,
-            review_item_id: Some(ReviewItemId::new()),
+            review_item_id: Some(self.item),
         };
         let person = BoundingBox {
             xmin: 20.0,
@@ -224,8 +234,6 @@ impl Rig {
         };
         self.watch
             .offer(&frame, moment, std::iter::once((track, person)));
-        let over = self.watch.idle.acquire().await.unwrap();
-        drop(over);
     }
 
     fn labels(&self) -> Vec<FaceLabel> {
@@ -288,6 +296,49 @@ async fn a_name_takes_several_frames() {
 
     rig.watch.finish().await;
     assert!(rig.kept.lock().is_empty(), "nobody known is kept");
+}
+
+/// adr/0074: somebody whose face was seen and who stays in view counts for
+/// every review item opened meanwhile, though their face is not looked at
+/// any more and even while another look is going on. Their sighting stays
+/// one, and is not announced again.
+#[tokio::test]
+async fn a_face_still_in_view_is_linked_to_later_review_items() {
+    let mut rig = Rig::new(false).await;
+    for _ in 0..3 {
+        rig.look(1, View::Face(ALICE)).await;
+    }
+    let first = rig.item;
+    let known = rig.rows.lock().last().cloned().unwrap();
+    assert_eq!(
+        (known.label, known.review_item_id),
+        (FaceLabel::Known, Some(first))
+    );
+
+    rig.item = ReviewItemId::new();
+    let second = rig.item;
+    for track in [1, 2, 1] {
+        rig.look(track, View::Back).await;
+    }
+    rig.item = ReviewItemId::new();
+    let third = rig.item;
+    let busy = Arc::clone(&rig.watch.idle).acquire_owned().await.unwrap();
+    rig.offer(1);
+    drop(busy);
+    rig.watch.finish().await;
+
+    let rows = rig.rows.lock();
+    let later: Vec<_> = rows.iter().skip(2).cloned().collect();
+    let expected = [second, third].map(|item| FaceSightingRow {
+        review_item_id: Some(item),
+        ..known.clone()
+    });
+    assert_eq!(later, expected);
+    let mut announced = 0;
+    while let Some(Some(event)) = futures::FutureExt::now_or_never(rig.events.next()) {
+        announced += usize::from(matches!(event.payload, EventPayload::FaceSeen(_)));
+    }
+    assert_eq!(announced, 2, "at first sight and when named");
 }
 
 /// One frame that looks like somebody else keeps a person unnamed for good.
