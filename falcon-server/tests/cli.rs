@@ -11,6 +11,7 @@
     clippy::indexing_slicing
 )]
 
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -50,6 +51,68 @@ fn ok(output: &Output) -> String {
 fn refused(output: &Output) -> String {
     assert!(!output.status.success(), "{output:?}");
     String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// `command` with `input` piped to it.
+fn piped(command: &mut Command, input: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// A terminal with nobody but the test at it.
+struct Terminal {
+    keyboard: std::fs::File,
+    screen: std::fs::File,
+}
+
+impl Terminal {
+    fn open() -> Self {
+        use rustix::fs::{Mode, OFlags};
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        // Never the controlling terminal of the test.
+        let keyboard = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&keyboard).unwrap();
+        unlockpt(&keyboard).unwrap();
+        let name = ptsname(&keyboard, Vec::new()).unwrap();
+        let screen = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+        Self {
+            keyboard: keyboard.into(),
+            screen: screen.into(),
+        }
+    }
+
+    /// Whether what is typed shows.
+    fn echoes(&self) -> bool {
+        rustix::termios::tcgetattr(&self.screen)
+            .unwrap()
+            .local_modes
+            .contains(rustix::termios::LocalModes::ECHO)
+    }
+
+    /// `command` with `line` typed at its password prompt.
+    fn typed(&mut self, command: &mut Command, line: &str) -> Output {
+        let mut child = command
+            .stdin(self.screen.try_clone().unwrap())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut prompt = [0; b"Password: ".len()];
+        let stderr = child.stderr.as_mut().unwrap();
+        stderr.read_exact(&mut prompt).unwrap();
+        assert_eq!(&prompt, b"Password: ");
+        assert!(!self.echoes(), "a password is never typed visibly");
+        writeln!(self.keyboard, "{line}").unwrap();
+        child.wait_with_output().unwrap()
+    }
 }
 
 /// A server with an admin account, `root`, killed when the test ends.
@@ -154,15 +217,19 @@ impl Site {
     /// `falcon` as `who` runs it elsewhere: no configuration, a home of
     /// their own.
     fn remote(&self, who: &str, args: &[&str]) -> Output {
-        Command::new(EXE)
+        self.remotely(who, args).output().unwrap()
+    }
+
+    fn remotely(&self, who: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(EXE);
+        command
             .args(args)
             .env("XDG_CONFIG_HOME", self.home(who))
             .env("ROOT_PASSWORD", PASSWORD)
             .env("OTHER_PASSWORD", "another long secret")
             .env("CAMERA_PASSWORD", "camera-secret")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     fn json(&self, who: &str, args: &[&str]) -> Value {
@@ -207,6 +274,17 @@ async fn a_session_opens_with_login_and_ends_with_logout() {
     assert!(!signed_in.contains(token), "the token is not printed");
     ok(&site.remote("admin", &["cameras", "list"]));
 
+    // Signing in again is to the same server unless another is named.
+    let again = ["login", "root", "--password-env", "ROOT_PASSWORD"];
+    let error = refused(&site.remote("stranger", &again));
+    assert!(error.contains("--server"), "{error}");
+    let signed_in = ok(&site.remote("admin", &again));
+    assert!(signed_in.contains(&site.base), "{signed_in}");
+    let renewed: Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
+    assert_eq!(renewed["server"], saved["server"]);
+    assert_ne!(renewed["token"], saved["token"]);
+    let token = renewed["token"].as_str().unwrap();
+
     // The same token by name of a variable, on a machine never signed in.
     let by_token = Command::new(EXE)
         .args(["cameras", "list", "--server", &site.base])
@@ -228,6 +306,61 @@ async fn a_session_opens_with_login_and_ends_with_logout() {
         .unwrap();
     let error = refused(&ended);
     assert!(error.contains("401"), "the server ended it: {error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_is_the_first_line_piped_in() {
+    let site = Site::start().await;
+    let login = ["login", "root", "--server", &site.base];
+    let input = format!("{PASSWORD}\r\nmore\n");
+    ok(&piped(&mut site.remotely("admin", &login), &input));
+
+    let create = ["users", "create", "guest", "--role", "viewer"];
+    let input = "another long secret\n";
+    ok(&piped(&mut site.remotely("admin", &create), input));
+    ok(&site.login("guest", "guest", "OTHER_PASSWORD"));
+    let create = ["admin", "create", "second"];
+    ok(&piped(&mut site.local(&create), input));
+    ok(&site.login("second", "second", "OTHER_PASSWORD"));
+
+    for empty in ["", "\n"] {
+        let error = refused(&piped(&mut site.remotely("admin", &login), empty));
+        assert!(error.contains("no password was given"), "{error}");
+        let create = ["admin", "create", "third"];
+        let error = refused(&piped(&mut site.local(&create), empty));
+        assert!(error.contains("no password was given"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_typed_at_a_terminal_is_hidden() {
+    let site = Site::start().await;
+    let mut terminal = Terminal::open();
+    assert!(terminal.echoes());
+    let login = ["login", "root", "--server", &site.base];
+    ok(&terminal.typed(&mut site.remotely("admin", &login), PASSWORD));
+    assert!(terminal.echoes(), "echo is back on");
+    let error = refused(&terminal.typed(&mut site.remotely("admin", &login), ""));
+    assert!(error.contains("no password was given"), "{error}");
+    assert!(terminal.echoes(), "echo is back on after a refusal");
+
+    let typed = "another long secret";
+    let create = ["users", "create", "guest", "--role", "viewer"];
+    ok(&terminal.typed(&mut site.remotely("admin", &create), typed));
+    ok(&site.login("guest", "guest", "OTHER_PASSWORD"));
+    ok(&terminal.typed(&mut site.local(&["admin", "create", "second"]), typed));
+    ok(&site.login("second", "second", "OTHER_PASSWORD"));
+
+    // Without `stty` nothing hides it, so it is not asked for.
+    let blind = site
+        .remotely("admin", &login)
+        .env("PATH", site.dir.path().join("empty"))
+        .stdin(terminal.screen.try_clone().unwrap())
+        .output()
+        .unwrap();
+    let error = refused(&blind);
+    assert!(error.contains("--password-env"), "{error}");
+    assert!(!error.contains("Password: "), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -374,11 +507,20 @@ async fn accounts_are_managed_and_see_the_cameras_they_are_granted() {
         "{listed}"
     );
 
+    // A new password signs the account out and replaces the old one.
+    let update = ["users", "update", "guest", "--password-env"];
+    let error = refused(&site.remote("admin", &[update.as_slice(), &["UNSET_X"]].concat()));
+    assert!(error.contains("new password"), "{error}");
+    ok(&site.remote("admin", &[update.as_slice(), &["ROOT_PASSWORD"]].concat()));
+    refused(&site.remote("guest", &["users", "list"]));
+    refused(&site.login("guest", "guest", "OTHER_PASSWORD"));
+    ok(&site.login("guest", "guest", "ROOT_PASSWORD"));
+
     ok(&site.remote("admin", &["users", "sign-out", "guest"]));
     let error = refused(&site.remote("guest", &["cameras", "list"]));
     assert!(error.contains("falcon login"), "{error}");
     ok(&site.remote("admin", &["users", "update", "guest", "--disabled", "true"]));
-    refused(&site.login("guest", "guest", "OTHER_PASSWORD"));
+    refused(&site.login("guest", "guest", "ROOT_PASSWORD"));
     ok(&site.remote("admin", &["users", "delete", "guest"]));
     let error = refused(&site.remote("admin", &["users", "show", "guest"]));
     assert!(error.contains("no account is named"), "{error}");

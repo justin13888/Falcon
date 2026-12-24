@@ -1636,6 +1636,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rand 0.10.4",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

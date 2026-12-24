@@ -31,7 +31,7 @@ pub use args::{
 };
 pub use cameras::cameras;
 pub use export::export;
-pub use session::{login, logout};
+pub use session::{login, logout, password};
 pub use users::users;
 
 /// Run one command to its end. One request at a time needs one thread.

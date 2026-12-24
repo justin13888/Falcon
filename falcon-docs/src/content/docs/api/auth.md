@@ -66,8 +66,9 @@ with no known address they share one count.
 
 `falcon admin create <username> [--role admin|operator|viewer]
 [--password-env VAR] [--all-cameras]` creates an account directly in the
-database (migrating first). Without `--password-env` the password is the
-first line of stdin.
+database (migrating first). Without `--password-env` the password is
+asked for with echo off on a terminal, or is the first line of stdin. The
+container image has no `stty` to turn echo off, so pipe it there.
 
 ## Roles and grants
 

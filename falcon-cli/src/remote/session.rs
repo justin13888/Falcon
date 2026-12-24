@@ -230,9 +230,15 @@ pub(super) fn save(file: &Path, session: &Session) -> Result<()> {
     write().wrap_err_with(|| format!("saving the session to {}", file.display()))
 }
 
-/// The password from `$<env>`, else typed on the terminal, else the first
-/// line of standard input.
-pub(super) fn password(env: Option<&str>) -> Result<String> {
+/// The password from `$<env>`, else typed on the terminal with echo off,
+/// else the first line of standard input. `falcon admin create` reads its
+/// password here too.
+///
+/// # Errors
+///
+/// When the variable is not set, when echo cannot be turned off, or when
+/// the line is empty.
+pub fn password(env: Option<&str>) -> Result<String> {
     if let Some(name) = env {
         return std::env::var(name)
             .wrap_err_with(|| format!("--password-env names {name}, which is not set"));
