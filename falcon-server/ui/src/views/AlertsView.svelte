@@ -9,7 +9,7 @@
   import { api, ok, type Schemas } from "../lib/api";
   import { cameraName } from "../lib/cameras";
   import { words } from "../lib/format";
-  import { formToRule, ruleToForm } from "../lib/rules";
+  import { ruleToInput, withheldWarning } from "../lib/rules";
   import { Task } from "../lib/task.svelte";
 
   type Rule = Schemas["AlertRule"];
@@ -25,8 +25,10 @@
   onMount(() => void task.run(read));
 
   async function toggle(rule: Rule) {
+    const warning = withheldWarning(rule, rule.cameras, rule.camera_groups);
+    if (warning !== null && !confirm(`${warning} Save it?`)) return;
     await task.run(async () => {
-      const body = { ...formToRule(ruleToForm(rule)), enabled: !rule.enabled };
+      const body = { ...ruleToInput(rule), enabled: !rule.enabled };
       const path = { rule_id: rule.id };
       await ok(api.PUT("/api/alerts/rules/{rule_id}", { params: { path }, body }));
       await read();

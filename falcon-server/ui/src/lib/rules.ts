@@ -104,3 +104,32 @@ export const formToRule = (form: RuleForm): Schemas["AlertRuleInput"] => ({
       }
     : null,
 });
+
+/** What the API takes to leave `rule` as it is, but for the cameras and groups it withholds. */
+export function ruleToInput(rule: Schemas["AlertRule"]): Schemas["AlertRuleInput"] {
+  const {
+    id: _id,
+    withheld_cameras: _cameras,
+    withheld_camera_groups: _groups,
+    created_at: _created,
+    updated_at: _updated,
+    ...input
+  } = rule;
+  return input;
+}
+
+/**
+ * What saving `rule` for these cameras and groups does to those it names and
+ * its owner can no longer see, or null when there are none.
+ */
+export function withheldWarning(
+  rule: Schemas["AlertRule"],
+  cameras: string[],
+  groups: string[],
+): string | null {
+  if (rule.withheld_cameras + rule.withheld_camera_groups === 0) return null;
+  const drops = "This rule also names cameras or groups you can no longer see. Saving drops them";
+  return cameras.length + groups.length > 0
+    ? `${drops}.`
+    : `${drops}, and the rule is then for every camera you may see.`;
+}

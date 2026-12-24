@@ -2,7 +2,14 @@
   import { untrack } from "svelte";
 
   import { api, ok, type Schemas } from "../lib/api";
-  import { emptyRule, formToRule, ruleProblem, ruleToForm, TRIGGERS } from "../lib/rules";
+  import {
+    emptyRule,
+    formToRule,
+    ruleProblem,
+    ruleToForm,
+    TRIGGERS,
+    withheldWarning,
+  } from "../lib/rules";
   import { Task } from "../lib/task.svelte";
   import CameraPicker from "./CameraPicker.svelte";
 
@@ -17,6 +24,7 @@
 
   const form = $state(untrack(() => (rule === null ? emptyRule() : ruleToForm(rule))));
   const seen = $derived(form.triggers.includes("review_item"));
+  const warning = $derived(rule === null ? null : withheldWarning(rule, form.cameras, form.groups));
   const task = new Task();
 
   async function save(event: SubmitEvent) {
@@ -91,11 +99,7 @@
     bind:cameraIds={form.cameras}
     bind:groupIds={form.groups}
   />
-  {#if rule !== null && rule.withheld_cameras + rule.withheld_camera_groups > 0}
-    <p class="warn">
-      This rule also names cameras or groups you can no longer see. Saving drops them.
-    </p>
-  {/if}
+  {#if warning !== null}<p class="warn">{warning}</p>{/if}
   <div class="fields">
     {#if form.triggers.includes("camera_offline") || form.triggers.includes("camera_online")}
       <label class="field">
