@@ -245,12 +245,14 @@ depends = ["ui:install"]
 # The bundle under ui/dist is committed and embedded by include_dir! at
 # cargo build time, so a source change that is not rebuilt ships stale
 # assets. `git diff` sees modified and deleted files; `ls-files` names the
-# ones the rebuild *added*. Neither needs index.lock, which `git add -N`, as
+# ones the rebuild *added*. Neither takes index.lock, which `git add -N`, as
 # the sequential CI guard has it, does: `check` runs this beside
-# `ui:gen-api:check`, and the two raced for it.
+# `ui:gen-api:check`, and the two raced for it. autoRefreshIndex is off
+# because `git diff` otherwise takes the lock to refresh the index whenever
+# the rebuild rewrote files without changing them.
 run = [
     "npm run build",
-    "git diff --exit-code -- dist",
+    "git -c diff.autoRefreshIndex=false diff --exit-code -- dist",
     "git ls-files --others --exclude-standard -- dist | { ! grep .; }",
 ]
 
@@ -272,7 +274,7 @@ dir = "falcon-server/ui"
 depends = ["ui:install"]
 run = [
     "npm run gen:api",
-    "git diff --exit-code -- src/api/schema.ts",
+    "git -c diff.autoRefreshIndex=false diff --exit-code -- src/api/schema.ts",
     "git ls-files --others --exclude-standard -- src/api/schema.ts | { ! grep .; }",
 ]
 
