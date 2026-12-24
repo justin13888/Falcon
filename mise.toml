@@ -53,7 +53,9 @@ run = "cargo nextest run --workspace"
 
 [tasks."test:embed-ui"]
 description = "Correctness: what falcon-server serves with the ops UI embedded"
-wait_for = ["ui:install", "ui:build"]
+# After `test`: both put their `falcon` at target/debug/falcon, with and
+# without the app in it, and the smoke test runs the one it finds there.
+wait_for = ["ui:install", "ui:build", "test"]
 run = "cargo nextest run -p falcon-server --features embed-ui -E 'test(ui::) or binary(smoke)'"
 
 [tasks."format:check"]
