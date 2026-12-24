@@ -677,6 +677,142 @@ async fn the_face_detector_session_uses_the_detection_tuning() {
     );
 }
 
+/// The memory `face` configures over `infra`, under a fixed master key.
+fn face_memory(
+    infra: &testkit::TestInfra,
+    face: &falcon_core::FaceConfig,
+) -> Arc<crate::face_memory::SealedFaces> {
+    crate::face_memory::SealedFaces::new(
+        infra.repos.unassigned_faces.clone(),
+        testkit::envelope_over(
+            Some([7; 32]),
+            Arc::new(falcon_storage::MemoryDekStore::default()),
+        ),
+        falcon_core::WallClock::shared(),
+        face,
+    )
+}
+
+/// adr/0074: `face.match_threshold`, `match_margin` and `unknown_threshold`
+/// decide what one frame says, each in its own place.
+#[tokio::test]
+async fn the_face_settings_reach_the_matcher() {
+    use falcon_core::{FaceEnrollment, FaceEnrollmentId, FaceIdentity, FaceIdentityId};
+    use falcon_vision::FaceVerdict;
+
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let now = jiff::Timestamp::now();
+    let mut ids = Vec::new();
+    for (name, embedding) in [("Alice", [1.0, 0.0, 0.0]), ("Bob", [0.0, 1.0, 0.0])] {
+        let id = FaceIdentityId::new();
+        let person = FaceIdentity {
+            id,
+            name: name.into(),
+            description: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let sample = FaceEnrollment {
+            id: FaceEnrollmentId::new(),
+            identity_id: id,
+            embedding: embedding.to_vec(),
+            source_storage_key: None,
+            created_at: now,
+        };
+        infra.repos.faces.create_identity(&person).await.unwrap();
+        infra.repos.faces.add_enrollment(&sample).await.unwrap();
+        ids.push(id);
+    }
+    let mut settings = falcon_core::RuntimeSettings::default();
+    settings.detection.enabled = false;
+    settings.face.enabled = false;
+    settings.face.match_threshold = 0.7;
+    settings.face.match_margin = 0.25;
+    settings.face.unknown_threshold = 0.1;
+    let memory = face_memory(&infra, &settings.face);
+    let matcher = super::wire_models::select(&settings, &infra.repos, &memory)
+        .await
+        .unwrap()
+        .face_matcher;
+
+    // How alike each face is to Alice and to Bob, and what that makes it.
+    for (alice, bob, expected) in [
+        (0.75, 0.45, "Alice"),
+        (0.75, 0.55, "unsure"), // no clear lead
+        (0.65, 0.0, "unsure"),  // not alike enough
+        (0.15, 0.0, "unsure"),  // not unlike enough
+        (0.05, 0.0, "stranger"),
+    ] {
+        let rest = (1.0_f32 - alice * alice - bob * bob).sqrt();
+        let verdict = match matcher.match_face(&[alice, bob, rest]).await.unwrap() {
+            FaceVerdict::Match(found) if Some(&found.identity_id) == ids.first() => "Alice",
+            FaceVerdict::Match(_) => "Bob",
+            FaceVerdict::Unsure => "unsure",
+            FaceVerdict::Stranger => "stranger",
+        };
+        assert_eq!(verdict, expected, "{alice} {bob}");
+    }
+}
+
+/// adr/0074: what a face must be like, how many frames must agree and
+/// whether it is remembered are the settings', for live faces.
+#[tokio::test]
+async fn the_face_settings_reach_live_faces() {
+    use falcon_core::{CameraId, FaceConfig, FaceSightingId, UnassignedFace, UnassignedFaceId};
+    use falcon_vision::{FaceRules, StubFaceDetector, StubFaceEmbedder};
+
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let camera_id: CameraId = infra.insert_camera("porch").await.unwrap();
+    let stack = |memory_enabled| {
+        let face = FaceConfig {
+            min_face_size: 51,
+            min_sharpness: 12.5,
+            recognition_confidence: 0.75,
+            match_frames: 5,
+            memory_enabled,
+            ..FaceConfig::default()
+        };
+        super::wire_models::Models::assemble(
+            None,
+            Some(Arc::new(StubFaceDetector { faces: vec![] })),
+            Some(Arc::new(StubFaceEmbedder::zeros(4))),
+            Arc::new(infra.repos.clone()),
+            &face,
+            &face_memory(&infra, &face),
+        )
+        .faces
+        .unwrap()
+    };
+
+    let off = stack(false);
+    assert_eq!(
+        off.rules,
+        FaceRules {
+            min_size: 51.0,
+            min_sharpness: 12.5,
+            min_confidence: 0.75,
+            match_frames: 5,
+        }
+    );
+    assert!(off.memory.is_none(), "opt-in");
+
+    let face = UnassignedFace {
+        id: UnassignedFaceId::new(),
+        sighting_id: FaceSightingId::new(),
+        camera_id,
+        seen_at: jiff::Timestamp::now(),
+        embedding: vec![0.5; 4],
+    };
+    let memory = stack(true).memory.expect("turned on");
+    memory
+        .remember(&face, bytes::Bytes::from_static(b"jpeg"))
+        .await
+        .unwrap();
+    let kept = &infra.repos.unassigned_faces;
+    let kept = kept.list(jiff::Timestamp::MIN).await.unwrap();
+    assert_eq!(kept.iter().map(|k| k.id).collect::<Vec<_>>(), [face.id]);
+}
+
 /// With a face model missing nothing can be embedded, so enrollment is off
 /// (the API answers 503) instead of finding no face in every photo.
 #[tokio::test]
@@ -688,7 +824,8 @@ async fn a_missing_face_model_leaves_no_enroller() {
     settings.face.enabled = true;
     settings.face.detector_model_path = dir.path().join("detector.onnx");
     settings.face.embedder_model_path = dir.path().join("embedder.onnx");
-    let models = super::wire_models::select(&settings, &infra.repos)
+    let memory = face_memory(&infra, &settings.face);
+    let models = super::wire_models::select(&settings, &infra.repos, &memory)
         .await
         .unwrap();
     assert!(models.faces.is_none());
@@ -700,8 +837,7 @@ async fn a_missing_face_model_leaves_no_enroller() {
 #[tokio::test]
 async fn both_face_models_give_an_enroller_that_shares_them() {
     use falcon_vision::{
-        BoundingBox, CosineFaceMatcher, FaceDetection, FaceDetector, FaceEmbedder, FaceMatcher,
-        StubFaceDetector, StubFaceEmbedder,
+        BoundingBox, FaceDetection, FaceDetector, FaceEmbedder, StubFaceDetector, StubFaceEmbedder,
     };
 
     let infra = testkit::TestInfra::new().await.unwrap();
@@ -724,17 +860,16 @@ async fn both_face_models_give_an_enroller_that_shares_them() {
         }],
     });
     let embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 2));
-    let matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
-        Arc::new(infra.repos.clone()),
-        falcon_vision::MatchRules::default(),
-    ));
+    let face = falcon_core::FaceConfig::default();
+    let memory = face_memory(&infra, &face);
     let assemble = |detector, embedder| {
         super::wire_models::Models::assemble(
             None,
             detector,
             embedder,
-            matcher.clone(),
-            falcon_vision::FaceRules::default(),
+            Arc::new(infra.repos.clone()),
+            &face,
+            &memory,
         )
     };
 

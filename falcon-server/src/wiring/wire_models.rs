@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, RuntimeSettings};
+use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FaceGallery, RuntimeSettings};
 use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
@@ -15,6 +15,8 @@ use falcon_vision::{
     load_face_detector,
 };
 use tracing::{info, warn};
+
+use crate::face_memory::SealedFaces;
 
 /// Capacity of the hand-off channel between the per-camera audio tees and
 /// the audio analyzer ([server/wiring] pinned constants). Sized for a few
@@ -360,22 +362,38 @@ pub(super) struct Models {
 }
 
 impl Models {
-    /// Put the resolved models together: with both face models present, a
-    /// face stack for live matching and an enroller over the same two.
+    /// Put the resolved models together under `face`'s rules: a matcher over
+    /// `gallery`, and with both face models present a face stack for live
+    /// matching, keeping faces in `memory` while that is on, and an enroller
+    /// over the same two.
     pub(super) fn assemble(
         object_detector: Option<Arc<dyn BatchDetector>>,
         face_detector: Option<Arc<dyn FaceDetector>>,
         face_embedder: Option<Arc<dyn FaceEmbedder>>,
-        face_matcher: Arc<dyn FaceMatcher>,
-        face_rules: FaceRules,
+        gallery: Arc<dyn FaceGallery>,
+        face: &FaceConfig,
+        memory: &Arc<SealedFaces>,
     ) -> Self {
+        let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
+            gallery,
+            MatchRules {
+                threshold: face.match_threshold,
+                margin: face.match_margin,
+                unknown_below: face.unknown_threshold,
+            },
+        ));
         let faces = match (face_detector, face_embedder) {
             (Some(detector), Some(embedder)) => Some(falcon_vision::FaceStack {
                 detector,
                 embedder,
                 matcher: face_matcher.clone(),
-                rules: face_rules,
-                memory: None,
+                rules: FaceRules {
+                    min_size: face.min_face_size as f32,
+                    min_sharpness: face.min_sharpness,
+                    min_confidence: face.recognition_confidence,
+                    match_frames: face.match_frames,
+                },
+                memory: memory.for_analysis(),
             }),
             _ => None,
         };
@@ -394,8 +412,13 @@ impl Models {
     }
 }
 
-/// Resolve every analysis model per the selection matrix.
-pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> eyre::Result<Models> {
+/// Resolve every analysis model per the selection matrix. Faces nobody is
+/// recognised by are kept in `memory` while it is on.
+pub(super) async fn select(
+    config: &RuntimeSettings,
+    repos: &Repositories,
+    memory: &Arc<SealedFaces>,
+) -> eyre::Result<Models> {
     // Object detection master switch (adr/0011): `detection.enabled =
     // false`, or a missing model, leaves no camera analysed at all.
     let object_detector: Option<Arc<dyn BatchDetector>> = if config.detection.enabled {
@@ -431,27 +454,16 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     // API's face enrollment and deletion always have a handle
     // to `refresh()` after they commit (cv/face.md freshness contract). It is
     // only handed to the scheduler for live matching when `face.enabled`.
-    let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
-        Arc::new(repos.clone()),
-        MatchRules {
-            threshold: config.face.match_threshold,
-            margin: config.face.match_margin,
-            unknown_below: config.face.unknown_threshold,
-        },
-    ));
-    if let Err(e) = face_matcher.refresh().await {
-        warn!(error = %e, "face matcher initial refresh failed");
-    }
-    Ok(Models::assemble(
+    let models = Models::assemble(
         object_detector,
         face_detector,
         face_embedder,
-        face_matcher,
-        FaceRules {
-            min_size: config.face.min_face_size as f32,
-            min_sharpness: config.face.min_sharpness,
-            min_confidence: config.face.recognition_confidence,
-            match_frames: config.face.match_frames,
-        },
-    ))
+        Arc::new(repos.clone()),
+        &config.face,
+        memory,
+    );
+    if let Err(e) = models.face_matcher.refresh().await {
+        warn!(error = %e, "face matcher initial refresh failed");
+    }
+    Ok(models)
 }

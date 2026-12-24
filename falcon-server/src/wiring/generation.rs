@@ -148,12 +148,18 @@ impl Generation {
             .check()
             .map_err(|e| eyre::eyre!("invalid runtime settings: {e}"))?;
         let decoder = wire_vision::keyframe_decoder();
+        let face_memory = SealedFaces::new(
+            repos.unassigned_faces.clone(),
+            crate::keys::envelope(config, repos),
+            clock.clone(),
+            &settings.face,
+        );
         let wire_models::Models {
             object_detector,
             faces,
             face_matcher,
             face_enroller,
-        } = wire_models::select(settings, repos).await?;
+        } = wire_models::select(settings, repos, &face_memory).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
         let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
@@ -173,16 +179,6 @@ impl Generation {
         let cv_persistence_health = cv_health.component("cv:persistence");
         let stills: Arc<dyn falcon_core::StillStore> =
             Arc::new(MediaStills::new(media.clone(), repos.stills.clone()));
-        let face_memory = SealedFaces::new(
-            repos.unassigned_faces.clone(),
-            crate::keys::envelope(config, repos),
-            clock.clone(),
-            &settings.face,
-        );
-        let faces = faces.map(|stack| falcon_vision::FaceStack {
-            memory: face_memory.for_analysis(),
-            ..stack
-        });
         let analysis = match object_detector {
             Some(detector) => Some(Arc::new(wire_analysis::AnalysisRig::new(
                 detector,
@@ -321,3 +317,6 @@ impl Generation {
         handles
     }
 }
+
+#[cfg(test)]
+mod tests;
