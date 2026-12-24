@@ -42,7 +42,7 @@
     void read();
     return onEvent("face_match", (match) => {
       if (shownId === "" || match.identity_id === shownId) {
-        matches = [match, ...matches].slice(0, MATCHES);
+        matches = [match, ...matches.filter((m) => m.id !== match.id)].slice(0, MATCHES);
       }
     });
   });
