@@ -24,6 +24,7 @@ use super::redact::{REDACTED, Redactor, serial_hash};
 use super::report::{CameraReport, StreamUrls, build_report};
 use super::verdict::{CheckId, Status, Verdict, assess};
 use super::verify;
+use super::{OnvifTarget, Target, Timing, check, plan};
 
 // ---------------------------------------------------------------------------
 // Recorded probe results
@@ -851,4 +852,75 @@ proptest! {
         damaged.truncate(cut % (bytes.len() + 1));
         let _ = video_samples(&init, &damaged);
     }
+}
+
+// ---------------------------------------------------------------------------
+// A run without the command line
+// ---------------------------------------------------------------------------
+
+fn target(main: &str) -> Target {
+    Target {
+        main: Url::parse(main).unwrap(),
+        sub: None,
+        transport: RtspTransport::Tcp,
+        credentials: Some(("admin".to_owned(), "s3cret".to_owned())),
+        onvif: OnvifTarget::Skip,
+    }
+}
+
+const QUICK: Timing = Timing {
+    probe: Duration::from_secs(2),
+    record: Duration::from_secs(1),
+    analysis: Duration::from_secs(1),
+    events: Duration::from_secs(1),
+};
+
+/// A camera nobody answers for is a report that says so, not an error, and
+/// what it says names neither the camera nor its account.
+#[tokio::test]
+async fn check_reports_an_unreachable_camera() {
+    // Port 1 refuses at once.
+    let target = target("rtsp://127.0.0.1:1/stream");
+    let report = check(&target, QUICK).await.unwrap();
+    assert_eq!(report.verdict, Verdict::Fail);
+    let ids: Vec<CheckId> = report.checks.iter().map(|c| c.id).collect();
+    assert_eq!(ids, CheckId::ALL);
+    let of = |id| report.checks.iter().find(|c| c.id == id).unwrap().status;
+    assert_eq!(of(CheckId::RtspMain), Status::Fail);
+    assert_eq!(of(CheckId::OnvifDevice), Status::Skip);
+    assert!(verify::check(&report).is_empty());
+    let json = serde_json::to_string(&report).unwrap();
+    for secret in ["127.0.0.1", "admin", "s3cret"] {
+        assert!(!json.contains(secret), "{secret} leaked: {json}");
+    }
+    assert!(!format!("{target:?}").contains("s3cret"));
+}
+
+#[tokio::test]
+async fn check_refuses_what_is_not_rtsp() {
+    let refused = check(&target("synthetic://cam/stream"), QUICK).await;
+    assert!(refused.unwrap_err().to_string().contains("rtsp://"));
+}
+
+#[test]
+fn the_conventional_onvif_service_is_on_the_camera_s_host() {
+    let scratch = tempfile::tempdir().unwrap();
+    let planned = |onvif: OnvifTarget| {
+        let target = Target {
+            onvif,
+            ..target("rtsp://cam.lan/main")
+        };
+        let (plan, _) = plan(&target, QUICK, scratch.path()).unwrap();
+        plan.onvif.map(|(client, window)| {
+            assert_eq!(window, QUICK.events);
+            client.media_service_url().host_str().unwrap().to_owned()
+        })
+    };
+    assert_eq!(planned(OnvifTarget::Skip), None);
+    let conventional = planned(OnvifTarget::Conventional);
+    assert_eq!(conventional.as_deref(), Some("cam.lan"));
+    let named = planned(OnvifTarget::At(
+        Url::parse("http://other.lan/onvif/device_service").unwrap(),
+    ));
+    assert_eq!(named.as_deref(), Some("other.lan"));
 }

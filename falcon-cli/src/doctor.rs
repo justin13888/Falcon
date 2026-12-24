@@ -17,6 +17,9 @@
 //! function so a run can be judged again without a camera.
 //! [`build_report`] writes them as a redacted `falcon-camera-report/v2`
 //! document (docs/reference/camera-report-v2.md).
+//!
+//! [`run`] is the command line's run and [`check`] the server's, for a
+//! camera about to be added (adr/0078). Both go through [`plan`].
 
 // Diagnostics go to stderr; stdout is the report.
 #![allow(clippy::print_stderr)]
@@ -222,13 +225,162 @@ async fn load_detector(
     Ok((Arc::new(loaded), provider))
 }
 
+/// One camera to test, whoever named it: the command line or the API.
+#[derive(Clone)]
+pub struct Target {
+    /// The recorded stream. Credentials inline in it, percent-encoded, are
+    /// used where `credentials` names none.
+    pub main: Url,
+    /// The analysis substream.
+    pub sub: Option<Url>,
+    pub transport: RtspTransport,
+    /// User name and password for RTSP and ONVIF.
+    pub credentials: Option<(String, String)>,
+    pub onvif: OnvifTarget,
+}
+
+impl std::fmt::Debug for Target {
+    /// Names neither the streams nor the credentials: a camera URL can
+    /// carry a password anywhere in it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Target")
+            .field("sub", &self.sub.is_some())
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Which ONVIF device service a [`Target`] is tested at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnvifTarget {
+    /// None: the ONVIF checks are skipped.
+    Skip,
+    /// `http://{main stream's host}/onvif/device_service`.
+    Conventional,
+    At(Url),
+}
+
+/// How long the stages of a run may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Deadline for each stream to answer and characterise itself.
+    pub probe: Duration,
+    /// How long to record; zero skips the record stage.
+    pub record: Duration,
+    /// How long to decode the analysis source.
+    pub analysis: Duration,
+    /// How long to pull ONVIF events.
+    pub events: Duration,
+}
+
+/// The run that tests `target`, without an inference pass or a still, with
+/// the record stage writing under `scratch`; and the redactor that has
+/// learnt every secret and host `target` names.
+///
+/// # Errors
+///
+/// A stream that is not RTSP, or a conventional ONVIF address for a stream
+/// without a host.
+pub fn plan(target: &Target, timing: Timing, scratch: &Path) -> Result<(DoctorPlan, Redactor)> {
+    let mut redactor = Redactor::new();
+    redactor.learn_url(&target.main);
+    if let Some(sub) = &target.sub {
+        redactor.learn_url(sub);
+    }
+    if let OnvifTarget::At(onvif) = &target.onvif {
+        redactor.learn_url(onvif);
+    }
+    let credentials = target.credentials.as_ref();
+    if let Some((user, password)) = credentials {
+        redactor.learn(user);
+        redactor.learn(password);
+    }
+
+    let main = rtsp_ingest(&target.main, target.transport, credentials)?;
+    let sub = target
+        .sub
+        .as_ref()
+        .map(|url| rtsp_ingest(url, target.transport, credentials))
+        .transpose()?;
+
+    let endpoint = match &target.onvif {
+        OnvifTarget::Skip => None,
+        OnvifTarget::At(url) => Some(url.clone()),
+        OnvifTarget::Conventional => Some(
+            derive_onvif_endpoint(&target.main)
+                .ok_or_else(|| eyre::eyre!("cannot derive an ONVIF endpoint; pass --onvif"))?,
+        ),
+    };
+    let onvif = endpoint.map(|endpoint| {
+        let timeout = timing
+            .probe
+            .clamp(Duration::from_secs(1), Duration::from_secs(10));
+        let mut client = OnvifClient::new(endpoint).with_timeout(timeout);
+        if let Some((user, password)) = onvif_credentials(credentials, &target.main) {
+            client = client.with_password(user, CameraPassword::new(password));
+        }
+        (client, timing.events)
+    });
+
+    let plan = DoctorPlan {
+        main,
+        sub,
+        probe_timeout: timing.probe,
+        record_window: (!timing.record.is_zero()).then_some(timing.record),
+        analysis_window: timing.analysis,
+        detector: DetectorPlan::None,
+        onvif,
+        snapshot: None,
+        scratch: scratch.to_path_buf(),
+    };
+    Ok((plan, redactor))
+}
+
+/// Test `target` and report on it: the same stages, checks and redaction as
+/// `falcon camera doctor`, for a caller that is already running, such as
+/// the server. Dropping the future stops the run and removes what it
+/// recorded.
+///
+/// # Errors
+///
+/// As [`plan`], or when no temporary directory can be made. A camera that
+/// fails its checks is a report, not an error.
+pub async fn check(target: &Target, timing: Timing) -> Result<CameraReport> {
+    let scratch = scratch_dir()?;
+    let (plan, redactor) = plan(target, timing, scratch.path())?;
+    let obs = diagnose(plan).await;
+    let urls = StreamUrls {
+        main: target.main.clone(),
+        sub: target.sub.clone(),
+        transport: target.transport,
+    };
+    Ok(report_on(&obs, &urls, &redactor))
+}
+
+/// The directory the record stage fills, removed when dropped.
+fn scratch_dir() -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("falcon-doctor-")
+        .tempdir()
+        .wrap_err("cannot create a temporary directory for the record stage")
+}
+
+/// Judge `obs` and write it up as of now.
+fn report_on(obs: &Observations, urls: &StreamUrls, redactor: &Redactor) -> CameraReport {
+    build_report(
+        obs,
+        &assess(obs),
+        urls,
+        redactor,
+        env!("CARGO_PKG_VERSION"),
+        jiff::Timestamp::now(),
+    )
+}
+
 /// `falcon camera doctor`.
 pub fn run(args: DoctorArgs) -> Result<()> {
     let _guard = falcon_core::init_minimal_stderr("warn")?;
-    let scratch = tempfile::Builder::new()
-        .prefix("falcon-doctor-")
-        .tempdir()
-        .wrap_err("cannot create a temporary directory for the record stage")?;
+    let scratch = scratch_dir()?;
     let (plan, redactor) = prepare(&args, scratch.path())?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -239,20 +391,12 @@ pub fn run(args: DoctorArgs) -> Result<()> {
     drop(runtime);
     drop(scratch);
 
-    let assessment = assess(&obs);
     let urls = StreamUrls {
         main: args.url.clone(),
         sub: args.sub_url.clone(),
         transport: RtspTransport::from(args.transport),
     };
-    let report = build_report(
-        &obs,
-        &assessment,
-        &urls,
-        &redactor,
-        env!("CARGO_PKG_VERSION"),
-        jiff::Timestamp::now(),
-    );
+    let report = report_on(&obs, &urls, &redactor);
     emit(&report, args.output.as_deref())?;
     for check in &report.checks {
         if matches!(check.status, Status::Warn | Status::Fail) {
@@ -272,10 +416,8 @@ pub fn run(args: DoctorArgs) -> Result<()> {
     }
 }
 
-/// The plan [`run`] diagnoses for `args`, with the record stage writing
-/// under `scratch`, and the redactor that has learnt every secret and host
-/// the command line names. Reads the `--password-env` variable.
-pub fn prepare(args: &DoctorArgs, scratch: &Path) -> Result<(DoctorPlan, Redactor)> {
+/// The camera `args` names. Reads the `--password-env` variable.
+fn target(args: &DoctorArgs) -> Result<Target> {
     let password = match &args.password_env {
         Some(name) => Some(
             std::env::var(name)
@@ -283,61 +425,34 @@ pub fn prepare(args: &DoctorArgs, scratch: &Path) -> Result<(DoctorPlan, Redacto
         ),
         None => None,
     };
-    let transport = RtspTransport::from(args.transport);
-
-    let mut redactor = Redactor::new();
-    redactor.learn_url(&args.url);
-    if let Some(sub) = &args.sub_url {
-        redactor.learn_url(sub);
-    }
-    if let Some(onvif) = &args.onvif {
-        redactor.learn_url(onvif);
-    }
-    for secret in [args.user.as_deref(), password.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        redactor.learn(secret);
-    }
-
-    let credentials = args.user.clone().zip(password);
-    let main = rtsp_ingest(&args.url, transport, credentials.as_ref())?;
-    let sub = args
-        .sub_url
-        .as_ref()
-        .map(|url| rtsp_ingest(url, transport, credentials.as_ref()))
-        .transpose()?;
-
-    let onvif = if args.no_onvif {
-        None
-    } else {
-        let endpoint = match &args.onvif {
-            Some(url) => url.clone(),
-            None => derive_onvif_endpoint(&args.url)
-                .ok_or_else(|| eyre::eyre!("cannot derive an ONVIF endpoint; pass --onvif"))?,
-        };
-        let mut client =
-            OnvifClient::new(endpoint).with_timeout(Duration::from_secs(args.timeout.clamp(1, 10)));
-        if let Some((user, password)) = onvif_credentials(credentials.as_ref(), &args.url) {
-            client = client.with_password(user, CameraPassword::new(password));
-        }
-        Some((client, Duration::from_secs(args.events_seconds.max(1))))
+    let onvif = match &args.onvif {
+        _ if args.no_onvif => OnvifTarget::Skip,
+        Some(url) => OnvifTarget::At(url.clone()),
+        None => OnvifTarget::Conventional,
     };
-
-    let plan = DoctorPlan {
-        main,
-        sub,
-        probe_timeout: Duration::from_secs(args.timeout.max(1)),
-        record_window: (args.record_seconds > 0).then(|| Duration::from_secs(args.record_seconds)),
-        analysis_window: Duration::from_secs(args.analysis_seconds.max(1)),
-        detector: args
-            .model
-            .clone()
-            .map_or(DetectorPlan::None, DetectorPlan::Model),
+    Ok(Target {
+        main: args.url.clone(),
+        sub: args.sub_url.clone(),
+        transport: RtspTransport::from(args.transport),
+        credentials: args.user.clone().zip(password),
         onvif,
-        snapshot: args.snapshot.clone(),
-        scratch: scratch.to_path_buf(),
+    })
+}
+
+/// The plan [`run`] diagnoses for `args`: [`plan`] with the command line's
+/// model and still. Reads the `--password-env` variable.
+pub fn prepare(args: &DoctorArgs, scratch: &Path) -> Result<(DoctorPlan, Redactor)> {
+    let timing = Timing {
+        probe: Duration::from_secs(args.timeout.max(1)),
+        record: Duration::from_secs(args.record_seconds),
+        analysis: Duration::from_secs(args.analysis_seconds.max(1)),
+        events: Duration::from_secs(args.events_seconds.max(1)),
     };
+    let (mut plan, redactor) = plan(&target(args)?, timing, scratch)?;
+    if let Some(model) = &args.model {
+        plan.detector = DetectorPlan::Model(model.clone());
+    }
+    plan.snapshot.clone_from(&args.snapshot);
     Ok((plan, redactor))
 }
 
