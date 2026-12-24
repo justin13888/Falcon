@@ -150,7 +150,7 @@ async fn a_stopping_server_keeps_its_leases_until_its_chains_have_stopped() {
     peer.leave_now().await;
     stopping.heard(Signal::Leases);
     share
-        .wait_for(|share| share.owner(second) == Owner::Nobody)
+        .wait_for(|share| share.owner(second) != Owner::Peer(None))
         .await
         .unwrap();
     assert_eq!(owned(&stopping), BTreeSet::from([first]), "takes no more");

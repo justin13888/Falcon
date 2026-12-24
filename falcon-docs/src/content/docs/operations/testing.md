@@ -103,7 +103,10 @@ fails CI instead of an operator's boot.
 `falcon-server/tests/failover.rs` (adr/0075) runs two servers on one
 PostgreSQL database and one store, and kills one: the other takes its
 cameras within the lease, the gap in their footage is bounded, nothing is
-recorded twice, and the timeline plays across it. It uses the suite's
+recorded twice, and the timeline plays across it. Asked to stop instead, a
+server stores all it recorded and hands its cameras over at once. Until
+then a clip from either server holds the footage still in one's spool. It
+uses the suite's
 PostgreSQL server through `testkit::PostgresDatabase`.
 
 ### Live latency
