@@ -569,7 +569,9 @@ alignment. Identities and `face_matches` stay.
 (`known`, `unknown`, `cant_tell`) and an `identity_id` set only when known;
 deleting an identity resets its sightings to `cant_tell`. It holds no
 biometrics. `face_sighting_items` links a sighting to every review item its
-person was in view during, the first of which is also its `review_item_id`.
+person was in view during. `review_item_id` is only the one open when the face
+was first seen: `NULL` if none was, and it stays `NULL` when a later item is
+linked.
 `unassigned_faces` holds the faces kept to enroll people from:
 `embedding` and `thumbnail` are sealed under the camera's data key, and rows
 expire.

@@ -24,8 +24,9 @@ CREATE INDEX idx_face_sightings_time ON face_sightings(occurred_at DESC);
 CREATE INDEX idx_face_sightings_camera_time ON face_sightings(camera_id, occurred_at DESC);
 CREATE INDEX idx_face_sightings_identity ON face_sightings(identity_id);
 
--- Every review item a sighting's person was in view during; the first is
--- also `face_sightings.review_item_id`.
+-- Every review item a sighting's person was in view during.
+-- `face_sightings.review_item_id` is the one open when the face was first
+-- seen, if any: it stays NULL when only later items are linked.
 CREATE TABLE face_sighting_items (
     review_item_id TEXT NOT NULL,
     sighting_id    TEXT NOT NULL,
