@@ -1,6 +1,8 @@
 <script lang="ts">
   // One review item: a picture of it, what was in it, and what the caller may
   // do with it. Reviewed is the caller's own mark; the others are everyone's.
+  import { untrack } from "svelte";
+
   import { api, ok, type Schemas } from "../lib/api";
   import { cameraName } from "../lib/cameras";
   import { dateTime, duration, percent, words } from "../lib/format";
@@ -24,19 +26,45 @@
   const params = $derived({ params: { path: { review_item_id: item.id } } });
   const names = $derived(item.labels.map(words).join(", ") || "motion");
   const task = new Task();
+  /** How long after the last news of an item its picture may still be on its way. */
+  const FRESH_MS = 60_000;
+  const ASK_AGAIN_MS = 5_000;
+
   /** Undefined until asked for, null when there is none. */
   let still = $state<Schemas["Still"] | null>();
+  let visible = $state(false);
 
-  async function findStill() {
-    if (still !== undefined) return;
+  async function findStill(id: string) {
+    let found: Schemas["Still"] | undefined;
     try {
       const rows = await ok(
-        api.GET("/api/stills", { params: { query: { review_item_id: item.id, limit: 10 } } }),
+        api.GET("/api/stills", { params: { query: { review_item_id: id, limit: 10 } } }),
       );
-      still = rows.find((row) => row.kind === "snapshot") ?? rows[0] ?? null;
+      found = rows.find((row) => row.kind === "snapshot") ?? rows[0];
     } catch {
-      still = null;
+      // Shown as none.
     }
+    still = found ?? still ?? null;
+  }
+
+  // An item is heard of before its picture is stored: it is asked for again
+  // with each news of the item, and once a little after.
+  $effect(() => {
+    const { id, ended_at } = item;
+    if (!visible || untrack(() => still)) return;
+    void findStill(id);
+    if (ended_at && Date.now() - Date.parse(ended_at) > FRESH_MS) return;
+    const again = setTimeout(() => {
+      if (!still) void findStill(id);
+    }, ASK_AGAIN_MS);
+    return () => clearTimeout(again);
+  });
+
+  function watch() {
+    visible = true;
+    return () => {
+      visible = false;
+    };
   }
 
   const reviewed = () =>
@@ -72,7 +100,7 @@
     );
 </script>
 
-<li class={entry.reviewed_at ? "panel stack reviewed" : "panel stack"} {@attach whileVisible(() => void findStill())}>
+<li class={entry.reviewed_at ? "panel stack reviewed" : "panel stack"} {@attach whileVisible(watch)}>
   {#if still}
     <ApiImage path={stillPath(still.id)} alt={`${names} at ${$cameraName(item.camera_id)}`} />
   {:else}
