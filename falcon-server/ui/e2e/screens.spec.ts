@@ -1,8 +1,12 @@
 // Each screen: that it shows what the server says, that what it offers sends
 // the request it stands for, and that it is usable (`settled`).
+import { readFile } from "node:fs/promises";
+
 import type { Page } from "playwright/test";
 
 import {
+  ago,
+  alertRule,
   BOB,
   FRONT,
   notification,
@@ -95,13 +99,14 @@ test("live: a camera's state and detections follow the event stream", async ({ p
   await expect(page.getByText("connection refused")).toBeHidden();
 
   // A server that restarts is found again, and told what was last heard.
+  // What happened meanwhile then arrives, once.
   api.dropStreams();
-  await expect.poll(() => api.listening).toBe(true);
+  expect(api.listening).toBe(false);
   const dog = { id: "d", camera_id: YARD, occurred_at: at, label: "dog", confidence: 0.8 };
-  await expect(async () => {
-    api.emit({ kind: "detection", ...dog, bbox: [0, 0, 1, 1] });
-    await expect(page.getByText("dog", { exact: true })).toBeVisible({ timeout: 200 });
-  }).toPass();
+  api.emit({ kind: "detection", ...dog, bbox: [0, 0, 1, 1] });
+  await expect(page.getByText("dog", { exact: true })).toBeVisible();
+  const connections = api.received.filter((r) => r.path === "/api/events/stream");
+  expect(connections.map((r) => r.lastEventId)).toEqual([undefined, "1"]);
 });
 
 test("review: items leave the queue as they are reviewed", async ({ page, api }) => {
@@ -126,7 +131,9 @@ test("review: items leave the queue as they are reviewed", async ({ page, api })
   expect(api.last("PUT", `/api/review/${PERSON_ITEM}/reviewed`)?.csrf).toBe(true);
 
   await expect.poll(() => api.listening).toBe(true);
-  api.emit({ kind: "review_item", ...reviewItem({ labels: ["bicycle"], ended_at: null }) });
+  const bicycle = reviewItem({ labels: ["bicycle"], ended_at: null });
+  api.review.push({ item: bicycle });
+  api.emit({ kind: "review_item", ...bicycle });
   await expect(page.getByRole("heading", { name: "bicycle" })).toBeVisible();
 
   await page.getByRole("button", { name: "Detections" }).click();
@@ -136,6 +143,96 @@ test("review: items leave the queue as they are reviewed", async ({ page, api })
   await page.getByRole("button", { name: "Mark all shown reviewed" }).click();
   await expect(page.getByText("Nothing left to review.")).toBeVisible();
   expect(api.review.every((entry) => entry.reviewed_at)).toBe(true);
+});
+
+test("review: marks outlast news of an item, which says nothing of them", async ({ page, api }) => {
+  const [going, done] = [reviewItem({ ended_at: null }), reviewItem({ ended_at: null })];
+  api.review = [{ item: { ...going } }, { item: { ...done }, reviewed_at: ago(1) }];
+  await page.goto("/ui/review");
+  const cards = page.getByRole("main").getByRole("listitem");
+  await expect(cards).toHaveCount(1);
+  await expect.poll(() => api.listening).toBe(true);
+  for (const name of ["Bookmark", "Not real"]) {
+    await cards.getByRole("button", { name }).click();
+    await expect(cards.getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+  }
+
+  // The one filtered out as reviewed stays so, though it is still going on.
+  api.emit({ kind: "review_item", ...done, labels: ["person", "dog"] });
+  api.emit({ kind: "review_item", ...going, labels: ["person", "cat"], ended_at: ago(0) });
+  await expect(page.getByRole("heading", { name: "person, cat" })).toBeVisible();
+  for (const name of ["Bookmark", "Not real"]) {
+    await expect(cards.getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+  }
+  // One that starts after them shows that the first was dealt with.
+  const next = reviewItem({ labels: ["bicycle"], ended_at: null });
+  api.review.push({ item: next });
+  api.emit({ kind: "review_item", ...next });
+  await expect(page.getByRole("heading", { name: "bicycle" })).toBeVisible();
+  await expect(cards).toHaveCount(2);
+});
+
+test("review: an item's picture is shown once it is stored", async ({ page, api }) => {
+  const going = reviewItem({ ended_at: null });
+  api.review = [{ item: going }];
+  api.pictured = false;
+  await page.goto("/ui/review");
+  await expect(page.getByText("No picture")).toBeVisible();
+  await expect.poll(() => api.listening).toBe(true);
+  api.pictured = true;
+  api.emit({ kind: "review_item", ...going, ended_at: ago(0) });
+  await expect(page.getByRole("img", { name: "person at Front door" })).toBeVisible();
+});
+
+test("review: a picture stored after the last news of its item is still found", async ({
+  page,
+  api,
+}) => {
+  await page.clock.install();
+  api.review = [{ item: reviewItem({ ended_at: null }) }];
+  api.pictured = false;
+  await page.goto("/ui/review");
+  await expect(page.getByText("No picture")).toBeVisible();
+  api.pictured = true;
+  await page.clock.runFor(10_000);
+  await expect(page.getByRole("img", { name: "person at Front door" })).toBeVisible();
+});
+
+test("signed in with an identity provider, pictures and exports are fetched with its token", async ({
+  page,
+  api,
+}) => {
+  [api.oidc, api.signedIn] = [true, false];
+  await page.goto("/ui");
+  await page.getByRole("button", { name: "Sign in with your identity provider" }).click();
+  await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
+  await go(page, "Review");
+  const picture = page.getByRole("img", { name: "person at Front door" });
+  await expect(picture).toBeVisible();
+  await expect(picture).toHaveAttribute("src", /^blob:/);
+  await expect
+    .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+
+  api.exports = [
+    {
+      id: "e",
+      camera_id: FRONT,
+      from: ago(600),
+      to: ago(500),
+      status: "ready",
+      size_bytes: 3,
+      created_at: ago(400),
+      download_url: "/api/exports/e/download",
+    },
+  ];
+  await go(page, "Exports");
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^Front door .*\.mp4$/);
+  expect(await readFile(await file.path(), "utf8")).toBe("mp4");
+  expect(api.last("GET", "/api/exports/e/download")?.authorization).toMatch(/^Bearer /);
 });
 
 test("search: finds items by what was in them, where and when", async ({ page, api }) => {
@@ -382,6 +479,32 @@ test("alerts: arming, rules and channels", async ({ page, api }) => {
   await settled(page);
 });
 
+test("alerts: turning a rule off or on changes nothing else of it", async ({ page, api }) => {
+  // Made where the clocks are seven hours behind UTC.
+  const quiet_hours = { start_minute: 1320, end_minute: 420, utc_offset_minutes: -420 };
+  const hidden = { ...alertRule({ name: "Hidden" }, "h"), withheld_cameras: 1 };
+  api.rules = [alertRule({ name: "Night", enabled: true, quiet_hours }, "n"), hidden];
+  await page.goto("/ui/alerts");
+  await page.getByRole("button", { name: "On: Night" }).click();
+  await expect(page.getByRole("button", { name: "Off: Night" })).toBeVisible();
+  expect(api.rules[0]?.quiet_hours).toEqual(quiet_hours);
+
+  // The API cannot be sent what it withholds: this rule would widen from no camera to all.
+  const asked: string[] = [];
+  let agree = false;
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void (agree ? dialog.accept() : dialog.dismiss());
+  });
+  await page.getByRole("button", { name: "On: Hidden" }).click();
+  await expect.poll(() => asked).toHaveLength(1);
+  expect(asked[0]).toContain("every camera you may see");
+  expect(api.last("PUT", "/api/alerts/rules/h")).toBeUndefined();
+  agree = true;
+  await page.getByRole("button", { name: "On: Hidden" }).click();
+  await expect(page.getByRole("button", { name: "Off: Hidden" })).toBeVisible();
+});
+
 test("notifications: counted, shown as they come, and seen once opened", async ({ page, api }) => {
   await page.goto("/ui");
   await expect.poll(() => api.listening).toBe(true);
@@ -425,6 +548,26 @@ test("users: accounts, roles and what each may see", async ({ page, api }) => {
   // Nobody locks themselves out here.
   await page.getByRole("button", { name: "Edit the user alice" }).click();
   await expect(page.getByRole("checkbox", { name: "May not sign in" })).toBeDisabled();
+});
+
+test("users: an account whose grants could not be read is not saved without them", async ({
+  page,
+  api,
+}) => {
+  const grants = `GET /api/users/${BOB}/camera-groups`;
+  api.refusals.set(grants, [503, "the database is away"]);
+  await page.goto("/ui/users");
+  await page.getByRole("button", { name: "Edit the user bob" }).click();
+  await expect(page.getByRole("alert")).toHaveText("the database is away");
+  await expect(page.getByRole("button", { name: "Save user" })).toBeDisabled();
+  await settled(page);
+
+  api.refusals.delete(grants);
+  await page.getByRole("button", { name: "Read them again" }).click();
+  await expect(page.getByRole("checkbox", { name: "Front door" })).toBeChecked();
+  await page.getByRole("button", { name: "Save user" }).click();
+  await expect(page.getByRole("heading", { name: "Edit bob" })).toBeHidden();
+  expect(api.last("PUT", `/api/users/${BOB}/cameras`)?.body).toEqual({ camera_ids: [FRONT] });
 });
 
 test("system: storage, health and the audit log", async ({ page }) => {
@@ -500,6 +643,18 @@ test("faces: who is known, and naming who is not", async ({ page, api }) => {
   });
 });
 
+test("faces: a match the list already has is shown once", async ({ page, api }) => {
+  await page.goto("/ui/faces");
+  await expect(page.getByText("82% alike")).toHaveCount(1);
+  await expect.poll(() => api.listening).toBe(true);
+  const [match] = api.matches;
+  if (match === undefined) throw new Error("no match");
+  api.emit({ kind: "face_match", ...match });
+  api.emit({ kind: "face_match", ...match, id: "another", similarity: 0.7 });
+  await expect(page.getByText("70% alike")).toBeVisible();
+  await expect(page.getByText("82% alike")).toHaveCount(1);
+});
+
 test("a viewer is offered only what a viewer may do", async ({ page, api }) => {
   api.me = { ...api.me, id: BOB, username: "bob", role: "viewer", permissions: ["view"] };
   await page.goto("/ui/cameras");
@@ -514,4 +669,11 @@ test("a viewer is offered only what a viewer may do", async ({ page, api }) => {
   await settled(page);
   await nav.getByRole("link", { name: "Alerts" }).click();
   await expect(page.getByRole("button", { name: "Away" })).toBeDisabled();
+  await expect(page.getByLabel("Kind").getByRole("option")).toHaveText(["UnifiedPush"]);
+  for (const name of ["Phone", "Tablet"]) {
+    await page.getByLabel("Channel name").fill(name);
+    await page.getByLabel("URL").fill("https://push.example/up");
+    await page.getByRole("button", { name: "Add channel" }).click();
+    await expect(item(page, name)).toContainText("UnifiedPush");
+  }
 });

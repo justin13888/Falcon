@@ -116,6 +116,30 @@ export function notification(
   };
 }
 
+export function alertRule(input: Schemas["AlertRuleInput"], ruleId: string): Schemas["AlertRule"] {
+  return {
+    id: ruleId,
+    name: input.name,
+    enabled: input.enabled ?? true,
+    triggers: input.triggers ?? ["review_item"],
+    cameras: input.cameras ?? [],
+    withheld_cameras: 0,
+    camera_groups: input.camera_groups ?? [],
+    withheld_camera_groups: 0,
+    labels: input.labels ?? [],
+    zones: input.zones ?? [],
+    severities: input.severities ?? ["alert"],
+    arming_modes: input.arming_modes ?? ["away"],
+    faults_follow_arming: input.faults_follow_arming ?? false,
+    camera_offline_seconds: input.camera_offline_seconds ?? 30,
+    replication_lag_seconds: input.replication_lag_seconds ?? 3600,
+    cooldown_seconds: input.cooldown_seconds ?? 60,
+    quiet_hours: input.quiet_hours ?? null,
+    created_at: ago(1),
+    updated_at: ago(0),
+  };
+}
+
 const account = (
   userId: string,
   username: string,
@@ -210,6 +234,10 @@ export interface Received {
   query: URLSearchParams;
   body: unknown;
   csrf: boolean;
+  /** The `Authorization` header. */
+  authorization: string | undefined;
+  /** The `Last-Event-ID` header. */
+  lastEventId: string | undefined;
 }
 
 interface Call extends Received {
@@ -240,6 +268,12 @@ type Handler = (call: Call) => unknown;
 export class FakeApi {
   // What a test sets before the app opens, or reads after.
   signedIn = true;
+  /** Whether an identity provider, here `/issuer`, is set up. */
+  oidc = false;
+  /** Whether somebody is signed in at the identity provider. */
+  issuerSession = false;
+  /** Whether the pictures of review items are stored yet. */
+  pictured = true;
   setupRequired = false;
   me: Schemas["Me"] = {
     id: ALICE,
@@ -299,6 +333,18 @@ export class FakeApi {
   identities: Schemas["FaceIdentity"][] = [
     { id: id(40), name: "Carol", created_at: ago(9e5), updated_at: ago(9e5) },
   ];
+  matches: Schemas["FaceMatch"][] = [
+    {
+      id: id(43),
+      camera_id: FRONT,
+      identity_id: id(40),
+      enrollment_id: id(44),
+      identity_name: "Carol",
+      similarity: 0.82,
+      occurred_at: ago(400),
+      bbox: [0, 0, 1, 1],
+    },
+  ];
   unassigned: Schemas["UnassignedFaceGroup"][] = [
     { faces: [{ id: id(41), sighting_id: id(42), camera_id: FRONT, seen_at: ago(700) }] },
   ];
@@ -342,7 +388,10 @@ export class FakeApi {
 
   #server: Server;
   #streams = new Set<ServerResponse>();
-  #sequence = 0;
+  /** Every event sent, whose place in it, from 1, is its id. */
+  #journal: string[] = [];
+  /** The nonce of the authorization request being answered. */
+  #nonce = "";
 
   constructor() {
     this.#server = createServer((request, response) => {
@@ -376,9 +425,11 @@ export class FakeApi {
     return this.#streams.size > 0;
   }
 
-  /** Send an event to every open stream. */
+  /** Send an event to every open stream, and to those that resume from before it. */
   emit(event: Schemas["StreamEvent"]): void {
-    const message = `id: ${++this.#sequence}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
+    const sequence = this.#journal.length + 1;
+    const message = `id: ${sequence}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
+    this.#journal.push(message);
     for (const stream of this.#streams) stream.write(message);
   }
 
@@ -397,17 +448,27 @@ export class FakeApi {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const text = Buffer.concat(chunks).toString();
+    const form = request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded");
     const received: Received = {
       method: request.method ?? "GET",
       path: url.pathname,
       query: url.searchParams,
-      body: text === "" ? undefined : JSON.parse(text),
+      body: text === "" ? undefined : form ? new URLSearchParams(text) : JSON.parse(text),
       csrf: request.headers["x-falcon-csrf"] !== undefined,
+      authorization: request.headers.authorization,
+      lastEventId: request.headers["last-event-id"]?.toString(),
     };
     this.received.push(received);
-    if (url.pathname === "/api/events/stream" && this.signedIn) {
+    if (url.pathname === "/issuer/authorize") {
+      response.writeHead(302, { location: this.#authorize(url.searchParams) }).end();
+      return;
+    }
+    if (url.pathname === "/api/events/stream" && this.#known(received)) {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       response.write(": connected\n\n");
+      // As the server does: what came after the id it is told, or nothing.
+      const heard = Number(received.lastEventId ?? this.#journal.length);
+      for (const message of this.#journal.slice(heard)) response.write(message);
       this.#streams.add(response);
       response.on("close", () => this.#streams.delete(response));
       return;
@@ -451,6 +512,7 @@ export class FakeApi {
       revision: "abc123",
       license: "AGPL-3.0-only",
       sourceUrl: "https://example.com/source",
+      ...(this.oidc ? { issuer: `${this.url}/issuer`, audience: "falcon", clientId: "web" } : {}),
     };
     const shell = await readFile(`${DIST}index.html`, "utf8");
     response
@@ -462,14 +524,43 @@ export class FakeApi {
       .end(shell.replace("__FALCON_UI_CONFIG__", JSON.stringify(config).replaceAll('"', "&quot;")));
   }
 
+  /** Whether a request came with a session or with the issuer's token. */
+  #known({ authorization }: Received): boolean {
+    return this.signedIn || (this.oidc && authorization === `Bearer ${this.#token()}`);
+  }
+
+  /** The issuer's token, for the last sign-in it was asked for. */
+  #token(): string {
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const claims = { sub: ALICE, email: "alice@example.com", nonce: this.#nonce };
+    return `${part({ alg: "none" })}.${part(claims)}.signature`;
+  }
+
+  /** Where the issuer sends the browser back to: silently only once somebody signed in there. */
+  #authorize(query: URLSearchParams): string {
+    const back = new URL(query.get("redirect_uri") ?? "");
+    back.searchParams.set("state", query.get("state") ?? "");
+    if (query.get("prompt") === "none" && !this.issuerSession) {
+      back.searchParams.set("error", "login_required");
+    } else {
+      this.issuerSession = true;
+      this.#nonce = query.get("nonce") ?? "";
+      back.searchParams.set("code", "code");
+    }
+    return back.href;
+  }
+
   #answer(received: Received): unknown {
     const { method, path } = received;
     const refusal = this.refusals.get(`${method} ${path}`);
     if (refusal !== undefined) throw new Refusal(...refusal);
-    const open = ["/api/setup", "/api/auth/login", "/readyz"].includes(path);
-    if (!open && !this.signedIn) throw new Refusal(401, "sign in first");
+    const open =
+      ["/api/setup", "/api/auth/login", "/readyz"].includes(path) || path.startsWith("/issuer/");
+    if (!open && !this.#known(received)) throw new Refusal(401, "sign in first");
     // As the server does, for a caller who came with the session cookie.
-    if (!open && method !== "GET" && !received.csrf) throw new Refusal(403, "no CSRF header");
+    if (!open && this.signedIn && method !== "GET" && !received.csrf) {
+      throw new Refusal(403, "no CSRF header");
+    }
     for (const [pattern, handler] of this.#routes) {
       const [wanted, shape = ""] = pattern.split(" ");
       const match =
@@ -515,6 +606,8 @@ export class FakeApi {
           matches(values("camera_id"), [item.camera_id]) &&
           matches(values("label"), item.labels) &&
           matches(values("zone"), item.zones) &&
+          item.started_at >= (query.get("since") ?? "") &&
+          item.started_at < (query.get("until") ?? "~") &&
           flag("reviewed", !!reviewed_at) &&
           flag("bookmarked", !!item.bookmarked_at) &&
           flag("false_positive", !!item.false_positive_at),
@@ -555,6 +648,7 @@ export class FakeApi {
     const base = { camera_id: FRONT, width: 320, height: 180, size_bytes: 100 };
     const item = query.get("review_item_id");
     if (item !== null) {
+      if (!this.pictured) return [];
       return [
         {
           ...base,
@@ -590,32 +684,19 @@ export class FakeApi {
     ];
   }
 
-  #alertRule(input: Schemas["AlertRuleInput"], ruleId: string): Schemas["AlertRule"] {
-    return {
-      id: ruleId,
-      name: input.name,
-      enabled: input.enabled ?? true,
-      triggers: input.triggers ?? ["review_item"],
-      cameras: input.cameras ?? [],
-      withheld_cameras: 0,
-      camera_groups: input.camera_groups ?? [],
-      withheld_camera_groups: 0,
-      labels: input.labels ?? [],
-      zones: input.zones ?? [],
-      severities: input.severities ?? ["alert"],
-      arming_modes: input.arming_modes ?? ["away"],
-      faults_follow_arming: input.faults_follow_arming ?? false,
-      camera_offline_seconds: input.camera_offline_seconds ?? 30,
-      replication_lag_seconds: input.replication_lag_seconds ?? 3600,
-      cooldown_seconds: input.cooldown_seconds ?? 60,
-      quiet_hours: input.quiet_hours ?? null,
-      created_at: ago(1),
-      updated_at: ago(0),
-    };
-  }
-
   readonly #routes: [string, Handler][] = [
     ["GET /readyz", () => ({ status: "ready", checks: { database: "ok", storage: "ok" } })],
+    [
+      "GET /issuer/.well-known/openid-configuration",
+      () => ({
+        authorization_endpoint: `${this.url}/issuer/authorize`,
+        token_endpoint: `${this.url}/issuer/token`,
+      }),
+    ],
+    [
+      "POST /issuer/token",
+      () => ({ access_token: "opaque", id_token: this.#token(), expires_in: 3600 }),
+    ],
     ["GET /api/setup", () => ({ required: this.setupRequired })],
     [
       "POST /api/setup",
@@ -843,7 +924,7 @@ export class FakeApi {
     [
       "POST /api/alerts/rules",
       ({ body }) => {
-        const rule = this.#alertRule(body as Schemas["AlertRuleInput"], randomUUID());
+        const rule = alertRule(body as Schemas["AlertRuleInput"], randomUUID());
         this.rules.push(rule);
         return rule;
       },
@@ -852,7 +933,7 @@ export class FakeApi {
       "PUT /api/alerts/rules/*",
       ({ ids, body }) => {
         const rule = this.#find(this.rules, ids[0]);
-        return Object.assign(rule, this.#alertRule(body as Schemas["AlertRuleInput"], rule.id));
+        return Object.assign(rule, alertRule(body as Schemas["AlertRuleInput"], rule.id));
       },
     ],
     ["DELETE /api/alerts/rules/*", ({ ids }) => this.#remove(this.rules, ids[0])],
@@ -861,6 +942,9 @@ export class FakeApi {
       "POST /api/alerts/channels",
       ({ body }) => {
         const input = body as Schemas["CreateAlertChannel"];
+        if (input.kind === "webhook" && !this.me.permissions.includes("admin")) {
+          throw new Refusal(403, "a webhook channel needs the admin permission");
+        }
         const channel = { id: randomUUID(), created_at: ago(0), ...input };
         this.channels.push(channel);
         return { channel, secret: "whsec_shown_once" };
@@ -977,21 +1061,7 @@ export class FakeApi {
       "POST /api/faces/enrollments",
       ({ body }) => this.#enroll((body as Schemas["EnrollFace"]).name),
     ],
-    [
-      "GET /api/faces/matches",
-      (): Schemas["FaceMatch"][] => [
-        {
-          id: id(43),
-          camera_id: FRONT,
-          identity_id: id(40),
-          enrollment_id: id(44),
-          identity_name: "Carol",
-          similarity: 0.82,
-          occurred_at: ago(400),
-          bbox: [0, 0, 1, 1],
-        },
-      ],
-    ],
+    ["GET /api/faces/matches", () => this.matches],
     ["GET /api/faces/unassigned", () => this.unassigned],
     ["GET /api/faces/unassigned/*/image", () => new Raw("image/jpeg", JPEG)],
     [
