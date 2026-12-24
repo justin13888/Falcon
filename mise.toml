@@ -196,7 +196,7 @@ description = "Print the PR-tier gate groups the changed paths on stdin reach"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, the nextest PostgreSQL setup script"
+description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, `check` task order, the nextest PostgreSQL setup script"
 # The setup script's test stubs the container CLI, so it runs where the
 # tests' Docker or Podman does not; unfiltered in CI like the rest of this
 # task.
@@ -205,6 +205,7 @@ run = [
     "shellcheck .github/ci/*.sh .config/nextest/*.sh",
     "bash .github/ci/changes_test.sh",
     "bash .github/ci/slot_test.sh",
+    "bash .github/ci/check_order_test.sh",
     "bash .config/nextest/postgres-server_test.sh",
 ]
 
