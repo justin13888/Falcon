@@ -338,13 +338,23 @@ impl CameraSupervisor {
         }
     }
 
+    /// Store and publish the camera's state, unless another server records
+    /// the camera by now: it tells the state then (adr/0075).
     async fn mark_state(&self, state: CameraState, detail: Option<String>) {
-        if let Err(e) = self
+        match self
             .cameras
             .set_state(self.config.camera_id, state, detail.clone())
             .await
         {
-            error!(%e, "failed to persist camera state");
+            Ok(true) => {}
+            Ok(false) => {
+                debug!(
+                    ?state,
+                    "another server records the camera; its state stands"
+                );
+                return;
+            }
+            Err(e) => error!(%e, "failed to persist camera state"),
         }
         self.event_bus
             .publish(Event::new(EventPayload::CameraStateChanged(
@@ -771,6 +781,43 @@ mod tests {
             },
             unhealthy_after_failures: 5,
             ..SupervisorConfig::default()
+        }
+    }
+
+    /// Issue #46: a chain that ends after another server took its camera
+    /// tells nobody the camera is disabled; one whose camera is still its
+    /// own does.
+    #[tokio::test]
+    async fn a_chain_that_lost_its_camera_does_not_call_it_disabled() {
+        use futures::FutureExt as _;
+
+        for ours in [true, false] {
+            let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+            let camera_id = CameraId::new();
+            insert_camera(&SqlxCameraRepo::new(pool.clone()), camera_id).await;
+            let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+            let mut events = bus.subscribe();
+            let store = Arc::new(OpendalStorage::memory().unwrap());
+            let recorder = small_chunk_recorder(&pool, camera_id, store, bus.clone()).await;
+            let mut cameras = falcon_db::MockCameraRepo::new();
+            cameras
+                .expect_set_state()
+                .withf(|_, state, _| *state == CameraState::Disabled)
+                .once()
+                .returning(move |_, _, _| Ok(ours));
+            let supervisor = CameraSupervisor::new(
+                fast_backoff(camera_id),
+                Arc::new(SyntheticCameraIngest::new(camera_id)),
+                recorder,
+                Arc::new(cameras),
+                bus,
+                WallClock::shared(),
+            );
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            supervisor.run(cancel).await.unwrap();
+            let told = events.next().now_or_never().flatten();
+            assert_eq!(told.is_some(), ours, "{told:?}");
         }
     }
 

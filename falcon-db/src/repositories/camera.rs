@@ -2,12 +2,13 @@
 
 use async_trait::async_trait;
 use falcon_core::{
-    CameraId, CameraSettings, CameraState, MaskConfig, RecordingSettings, ZoneConfig,
+    CameraId, CameraSettings, CameraState, MaskConfig, RecordingSettings, ReplicaId, ZoneConfig,
 };
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
 
+use super::camera_lease::on_clock;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::row::DbRow;
@@ -59,12 +60,16 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError>;
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError>;
+    /// Write the camera's lifecycle state. Returns whether it was written:
+    /// while another replica holds the camera's lease the state is that
+    /// one's to write, however late this write comes (adr/0075). No such
+    /// camera → `NotFound`.
     async fn set_state(
         &self,
         id: CameraId,
         state: CameraState,
         detail: Option<String>,
-    ) -> Result<(), DbError>;
+    ) -> Result<bool, DbError>;
     /// The camera's motion-zone runtime override (`cameras.zones_json`,
     /// db/schema.md migration 0006). `Ok(None)` = the column is NULL and
     /// zones are config-managed for this camera; `Ok(Some(zones))` = a
@@ -101,12 +106,23 @@ pub trait CameraRepo: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct SqlxCameraRepo {
     pool: Pool,
+    replica: Option<ReplicaId>,
 }
 
 impl SqlxCameraRepo {
     #[must_use]
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            replica: None,
+        }
+    }
+
+    /// Write camera states as `replica`, which leaves the ones of cameras
+    /// other replicas hold alone. `None` is a process alone on its database.
+    #[must_use]
+    pub fn as_replica(self, replica: Option<ReplicaId>) -> Self {
+        Self { replica, ..self }
     }
 }
 
@@ -327,25 +343,33 @@ impl CameraRepo for SqlxCameraRepo {
         id: CameraId,
         state: CameraState,
         detail: Option<String>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let now = Timestamp::now();
-        let affected = on_pool!(self.pool, |p| sqlx::query(
-            "UPDATE cameras SET state = $1, state_detail = $2, updated_at = $3 WHERE id = $4",
-        )
+        // Judged by the statement that writes: it may have waited long for
+        // its connection. A process that is alone has no id, which no holder
+        // differs from.
+        let affected = on_clock!(self.pool, |p| sqlx::query(concat!(
+            "UPDATE cameras SET state = $1, state_detail = $2, updated_at = $3 WHERE id = $4
+             AND NOT EXISTS (SELECT 1 FROM camera_leases l
+                 WHERE l.camera_id = cameras.id AND l.holder <> $5 AND l.expires_at > ",
+            now!(),
+            ")"
+        ))
         .bind(camera_state_as_db_str(state))
         .bind(detail.as_deref())
         .bind(SqlTimestamp(now))
         .bind(id.to_string())
+        .bind(self.replica.map(|replica| replica.to_string()))
         .execute(p)
         .await?
         .rows_affected());
-        if affected == 0 {
+        if affected == 0 && self.get(id).await?.is_none() {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
             });
         }
-        Ok(())
+        Ok(affected > 0)
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]

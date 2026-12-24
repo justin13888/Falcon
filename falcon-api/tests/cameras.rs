@@ -945,7 +945,7 @@ impl falcon_db::CameraRepo for AlwaysRacedCameras {
         id: CameraId,
         state: falcon_core::CameraState,
         detail: Option<String>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         self.inner.set_state(id, state, detail).await
     }
     async fn get_zones(

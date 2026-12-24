@@ -222,7 +222,8 @@ impl Repositories {
     }
 
     /// Build the bundle for one of several replicas on `pool`: it signs the
-    /// chunks it opens and tells them from the others' (adr/0075).
+    /// chunks it opens, tells them from the others', and leaves the state of
+    /// the cameras the others hold alone (adr/0075).
     #[must_use]
     pub fn for_replica(pool: Pool, replica: ReplicaId) -> Self {
         Self::build(pool, Some(replica))
@@ -230,7 +231,7 @@ impl Repositories {
 
     fn build(pool: Pool, replica: Option<ReplicaId>) -> Self {
         Self {
-            cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
+            cameras: Arc::new(SqlxCameraRepo::new(pool.clone()).as_replica(replica)),
             camera_groups: Arc::new(SqlxCameraGroupRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
             camera_leases: Arc::new(SqlxCameraLeaseRepo::new(pool.clone())),

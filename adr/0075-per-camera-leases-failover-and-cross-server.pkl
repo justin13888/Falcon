@@ -20,6 +20,7 @@ decision {
   "Events reach another server's streams through the journal. The event buses are not joined, so alerts and analysis act once, where the camera is recorded."
   "Any server serves the API and playback. It forwards a request for live view, a snapshot, or footage it cannot read, a clip included, to the server recording the camera, at `cluster.advertise_host`, with the caller's own credentials. A forwarded request is never forwarded again."
   "An export job runs on the server asked for it, the only one that can answer for the job. One that reaches footage still in another server's spool fails and says why: no clip or export leaves such footage out unsaid."
+  "The state of a camera is its holder's to write, or any server's while none holds it, so a server that lost the camera cannot overwrite what its successor wrote."
   "An open chunk names its writer. Recovery leaves a running server's alone, and one whose writer is gone waits up to 24 hours for its spool to return. Until then its footage is not listed."
   "Retention and eviction run on one server, the running one with the lowest id."
   "SQLite serves one server. `cluster.replicas` above 1 is refused, and `serve` holds an advisory lock on `<database>.lock`, which a second one is refused by."

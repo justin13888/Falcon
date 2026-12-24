@@ -147,7 +147,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete` | Idempotent; cascades recordings → chunks → segments rows ([schema.md](schema.md)). Footage under a retention hold → `Held`, nothing deleted (adr/0064). |
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
-| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
+| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; no such camera → `NotFound`. `false`, and nothing written, while another replica holds the camera's lease (adr/0075). |
 | `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
 | `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
 | `get_masks` / `set_masks` | The `masks_json` analysis-mask override (migration 0011, adr/0038), with `get_zones` / `set_zones`' contract; neither touches the other's column. |
