@@ -1,6 +1,5 @@
-//! The workspace's crate topology (adr/0029-crate-topology.pkl): every
-//! production dependency edge between workspace crates is on the allowlist
-//! below, and the rules the record states hold. A new edge is a reviewed
+//! The workspace's crate topology (adr/0077): every production dependency
+//! edge between workspace crates is on the allowlist below, and the rules the record states hold. A new edge is a reviewed
 //! change to this list, the record and `docs/architecture.md` together.
 
 #![allow(
@@ -60,10 +59,12 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // the API's wire format and shares no Rust type with the server.
     ("falcon-client", &[]),
     // The camera doctor runs the server's own record and analysis path,
-    // and reads fragments back with the exporter's parser (adr/0048).
+    // and reads fragments back with the exporter's parser (adr/0048). The
+    // admin commands call a running server through its client (adr/0077).
     (
         "falcon-cli",
         &[
+            "falcon-client",
             "falcon-core",
             "falcon-db",
             "falcon-ingest",

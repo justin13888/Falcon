@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Operator subcommands: ONVIF discovery and the camera doctor"
+description = "Operator subcommands: ONVIF discovery, the camera doctor, and the admin commands of a running server"
 
 [dependencies]
 falcon-core = { workspace = true }
@@ -21,6 +21,9 @@ falcon-db = { workspace = true }
 falcon-vision = { workspace = true }
 # Recorded fragments are read back with the exporter's fMP4 parser.
 falcon-live = { workspace = true }
+# The admin commands call a running server through its generated client
+# (adr/0077).
+falcon-client = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }
@@ -36,7 +39,8 @@ clap = { workspace = true }
 url = { workspace = true }
 # The doctor's JPEG still.
 image = { workspace = true }
-# The record stage's throwaway chunk store and index.
+# The record stage's throwaway chunk store and index; files the admin
+# commands write whole or not at all.
 tempfile = { workspace = true }
 # Report serial hashing (doctor/redact.rs) and pinned-model digests
 # (models/).

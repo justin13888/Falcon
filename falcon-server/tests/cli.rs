@@ -1,0 +1,375 @@
+//! The admin CLI against a running server, both the compiled `falcon`
+//! binary (adr/0077): sign in as a local account, manage cameras and accounts, and
+//! sign out.
+
+#![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use falcon_core::{AuthConfig, KeyVaultConfig};
+use serde_json::Value;
+use testkit::ConfigBuilder;
+
+const EXE: &str = env!("CARGO_BIN_EXE_falcon");
+const WAIT: Duration = Duration::from_secs(60);
+const PASSWORD: &str = "correct horse battery";
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Poll `done` until it holds.
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done().await {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// What a command printed, once it succeeded.
+fn ok(output: &Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+/// Why a command failed.
+fn refused(output: &Output) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// A server with an admin account, `root`, killed when the test ends.
+struct Site {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    base: String,
+    child: Option<Child>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Site {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("master.key");
+        std::fs::write(&key, [42; 32]).unwrap();
+        let bind = format!("127.0.0.1:{}", free_port());
+        let base = format!("http://{bind}");
+        let mut config = ConfigBuilder::in_memory()
+            .bind(&bind)
+            .ops_bind(format!("127.0.0.1:{}", free_port()))
+            .public_origin(base.parse().unwrap())
+            .storage_filesystem(dir.path().join("segments"))
+            .database_url(format!(
+                "sqlite://{}?mode=rwc",
+                dir.path().join("falcon.sqlite").display()
+            ))
+            .build();
+        // Local accounts, no issuer.
+        config.auth = AuthConfig::default();
+        config.storage.chunk_duration = Duration::from_secs(2);
+        config.storage.encryption.enabled = true;
+        config.storage.encryption.key_vault = KeyVaultConfig::File { path: key };
+        let path = dir.path().join("falcon.toml");
+        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        let mut site = Self {
+            dir,
+            config: path,
+            base,
+            child: None,
+        };
+        ok(&site
+            .local(&["admin", "create", "root", "--password-env", "ROOT_PASSWORD"])
+            .output()
+            .unwrap());
+        site.serve().await;
+        site
+    }
+
+    async fn serve(&mut self) {
+        let child = self
+            .local(&["serve"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.child = Some(child);
+        let url = format!("{}/livez", self.base);
+        until("the server to serve", async || {
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!("the server exited: {status}");
+            }
+            reqwest::get(&url).await.is_ok_and(|r| r.status() == 200)
+        })
+        .await;
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// `falcon` on the server's own machine, with its configuration.
+    fn local(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(EXE);
+        command
+            .arg("--config")
+            .arg(&self.config)
+            .args(args)
+            .env("ROOT_PASSWORD", PASSWORD);
+        command
+    }
+
+    /// `falcon` as `who` runs it elsewhere: no configuration, a home of
+    /// their own.
+    fn remote(&self, who: &str, args: &[&str]) -> Output {
+        Command::new(EXE)
+            .args(args)
+            .env("XDG_CONFIG_HOME", self.home(who))
+            .env("ROOT_PASSWORD", PASSWORD)
+            .env("OTHER_PASSWORD", "another long secret")
+            .env("CAMERA_PASSWORD", "camera-secret")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn json(&self, who: &str, args: &[&str]) -> Value {
+        let text = ok(&self.remote(who, &[args, &["--json"]].concat()));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn login(&self, who: &str, username: &str, password_env: &str) -> Output {
+        self.remote(
+            who,
+            &[
+                "login",
+                username,
+                "--server",
+                &self.base,
+                "--password-env",
+                password_env,
+            ],
+        )
+    }
+
+    fn home(&self, who: &str) -> PathBuf {
+        self.dir.path().join("home").join(who)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opens_with_login_and_ends_with_logout() {
+    let site = Site::start().await;
+    let session = site.home("admin").join("falcon/session.json");
+
+    let error = refused(&site.remote("admin", &["cameras", "list"]));
+    assert!(error.contains("falcon login"), "{error}");
+    let error = refused(&site.login("admin", "root", "OTHER_PASSWORD"));
+    assert!(error.contains("401"), "{error}");
+    assert!(!session.exists(), "a refused sign-in saves nothing");
+
+    let signed_in = ok(&site.login("admin", "root", "ROOT_PASSWORD"));
+    assert!(signed_in.contains("as root (admin)"), "{signed_in}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
+    let token = saved["token"].as_str().unwrap();
+    assert!(!signed_in.contains(token), "the token is not printed");
+    ok(&site.remote("admin", &["cameras", "list"]));
+
+    // The same token by name of a variable, on a machine never signed in.
+    let by_token = Command::new(EXE)
+        .args(["cameras", "list", "--server", &site.base])
+        .args(["--token-env", "MY_TOKEN"])
+        .env("XDG_CONFIG_HOME", site.home("script"))
+        .env("MY_TOKEN", token)
+        .output()
+        .unwrap();
+    ok(&by_token);
+    assert!(!site.home("script").exists(), "it saves nothing");
+
+    ok(&site.remote("admin", &["logout"]));
+    assert!(!session.exists());
+    let ended = Command::new(EXE)
+        .args(["cameras", "list", "--server", &site.base])
+        .args(["--token-env", "MY_TOKEN"])
+        .env("MY_TOKEN", token)
+        .output()
+        .unwrap();
+    let error = refused(&ended);
+    assert!(error.contains("401"), "the server ended it: {error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cameras_are_added_changed_and_removed() {
+    let site = Site::start().await;
+    ok(&site.login("admin", "root", "ROOT_PASSWORD"));
+    let url = "synthetic://front/stream?fps=30&keyframe_every=5";
+    ok(&site.remote(
+        "admin",
+        &[
+            "cameras",
+            "add",
+            "Front",
+            url,
+            "--username",
+            "viewer",
+            "--password-env",
+            "CAMERA_PASSWORD",
+            "--motion-cooldown-seconds",
+            "7",
+        ],
+    ));
+    let invalid = refused(&site.remote("admin", &["cameras", "add", "Back", "ftp://back"]));
+    assert!(invalid.contains("the server answered 4"), "{invalid}");
+
+    let shown = site.json("admin", &["cameras", "show", "Front"]);
+    assert_eq!(shown["url"], url);
+    assert_eq!(shown["has_credentials"], true);
+    assert_eq!(shown["settings"]["motion_cooldown_seconds"], 7.0);
+    let text = ok(&site.remote("admin", &["cameras", "show", "Front"]));
+    assert!(
+        text.contains("settings.motion_cooldown_seconds: 7"),
+        "{text}"
+    );
+    assert!(!text.contains("camera-secret"));
+
+    let unchanged = refused(&site.remote("admin", &["cameras", "update", "Front"]));
+    assert!(unchanged.contains("nothing to change"), "{unchanged}");
+    let changed = site.json(
+        "admin",
+        &[
+            "cameras",
+            "update",
+            "Front",
+            "--name",
+            "Front door",
+            "--detection-enabled",
+            "false",
+            "--clear-credentials",
+        ],
+    );
+    assert_eq!(changed["id"], shown["id"]);
+    assert_eq!(changed["name"], "Front door");
+    assert_eq!(changed["has_credentials"], false);
+    assert_eq!(changed["settings"]["detection_enabled"], false);
+    assert_eq!(changed["settings"]["motion_cooldown_seconds"], 7.0);
+
+    let listed = ok(&site.remote("admin", &["cameras", "list"]));
+    let id = shown["id"].as_str().unwrap();
+    assert!(
+        listed.contains("Front door") && listed.contains(id),
+        "{listed}"
+    );
+    let error = refused(&site.remote("admin", &["cameras", "show", "Front"]));
+    assert!(error.contains("no camera is named 'Front'"), "{error}");
+
+    // A name two cameras share names neither: removing either is by id.
+    let twin = site.json("admin", &["cameras", "add", "Front door", url]);
+    let twin = twin["id"].as_str().unwrap();
+    let error = refused(&site.remote("admin", &["cameras", "remove", "Front door", "--yes"]));
+    assert!(error.contains(id) && error.contains(twin), "{error}");
+    ok(&site.remote("admin", &["cameras", "remove", twin, "--yes"]));
+
+    // Its footage goes with it, so removing asks to be told.
+    let error = refused(&site.remote("admin", &["cameras", "remove", id]));
+    assert!(error.contains("--yes"), "{error}");
+    ok(&site.remote("admin", &["cameras", "remove", id, "--yes"]));
+    assert_eq!(
+        site.json("admin", &["cameras", "list"]),
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accounts_are_managed_and_see_the_cameras_they_are_granted() {
+    let site = Site::start().await;
+    ok(&site.login("admin", "root", "ROOT_PASSWORD"));
+    for name in ["Front", "Back"] {
+        let url = "synthetic://front/stream?fps=5&keyframe_every=5";
+        ok(&site.remote("admin", &["cameras", "add", name, url]));
+    }
+    let created = ok(&site.remote(
+        "admin",
+        &[
+            "users",
+            "create",
+            "Guest",
+            "--role",
+            "viewer",
+            "--password-env",
+            "OTHER_PASSWORD",
+        ],
+    ));
+    assert!(created.contains("created viewer 'guest'"), "{created}");
+    ok(&site.login("guest", "guest", "OTHER_PASSWORD"));
+
+    let seen = || -> Vec<String> {
+        let cameras = site.json("guest", &["cameras", "list"]);
+        let cameras = cameras.as_array().unwrap().iter();
+        cameras
+            .map(|c| c["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(seen().is_empty());
+    ok(&site.remote("admin", &["users", "grant", "guest", "Front"]));
+    ok(&site.remote("admin", &["users", "grant", "Guest", "Back", "Front"]));
+    assert_eq!(seen(), ["Back", "Front"], "a grant adds to the last");
+    ok(&site.remote("admin", &["users", "revoke", "guest", "Back"]));
+    assert_eq!(seen(), ["Front"]);
+    let front = site.json("guest", &["cameras", "show", "Front"]);
+    let shown = ok(&site.remote("admin", &["users", "show", "guest"]));
+    assert!(shown.contains(front["id"].as_str().unwrap()), "{shown}");
+
+    // The server holds the caller to its role.
+    let error = refused(&site.remote("guest", &["users", "list"]));
+    assert!(error.contains("403"), "{error}");
+    let changed = site.json(
+        "admin",
+        &[
+            "users",
+            "update",
+            "guest",
+            "--role",
+            "admin",
+            "--display-name",
+            "Guest",
+        ],
+    );
+    assert_eq!(changed["role"], "admin");
+    assert_eq!(changed["display_name"], "Guest");
+    let listed = ok(&site.remote("guest", &["users", "list"]));
+    assert!(
+        listed.contains("root") && listed.contains("guest"),
+        "{listed}"
+    );
+
+    ok(&site.remote("admin", &["users", "sign-out", "guest"]));
+    let error = refused(&site.remote("guest", &["cameras", "list"]));
+    assert!(error.contains("falcon login"), "{error}");
+    ok(&site.remote("admin", &["users", "update", "guest", "--disabled", "true"]));
+    refused(&site.login("guest", "guest", "OTHER_PASSWORD"));
+    ok(&site.remote("admin", &["users", "delete", "guest"]));
+    let error = refused(&site.remote("admin", &["users", "show", "guest"]));
+    assert!(error.contains("no account is named"), "{error}");
+    let error = refused(&site.remote("admin", &["users", "delete", "root"]));
+    assert!(error.contains("the server answered 4"), "{error}");
+}

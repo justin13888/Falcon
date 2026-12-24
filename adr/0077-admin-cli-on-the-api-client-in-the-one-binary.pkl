@@ -1,0 +1,56 @@
+amends "Adr.pkl"
+
+id = 77
+title = "Subsystem crates, one binary, and an admin CLI on the API client"
+status = "accepted"
+date = "2026-12-24"
+supersedes = 29
+context {
+  "ADR 0029 split the workspace into subsystem crates that talk through core ports, and left the `falcon` binary in `falcon-server` until the admin CLI shipped. #51 ships it."
+  "An admin manages cameras, accounts and exports from any machine, with an account; keys, models and backups need the server's own disk, database and master key."
+  "ADR 0002 has the CLI use the generated `falcon-client`, an edge ADR 0029's allowlist lacks."
+}
+decision {
+  "The workspace is core, media, ingest, storage, db, record, vision, alerts, live, api, client, server and cli crates."
+  "Subsystems talk through `falcon-core` port traits and domain events; `falcon-vision` writes through a `DetectionSink` port, never `falcon-db` directly."
+  "A port whose signature needs media types lives in `falcon-media`, the lowest crate that can name them. `falcon-media` is pure: no network, storage or database dependency."
+  "Each subsystem that adds IO wraps `StreamError` in its own error. `wiring.rs` stays split into per-subsystem `wire_*` modules."
+  "The allowed workspace dependency edges are an allowlist asserted by a test over `cargo metadata`; a new edge changes that list and a decision record together."
+  "`falcon` in `falcon-server` stays the one binary. `falcon-cli` stays a library it dispatches to."
+  "`falcon-cli` gains the `falcon-client` edge. `login`, `logout`, `cameras`, `users` and `export` reach a server only through it: they read no server configuration, database or key, and hold only the caller's permissions."
+  "`keys`, `models`, `backup`, `store` and `admin` stay local commands with no API: they work on the disk, database or master key of the machine they run on."
+  "`falcon login` keeps one bearer session, in a file only its owner can read under `$XDG_CONFIG_HOME` or `~/.config`, and sends it only to the server that issued it."
+  "`--token-env VAR` uses an API or OIDC token instead. Secrets are never arguments; the variable is named by the caller because every `FALCON_*` variable is read as server configuration."
+}
+consequences {
+  "Each subsystem can be tested against fakes of its ports."
+  "An API change that breaks an admin command fails its build."
+  "The server image and the static binary carry the admin commands; an admin's laptop gets the whole server to run them."
+  "The master key and the database never become reachable over the network for the CLI's sake."
+  "An OIDC account cannot use `falcon login`, which takes a password; it uses `--token-env`."
+  "A session saved by `falcon login` lasts up to `auth.session_ttl` and is as good as the password until then, on any machine it is copied to."
+}
+alternatives {
+  new {
+    option = "A separate admin binary"
+    rejectedBecause =
+      "It would split the operator's commands in two, `keys` and `models` in one and `cameras` in the other, and add an artifact to build, ship and keep in step."
+  }
+  new {
+    option = "Serve keys, models and backups over the API too"
+    rejectedBecause =
+      "Rotating the master key or restoring a lost server is done with the server stopped, and a remote route to the key would widen what a stolen session reaches."
+  }
+  new {
+    option = "Save an API token in place of a session"
+    rejectedBecause =
+      "It would need a second request and does not expire unless told to; a session does, and signing out ends it."
+  }
+  new {
+    option = "Keep the session in the desktop's keyring"
+    rejectedBecause =
+      "A server reached over SSH has none, and it would be a platform dependency per system."
+  }
+}
+issues { 26; 27; 33; 51 }
+tags { "architecture"; "cli" }

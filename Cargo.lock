@@ -1389,6 +1389,7 @@ dependencies = [
  "bytes",
  "clap",
  "eyre",
+ "falcon-client",
  "falcon-core",
  "falcon-db",
  "falcon-ingest",

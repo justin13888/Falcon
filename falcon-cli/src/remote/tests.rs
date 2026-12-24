@@ -1,0 +1,238 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use eyre::eyre;
+use falcon_client::Client;
+use url::Url;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::api::{body, fields, printable, table};
+use super::args::{CameraChangeArgs, MotionSourceArg, RemoteArgs};
+use super::cameras::{addition, update};
+use super::session::{Session, credential, in_clear, load, save};
+
+fn url(text: &str) -> Url {
+    Url::parse(text).unwrap()
+}
+
+fn args(server: Option<&str>, token_env: Option<&str>) -> RemoteArgs {
+    RemoteArgs {
+        server: server.map(url),
+        token_env: token_env.map(str::to_owned),
+        json: false,
+    }
+}
+
+fn session() -> Session {
+    Session {
+        server: url("https://falcon.example.com"),
+        token: "falcon_s_saved".into(),
+    }
+}
+
+/// An environment variable every test process has, standing in for a token.
+const SET: &str = "PATH";
+
+#[test]
+fn a_saved_session_is_sent_only_to_the_server_that_issued_it() {
+    let (server, token) = credential(&args(None, None), Ok(Some(session()))).unwrap();
+    assert_eq!(server, session().server);
+    assert_eq!(token, "falcon_s_saved");
+
+    for same in ["https://falcon.example.com", "https://falcon.example.com/"] {
+        assert!(credential(&args(Some(same), None), Ok(Some(session()))).is_ok());
+    }
+    for other in [
+        "https://falcon.example.org",
+        "http://falcon.example.com",
+        "https://falcon.example.com:8443",
+    ] {
+        let refused = credential(&args(Some(other), None), Ok(Some(session()))).unwrap_err();
+        assert!(refused.to_string().contains("signed in to"), "{refused}");
+    }
+}
+
+#[test]
+fn a_token_from_the_environment_replaces_the_session() {
+    let own = std::env::var(SET).unwrap().trim().to_owned();
+    // Beside a session it goes to the session's server, or the one named.
+    let (server, token) = credential(&args(None, Some(SET)), Ok(Some(session()))).unwrap();
+    assert_eq!((server, token), (session().server, own.clone()));
+    let other = "https://other.example.com/";
+    let (server, token) = credential(&args(Some(other), Some(SET)), Ok(Some(session()))).unwrap();
+    assert_eq!((server.as_str(), token), (other, own));
+    // With both given, a session that cannot be read does not matter.
+    assert!(credential(&args(Some(other), Some(SET)), Err(eyre!("no home"))).is_ok());
+    assert!(credential(&args(None, Some(SET)), Ok(None)).is_err());
+    let unset = credential(&args(Some(other), Some("FALCON_TEST_UNSET_X")), Ok(None));
+    assert!(unset.unwrap_err().to_string().contains("not set"));
+}
+
+#[test]
+fn without_a_session_or_a_token_the_answer_is_how_to_sign_in() {
+    let error = credential(&args(None, None), Ok(None)).unwrap_err();
+    assert!(error.to_string().contains("falcon login"), "{error}");
+}
+
+#[test]
+fn a_session_is_kept_for_its_owner_alone_and_replaced_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("falcon/session.json");
+    assert!(load(&file).unwrap().is_none());
+    save(&file, &session()).unwrap();
+    save(
+        &file,
+        &Session {
+            token: "falcon_s_newer".into(),
+            ..session()
+        },
+    )
+    .unwrap();
+    assert_eq!(load(&file).unwrap().unwrap().token, "falcon_s_newer");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Nothing staged is left beside it.
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+        1
+    );
+
+    std::fs::write(&file, r#"{"token": "falcon_s_secret"#).unwrap();
+    let Err(damaged) = load(&file) else {
+        panic!("a truncated file is not a session");
+    };
+    assert!(!format!("{damaged:?}").contains("falcon_s_secret"));
+}
+
+#[test]
+fn only_plain_http_off_this_machine_is_in_clear() {
+    for safe in [
+        "https://falcon.example.com",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+        "http://localhost:8080",
+    ] {
+        assert!(!in_clear(&url(safe)), "{safe}");
+    }
+    for exposed in ["http://192.0.2.7:8080", "http://falcon.lan"] {
+        assert!(in_clear(&url(exposed)), "{exposed}");
+    }
+}
+
+#[test]
+fn control_characters_never_reach_the_terminal() {
+    assert_eq!(printable("Entrée 1"), "Entrée 1");
+    assert_eq!(printable("a\u{1b}[2Jb\n"), "a\\u{1b}[2Jb\\n");
+}
+
+/// The message for `GET /api/me` answered with `response`.
+async fn refusal(response: ResponseTemplate) -> String {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/me"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let client = Client::new(&server.uri())
+        .unwrap()
+        .with_bearer_auth("falcon_s_x".into());
+    body(client.me().await).unwrap_err().to_string()
+}
+
+fn problem(status: u16, detail: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_raw(
+        serde_json::json!({ "type": "about:blank", "status": status, "detail": detail })
+            .to_string(),
+        "application/problem+json",
+    )
+}
+
+#[tokio::test]
+async fn a_refusal_gives_the_servers_reason_and_what_to_do() {
+    let forbidden = refusal(problem(403, "needs the admin permission")).await;
+    assert_eq!(
+        forbidden,
+        "the server answered 403: needs the admin permission"
+    );
+    let expired = refusal(problem(401, "unauthorized")).await;
+    assert!(expired.contains("falcon login"), "{expired}");
+    let busy = refusal(problem(503, "busy").insert_header("retry-after", "7")).await;
+    assert!(busy.ends_with("busy (try again in 7 s)"), "{busy}");
+    // What a proxy in front of Falcon answers is no problem document.
+    let proxy = refusal(ResponseTemplate::new(502).set_body_string("<html>")).await;
+    assert!(proxy.contains("502"), "{proxy}");
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_named_with_the_cause() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let client = Client::new(&format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .with_bearer_auth("falcon_s_x".into());
+    let error = body(client.me().await).unwrap_err().to_string();
+    assert!(error.starts_with("cannot reach the server: "), "{error}");
+    assert!(error.to_lowercase().contains("refused"), "{error}");
+}
+
+#[test]
+fn a_table_is_as_wide_as_its_widest_cells() {
+    let rows = [
+        ["Front".to_owned(), "healthy".to_owned()],
+        ["Entrée est".to_owned(), String::new()],
+    ];
+    assert_eq!(
+        table(["NAME", "STATE"], rows),
+        "NAME        STATE\nFront       healthy\nEntrée est\n"
+    );
+}
+
+#[test]
+fn fields_name_nested_members_and_leave_out_what_is_unset() {
+    let value = serde_json::json!({
+        "name": "Front", "state_detail": null, "settings": { "llhls": true }, "zones": [],
+    });
+    let mut text = String::new();
+    fields(&mut text, "", &value);
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["name: Front", "settings.llhls: true", "zones: []"]);
+}
+
+#[test]
+fn a_camera_request_carries_what_was_given_and_nothing_else() {
+    let changes = || CameraChangeArgs {
+        substream_url: Some(String::new()),
+        motion_source: Some(MotionSourceArg::Both),
+        motion_luma_threshold: Some(12),
+        username: Some("admin".into()),
+        password_env: Some(SET.into()),
+        ..CameraChangeArgs::default()
+    };
+    let password = std::env::var(SET).unwrap();
+    let settings = serde_json::json!({
+        "substream_url": "", "motion_source": "both", "motion_luma_threshold": 12,
+    });
+    let credentials = serde_json::json!({ "username": "admin", "password": password });
+    assert_eq!(
+        serde_json::to_value(update(changes()).unwrap()).unwrap(),
+        serde_json::json!({ "settings": settings, "credentials": credentials })
+    );
+    let added = addition("Front".into(), "rtsp://192.0.2.1/1".into(), changes()).unwrap();
+    assert_eq!(
+        serde_json::to_value(added).unwrap(),
+        serde_json::json!({
+            "name": "Front", "url": "rtsp://192.0.2.1/1",
+            "settings": settings, "credentials": credentials,
+        })
+    );
+    let bare = update(CameraChangeArgs::default()).unwrap();
+    assert_eq!(serde_json::to_value(bare).unwrap(), serde_json::json!({}));
+}
