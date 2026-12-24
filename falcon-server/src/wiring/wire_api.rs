@@ -324,6 +324,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         // WS-Discovery behind the admin-gated `POST /api/discovery`
         // (stream/onvif.md).
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
+        camera_checker: Arc::new(crate::camera_check_backend::DoctorChecker::default()),
         feed: journal_feed,
         exports,
         // Test notifications go through the running engine (adr/0072).

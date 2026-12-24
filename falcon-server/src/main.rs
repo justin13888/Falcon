@@ -4,6 +4,7 @@
 
 mod admin;
 mod backup;
+mod camera_check_backend;
 mod camera_registry;
 mod cli;
 mod cluster;

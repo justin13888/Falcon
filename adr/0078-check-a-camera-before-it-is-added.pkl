@@ -1,0 +1,41 @@
+amends "Adr.pkl"
+
+id = 78
+title = "The API checks a camera with the doctor before it is added"
+status = "accepted"
+date = "2026-12-24"
+context {
+  "Record 48 has `falcon camera doctor` run a camera through the server's own pipeline. It needs a shell beside the camera; the web app's camera wizard has none."
+  "A camera added unchecked fails after the fact, as an unhealthy camera with one line of reason."
+}
+decision {
+  "`POST /api/camera-checks` runs the doctor on a camera that is not stored and answers with its verdict and checks. It needs `admin`."
+  "It and the command share one entry, `doctor::plan`: the same stages, checks and redaction. The inference check is always skipped, as the model is the server's and not the camera's."
+  "ONVIF is checked only at an address the request names. The conventional address the command guesses is not tried."
+  "The answer comes when the check is done, in one request: 10 seconds to answer, 10 of recording, 5 of analysis, and at most 90 in all. Ending the request ends the check."
+  "A server checks one camera at a time and refuses a second request with 409."
+  "URLs are refused as for a camera to add, `synthetic://` too, and each check is written to the audit log without its URL."
+}
+consequences {
+  "A camera the wizard passes is one the command passes."
+  "An admin can make the server connect to any RTSP or HTTP address. Adding a camera already allowed that."
+  "A check records and decodes beside the running cameras, and takes up to three of the camera's sessions while it runs."
+  "A proxy that ends requests before 90 seconds can cut a slow check short."
+}
+alternatives {
+  new {
+    option = "A shorter list of checks written for the API"
+    rejectedBecause = "It would pass cameras the doctor fails, and need keeping in step."
+  }
+  new {
+    option = "A check job with an id to poll"
+    rejectedBecause =
+      "It would need storage, expiry and access rules for an answer one person waits a minute for."
+  }
+  new {
+    option = "Add the camera and report on it as it runs"
+    rejectedBecause = "A camera that cannot record would be stored first and have to be removed."
+  }
+}
+issues { 50; 52 }
+tags { "api"; "cameras" }

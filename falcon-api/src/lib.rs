@@ -7,6 +7,7 @@
 //! [`openapi_json`], and the tests drive the same router in-process.
 
 mod auth;
+mod camera_check;
 mod context;
 mod discovery;
 mod error;
@@ -29,6 +30,7 @@ pub use auth::{
     hash_password_blocking, normalize_username, record_auth_failure, role_from_claims,
     secret_digest, validate_password,
 };
+pub use camera_check::{CameraCheckError, CameraCheckTarget, CameraChecker, NoCameraCheck};
 pub use context::{
     Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCameraLifecycle, SettingsLifecycle,
     Snapshot, SnapshotError, SnapshotSource, StorageDisks,
@@ -58,7 +60,7 @@ pub use types::*;
 /// the build: bump it when `openapi.json` changes, by semver on the
 /// contract. A release that leaves the API untouched leaves it alone, and the
 /// committed document stays byte-identical.
-pub const API_VERSION: &str = "0.12.0";
+pub const API_VERSION: &str = "0.13.0";
 
 /// Every operation, with the document's metadata.
 #[must_use]

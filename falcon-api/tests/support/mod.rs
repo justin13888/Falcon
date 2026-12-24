@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use falcon_api::{
-    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, DiscoveryBackend, JournalFeed,
-    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, SnapshotSource, StorageDisks,
-    TokenVerifier, secret_digest,
+    Api, ApiContext, AuthSettings, Authn, CameraChecker, CameraLifecycle, DiscoveryBackend,
+    JournalFeed, NoCameraCheck, NoDiscovery, NoopCameraLifecycle, SettingsLifecycle,
+    SnapshotSource, StorageDisks, TokenVerifier, secret_digest,
 };
 use falcon_core::{CameraId, PortError, SessionId, StillRow, StillStore, UserId};
 use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
@@ -44,6 +44,7 @@ pub struct Options {
     pub lifecycle: Arc<dyn CameraLifecycle>,
     pub settings_lifecycle: Arc<dyn SettingsLifecycle>,
     pub discovery: Arc<dyn DiscoveryBackend>,
+    pub camera_checker: Arc<dyn CameraChecker>,
     /// The master key camera credentials are sealed under; `None` is a
     /// deployment without one.
     pub master_key: Option<[u8; 32]>,
@@ -93,6 +94,7 @@ impl Default for Options {
             lifecycle: Arc::new(NoopCameraLifecycle),
             settings_lifecycle: Arc::new(NoopCameraLifecycle),
             discovery: Arc::new(NoDiscovery),
+            camera_checker: Arc::new(NoCameraCheck),
             master_key: Some([7; 32]),
             key_vault: None,
             oidc: None,
@@ -154,6 +156,7 @@ impl Harness {
             settings_lifecycle: options.settings_lifecycle,
             credentials: credentials.clone(),
             discovery: options.discovery,
+            camera_checker: options.camera_checker,
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
             // The real engine over the harness's database and bus; nothing
