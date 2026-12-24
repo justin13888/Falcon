@@ -107,6 +107,13 @@ define_id!(
     "SegmentId"
 );
 define_id!(
+    /// Identifier for one run of a server process on its database
+    /// (adr/0075). A restart is another replica, so what a run held is never
+    /// taken for its successor's.
+    ReplicaId,
+    "ReplicaId"
+);
+define_id!(
     /// Identifier for a detection or other system event.
     EventId,
     "EventId"

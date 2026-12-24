@@ -29,8 +29,10 @@ use crate::error::ConfigError;
 use crate::ids::CameraId;
 use crate::recording::{RecordingSettings, validate_recording_settings};
 
+mod cluster;
 mod settings;
 
+pub use cluster::ClusterConfig;
 pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
 
 /// The bootstrap configuration (adr/0046): what the process needs before
@@ -52,6 +54,9 @@ pub struct FalconConfig {
     pub storage: StorageConfig,
     #[validate(nested)]
     pub database: DatabaseConfig,
+    /// How this process shares the cameras with others on its database.
+    #[validate(nested)]
+    pub cluster: ClusterConfig,
     /// The trust root of the API that edits every other setting.
     #[validate(nested)]
     pub auth: AuthConfig,
@@ -124,6 +129,7 @@ impl FalconConfig {
         // returned `ValidationErrors` into `ConfigError::Validation`.
         cfg.storage.encryption.check()?;
         cfg.check_spool_dir()?;
+        cfg.check_replicas()?;
         // Load-time auth rule: OIDC is optional (adr/0005), but half of it is
         // a typo, not a choice — an issuer without an audience would verify
         // tokens minted for any client. Fail here naming both keys.
