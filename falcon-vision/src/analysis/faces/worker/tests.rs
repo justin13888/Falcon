@@ -3,9 +3,9 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    BroadcastEventBus, Event, EventBus as _, EventPayload, EventStream, FaceEnrollment,
-    FaceEnrollmentId, FaceIdentity, FaceIdentityId, MockDetectionSink, MockFaceGallery,
-    MockFaceMemory, MockReviewSink, PortError, WallClock,
+    BroadcastEventBus, DetectionSink, Event, EventBus as _, EventPayload, EventStream,
+    FaceEnrollment, FaceEnrollmentId, FaceIdentity, FaceIdentityId, HealthSignal,
+    MockDetectionSink, MockFaceGallery, MockFaceMemory, MockReviewSink, PortError, WallClock,
 };
 use futures::StreamExt as _;
 use image::DynamicImage;
@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 
 use super::*;
 use crate::analysis::FaceRules;
+use crate::deferred::DeferredWriteQueue;
 use crate::error::CvError;
 use crate::face::{FaceDetection, FaceDetector, FaceEmbedder};
 use crate::matcher::{CosineFaceMatcher, MatchRules};
@@ -33,6 +34,16 @@ enum View {
     Back,
     /// The detector panics.
     Panic,
+}
+
+/// What reading the matched person's name comes to.
+#[derive(Clone, Copy)]
+enum Name {
+    Alice,
+    /// They were deleted; the matcher does not know yet.
+    Deleted,
+    /// The database is down.
+    Unread,
 }
 
 /// Both face models, showing whatever [`View`] is set.
@@ -96,6 +107,7 @@ struct Rig {
     matcher: Arc<CosineFaceMatcher>,
     enrolled: Arc<Mutex<Vec<FaceEnrollment>>>,
     alice: FaceIdentityId,
+    name: Arc<Mutex<Name>>,
     rows: Arc<Mutex<Vec<FaceSightingRow>>>,
     matches: Arc<Mutex<Vec<FaceIdentityId>>>,
     kept: Arc<Mutex<Vec<(UnassignedFace, Bytes)>>>,
@@ -125,14 +137,20 @@ impl Rig {
             let enrolled = enrolled.clone();
             move || Ok(enrolled.lock().clone())
         });
-        gallery.expect_get_identity().returning(|id| {
-            Ok(Some(FaceIdentity {
-                id,
-                name: "Alice".into(),
-                description: None,
-                created_at: Timestamp::now(),
-                updated_at: Timestamp::now(),
-            }))
+        let name = Arc::new(Mutex::new(Name::Alice));
+        gallery.expect_get_identity().returning({
+            let name = Arc::clone(&name);
+            move |id| match *name.lock() {
+                Name::Alice => Ok(Some(FaceIdentity {
+                    id,
+                    name: "Alice".into(),
+                    description: None,
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
+                })),
+                Name::Deleted => Ok(None),
+                Name::Unread => Err(PortError::new(std::io::Error::other("database down"))),
+            }
         });
         let gallery = Arc::new(gallery);
         let matcher = Arc::new(CosineFaceMatcher::new(
@@ -198,6 +216,7 @@ impl Rig {
             matcher,
             enrolled,
             alice,
+            name,
             rows,
             matches,
             kept,
@@ -296,6 +315,47 @@ async fn a_name_takes_several_frames() {
 
     rig.watch.finish().await;
     assert!(rig.kept.lock().is_empty(), "nobody known is kept");
+}
+
+/// Somebody deleted while in view is not named, matched or kept: deleting
+/// them is to forget them.
+#[tokio::test]
+async fn a_person_deleted_while_in_view_is_not_named() {
+    let mut rig = Rig::new(true).await;
+    *rig.name.lock() = Name::Deleted;
+    for _ in 0..4 {
+        rig.look(1, View::Face(ALICE)).await;
+    }
+    assert_eq!(rig.labels(), [FaceLabel::CantTell]);
+    assert!(rig.matches.lock().is_empty());
+    rig.watch.finish().await;
+    assert!(rig.kept.lock().is_empty());
+}
+
+/// A name that cannot be read costs the name, not who it is.
+#[tokio::test]
+async fn a_known_person_whose_name_cannot_be_read_is_still_known() {
+    let mut rig = Rig::new(false).await;
+    *rig.name.lock() = Name::Unread;
+    for _ in 0..3 {
+        rig.look(1, View::Face(ALICE)).await;
+    }
+    let known = rig.rows.lock().last().cloned().unwrap();
+    assert_eq!(
+        (known.label, known.identity_id),
+        (FaceLabel::Known, Some(rig.alice))
+    );
+    assert_eq!(*rig.matches.lock(), [rig.alice]);
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        names.push(match rig.events.next().await.unwrap().payload {
+            EventPayload::FaceSeen(seen) => seen.identity_name,
+            EventPayload::FaceMatchEvent(found) => Some(found.identity_name),
+            other => panic!("{other:?}"),
+        });
+    }
+    let unknown = Some("unknown".to_owned());
+    assert_eq!(names, [None, unknown.clone(), unknown]);
 }
 
 /// adr/0074: somebody whose face was seen and who stays in view counts for
@@ -461,22 +521,40 @@ async fn a_panic_does_not_end_face_watching() {
     assert_eq!(*rig.matches.lock(), [rig.alice]);
 }
 
-/// A sighting whose write fails is still announced.
+/// A sighting whose write fails is still announced, and is written once the
+/// database is back.
 #[tokio::test]
-async fn a_failed_write_does_not_silence_the_event() {
+async fn a_failed_write_is_announced_and_retried() {
+    let stored: Arc<Mutex<Vec<FaceSightingRow>>> = Arc::default();
     let mut sink = MockDetectionSink::new();
     sink.expect_record_face_sighting()
+        .times(1)
         .returning(|_| Err(PortError::new(std::io::Error::other("database down"))));
+    sink.expect_record_face_sighting().returning({
+        let stored = Arc::clone(&stored);
+        move |row| {
+            stored.lock().push(row.clone());
+            Ok(())
+        }
+    });
+    let sink: Arc<dyn DetectionSink> = Arc::new(sink);
     let bus = Arc::new(BroadcastEventBus::new(4));
     let mut events = bus.subscribe();
+    let deferred = Arc::new(DeferredWriteQueue::new(
+        8,
+        Duration::from_secs(300),
+        WallClock::shared(),
+        Arc::new(HealthSignal::new("cv:persistence", bus.clone())),
+        "cv-writes",
+    ));
     let outputs = AnalysisOutputs {
-        sink: Arc::new(sink),
+        sink: sink.clone(),
         reviews: Arc::new(MockReviewSink::new()),
         gallery: Arc::new(MockFaceGallery::new()),
         event_bus: bus,
         clock: WallClock::shared(),
         cursors: None,
-        deferred: None,
+        deferred: Some(deferred.clone()),
         stills: None,
     };
     let row = FaceSightingRow {
@@ -494,4 +572,10 @@ async fn a_failed_write_does_not_silence_the_event() {
     face_seen(&outputs, &row, None).await;
     let event = events.next().await.unwrap();
     assert!(matches!(event.payload, EventPayload::FaceSeen(seen) if seen.sighting == row));
+
+    assert!(stored.lock().is_empty());
+    assert_eq!(deferred.depth(), 1);
+    deferred.flush(&sink).await;
+    assert_eq!(*stored.lock(), [row]);
+    assert_eq!(deferred.depth(), 0);
 }
