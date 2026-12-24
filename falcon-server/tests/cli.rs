@@ -414,6 +414,30 @@ async fn footage_is_exported_and_outlives_a_key_rotated_beside_it() {
     let error = refused(&site.remote("admin", &to_file));
     assert!(error.contains("--force"), "{error}");
 
+    // A job that fails: the server's reason, and no file.
+    let missing = site.dir.path().join("missing.mp4");
+    let to_missing = ["--output", missing.to_str().unwrap()];
+    let before = [
+        "--from",
+        "2020-01-01T00:00:00Z",
+        "--to",
+        "2020-01-01T00:10:00Z",
+    ];
+    let empty = [&["export", "create", "Front"], before.as_slice()].concat();
+    let error = refused(&site.remote("admin", &[empty.as_slice(), &to_missing].concat()));
+    assert!(error.contains("failed: no footage in the range"), "{error}");
+    let job = site.json("admin", &empty);
+    let download = ["export", "download", job["id"].as_str().unwrap()];
+    let error = refused(&site.remote("admin", &[download.as_slice(), &to_missing].concat()));
+    assert!(error.contains("failed: no footage in the range"), "{error}");
+    assert!(!missing.exists());
+
+    let job = site.json(
+        "admin",
+        &[create.as_slice(), &["--duration", "60"]].concat(),
+    );
+    assert_eq!(job["timelapse"]["duration_seconds"], 60, "{job}");
+
     // In steps: queue a timelapse, then download it over the first.
     let job = site.json("admin", &[create.as_slice(), &["--speed", "2"]].concat());
     assert_eq!(job["timelapse"]["speed"], 2);

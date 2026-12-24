@@ -238,6 +238,33 @@ fn a_camera_request_carries_what_was_given_and_nothing_else() {
     assert_eq!(serde_json::to_value(bare).unwrap(), serde_json::json!({}));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_download_is_as_open_as_any_file_or_the_one_it_replaces() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("clip.mp4");
+    let mode = |path: &std::path::Path| {
+        let permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.mode() & 0o777
+    };
+    let download = |force| {
+        let output = output.clone();
+        let file = Destination::open(DestinationArgs { output, force }).unwrap();
+        file.finish(0, None).unwrap();
+    };
+    // Whatever the umask of this process makes of a new file.
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "").unwrap();
+    download(false);
+    assert_eq!(mode(&output), mode(&plain));
+    for kept in [0o600, 0o640, 0o666] {
+        std::fs::set_permissions(&output, std::fs::Permissions::from_mode(kept)).unwrap();
+        download(true);
+        assert_eq!(mode(&output), kept);
+    }
+}
+
 #[test]
 fn a_download_appears_whole_or_not_at_all() {
     let dir = tempfile::tempdir().unwrap();

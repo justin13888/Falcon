@@ -74,7 +74,7 @@ no API.
 | `logout` | end the session on the server, then delete it here |
 | `cameras list \| show \| add \| update \| remove` | every camera setting has an option; zones, masks and recording modes do not. `remove` deletes the footage too, so it needs `--yes` |
 | `users list \| show \| create \| update \| delete \| sign-out` | accounts; `users grant` and `users revoke` change the cameras an account may see, while camera-group grants stay in the API |
-| `export create \| list \| show \| download \| delete` | [export jobs](../stream/hls.md). With `--output`, `create` waits for the job and downloads it; the file appears only once whole |
+| `export create \| list \| show \| download \| delete` | [export jobs](../stream/hls.md). With `--output`, `create` waits for the job and downloads it; the file appears only once whole, with the mode the umask gives, or that of the file `--force` replaces |
 
 - A camera or an account is named by its name or its id.
 - `--json` prints the API's JSON.

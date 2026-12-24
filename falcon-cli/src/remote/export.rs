@@ -1,6 +1,7 @@
 //! `falcon export`: turn a camera's footage into an MP4 through an export
 //! job (adr/0042) and download it.
 
+use std::fs::Permissions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -184,6 +185,20 @@ async fn finished(client: &Client, mut job: Export) -> Result<Export> {
     }
 }
 
+/// A temporary file in `dir` as open to other accounts as the file it is to
+/// be: like the one it replaces, or as the umask has any new file.
+fn stage(dir: &Path, replaced: Option<Permissions>) -> std::io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    // `tempfile` makes files for their owner alone unless told otherwise.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let staged = builder.tempfile_in(dir)?;
+    if let Some(replaced) = replaced {
+        staged.as_file().set_permissions(replaced)?;
+    }
+    Ok(staged)
+}
+
 /// Where a download goes. It is written under a temporary name beside its
 /// place and takes that place once whole, so an interrupted one leaves
 /// nothing that looks like an export.
@@ -202,7 +217,8 @@ impl Destination {
     /// be written to.
     pub(super) fn open(args: DestinationArgs) -> Result<Self> {
         let DestinationArgs { output, force } = args;
-        if let Ok(there) = std::fs::symlink_metadata(&output) {
+        let replaced = std::fs::symlink_metadata(&output).ok();
+        if let Some(there) = &replaced {
             ensure!(
                 force,
                 "{} already exists: pass --force to replace it",
@@ -214,7 +230,7 @@ impl Destination {
             Some(dir) if dir != Path::new("") => dir,
             _ => Path::new("."),
         };
-        let staged = NamedTempFile::new_in(dir)
+        let staged = stage(dir, replaced.map(|there| there.permissions()))
             .wrap_err_with(|| format!("cannot write to {}", dir.display()))?;
         Ok(Self {
             staged,
