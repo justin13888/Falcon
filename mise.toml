@@ -271,6 +271,15 @@ dir = "falcon-server/ui"
 depends = ["ui:install"]
 run = "npm run build"
 
+[tasks."ui:e2e"]
+description = "Ops UI screens in Chromium, on a phone's and a desktop's width (falcon-server/ui/e2e)"
+# Not part of `check`: Chromium needs system libraries that are not mise's to
+# install (`sudo npx playwright install-deps chromium` where missing). The
+# `ui` CI job runs it.
+dir = "falcon-server/ui"
+depends = ["ui:build"]
+run = ["npx playwright install --only-shell chromium", "npm run e2e"]
+
 # The web client's types are generated from the committed OpenAPI document
 # (adr/0002) and committed, so svelte-check and the build see them with no
 # generation step. The check regenerates them and fails when the committed

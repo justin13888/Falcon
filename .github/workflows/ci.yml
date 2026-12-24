@@ -4,7 +4,7 @@
 # benchmarks. pr-title.yml checks the PR title, which master keeps.
 #
 # The `check`, `adr`, `commits`, `ci`, `docs-site` and `ui` jobs together
-# are `mise run check`. mise.toml is the contract, this file is its CI
+# are `mise run check`, and `ui` adds `mise run ui:e2e`. mise.toml is the contract, this file is its CI
 # enactment, and they must not drift.
 #
 # On a pull request, the `changes` job skips the gate groups the change
@@ -287,6 +287,11 @@ jobs:
         run: npm test
       - name: build
         run: npm run build
+      # `mise run ui:e2e`, with the libraries Chromium needs.
+      - name: install Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: screens
+        run: npm run e2e
       # `mise run ui:gen-api:check`: the committed API types must be what
       # openapi-typescript generates from falcon-api/openapi.json (adr/0002).
       - name: API types drift guard
