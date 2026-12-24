@@ -60,7 +60,8 @@ pub(crate) struct SightingQuery {
     /// Only sightings of known people, of unknown ones, or of ones that
     /// cannot be told.
     pub label: Option<FaceLabel>,
-    /// Only sightings during this review item.
+    /// Only sightings of people in view during this review item, their faces
+    /// seen then or earlier.
     pub review_item_id: Option<Uuid>,
     /// Only sightings at or after this instant.
     pub since: Option<Timestamp>,

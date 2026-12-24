@@ -2254,7 +2254,8 @@ export interface components {
             segment_id?: string | null;
             /**
              * Format: uuid
-             * @description The review item open when the face was first seen.
+             * @description The review item open when the face was first seen. Later ones the
+             *     person stayed in view for are found by filtering on them.
              */
             review_item_id?: string | null;
             label: components["schemas"]["FaceLabel"];
@@ -18679,7 +18680,10 @@ export interface operations {
                  *     cannot be told.
                  */
                 label?: components["schemas"]["FaceLabel"];
-                /** @description Only sightings during this review item. */
+                /**
+                 * @description Only sightings of people in view during this review item, their faces
+                 *     seen then or earlier.
+                 */
                 review_item_id?: string;
                 /** @description Only sightings at or after this instant. */
                 since?: string;

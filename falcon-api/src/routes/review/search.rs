@@ -47,8 +47,9 @@ pub(crate) struct ReviewContent {
     /// names. Repeat for several.
     #[serde(default)]
     pub zone: Vec<String>,
-    /// Only items during which a face with one of these labels was seen.
-    /// Repeat for several: all three find every item with a face.
+    /// Only items during which somebody whose face has one of these labels
+    /// was in view, their face seen then or earlier. Repeat for several: all
+    /// three find every item with a face.
     #[serde(default)]
     pub face: Vec<FaceLabel>,
 }

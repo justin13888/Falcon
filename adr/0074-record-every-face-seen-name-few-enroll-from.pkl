@@ -14,6 +14,7 @@ context {
 decision {
   "The first time a tracked person shows a face, analysis records a sighting and publishes `face_seen`, however poor the view and whoever it is."
   "A sighting is labelled `known`, `unknown` or `cant_tell`. It starts as `cant_tell` and moves to one of the others at most once. No label says whether somebody is welcome."
+  "A sighting is linked to every review item during which its person is in view, not only the one open when their face was first seen, and searching review items by label follows those links."
   "Recognition runs in a task of its own per camera and is offered a frame only when idle. It never holds up, changes or suppresses a detection, a review item or an alert."
   "A frame counts only if the face is usable: `face.min_face_size` pixels on its shorter side, `face.min_sharpness` once aligned, and `face.recognition_confidence`."
   "Matching stays an open-set nearest-neighbour search: a frame names the most alike person at `face.match_threshold` or above who leads the next-best person by `face.match_margin`. Below `face.unknown_threshold` it is a stranger's."

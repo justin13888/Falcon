@@ -51,8 +51,10 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn insert_detection(&self, row: &DetectionEventRow) -> Result<(), PortError>;
     /// Persist one face match.
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
-    /// Persist a face sighting, or the label a stored one settled on. A
-    /// settled label is never taken back, so writes may arrive out of order.
+    /// Persist a face sighting, or the label a stored one settled on, and
+    /// link it to the row's review item beside any it was linked to before.
+    /// A settled label is never taken back, so writes may arrive out of
+    /// order.
     async fn record_face_sighting(&self, row: &FaceSightingRow) -> Result<(), PortError>;
     /// Persist one classified sound event.
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;

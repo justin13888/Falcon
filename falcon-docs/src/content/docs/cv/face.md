@@ -97,6 +97,9 @@ however poor the view. Its label says what is known of whose it is:
 - `GET /api/faces/sightings` lists sightings, and `GET /api/review/search`
   finds review items by label (`face=unknown`). No label says whether
   somebody is welcome.
+- Somebody who stays in view keeps their one sighting. It is linked to every
+  review item that opens meanwhile, so a loitering alert is found by the face
+  seen before it.
 
 The tests prove these rules on fixed embeddings. They say nothing about how
 often a real camera names the right person: treat a name as a hint, and

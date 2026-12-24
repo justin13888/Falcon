@@ -136,20 +136,25 @@ impl Emitter {
     }
 }
 
-/// Record a face sighting as it stands and publish it, with the `name` of a
-/// known one. A write that fails waits in the retry queue, or is logged when
-/// there is none; the event goes out either way.
-pub(crate) async fn face_seen(
-    outputs: &AnalysisOutputs,
-    sighting: &FaceSightingRow,
-    name: Option<String>,
-) {
+/// Record a face sighting as it stands. A write that fails waits in the
+/// retry queue, or is logged when there is none.
+pub(crate) async fn record_sighting(outputs: &AnalysisOutputs, sighting: &FaceSightingRow) {
     if let Err(e) = outputs.sink.record_face_sighting(sighting).await {
         warn!(error = %e, row_id = %sighting.id, "face sighting not recorded");
         if let Some(queue) = &outputs.deferred {
             queue.enqueue(DeferredWrite::FaceSighting(sighting.clone()));
         }
     }
+}
+
+/// [`record_sighting`] and publish it, with the `name` of a known one. The
+/// event goes out whether or not the write succeeded.
+pub(crate) async fn face_seen(
+    outputs: &AnalysisOutputs,
+    sighting: &FaceSightingRow,
+    name: Option<String>,
+) {
+    record_sighting(outputs, sighting).await;
     outputs
         .event_bus
         .publish(Event::new(EventPayload::FaceSeen(FaceSeenEvent {
@@ -159,7 +164,7 @@ pub(crate) async fn face_seen(
 }
 
 /// Record that a tracked person is `found`, called `name`, and publish it. A
-/// write that fails is handled as [`face_seen`]'s is.
+/// write that fails is handled as [`record_sighting`]'s is.
 pub(crate) async fn face_matched(
     outputs: &AnalysisOutputs,
     camera_id: CameraId,

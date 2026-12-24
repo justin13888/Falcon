@@ -127,7 +127,8 @@ pub struct FaceSighting {
     /// segment still exists, since retention may have deleted it.
     pub recording_id: Option<Uuid>,
     pub segment_id: Option<Uuid>,
-    /// The review item open when the face was first seen.
+    /// The review item open when the face was first seen. Later ones the
+    /// person stayed in view for are found by filtering on them.
     pub review_item_id: Option<Uuid>,
     pub label: FaceLabel,
     /// Whose face it is, when `label` is `known`.

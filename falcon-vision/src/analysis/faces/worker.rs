@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 
 use super::tally::{Finding, Tally};
 use super::{FaceStack, SeenFace};
-use crate::analysis::emit::{AnalysisOutputs, face_matched, face_seen};
+use crate::analysis::emit::{AnalysisOutputs, face_matched, face_seen, record_sighting};
 use crate::analysis::frame::YuvFrame;
 use crate::analysis::stills::encode_jpeg;
 use crate::detector::BoundingBox;
@@ -57,13 +57,15 @@ struct Look {
 
 enum Message {
     Look(Look),
+    /// The person is in view during this review item.
+    During(u64, ReviewItemId),
     /// The track is over.
     Lost(u64),
 }
 
 struct Running {
-    /// Unbounded, but it holds at most one look, and a number per track lost
-    /// during it.
+    /// Unbounded, but it holds at most one look, and two ids per person who
+    /// left or whose review item changed during it.
     queue: mpsc::UnboundedSender<Message>,
     task: JoinHandle<()>,
 }
@@ -76,6 +78,8 @@ pub(in crate::analysis) struct FaceWatch {
     running: Option<(FaceStack, Running)>,
     /// One permit: a look at a time.
     idle: Arc<Semaphore>,
+    /// The last review item the task was told each person was in view during.
+    during: HashMap<u64, ReviewItemId>,
 }
 
 impl FaceWatch {
@@ -94,11 +98,13 @@ impl FaceWatch {
                 (stack, running)
             }),
             idle: Arc::new(Semaphore::new(1)),
+            during: HashMap::new(),
         }
     }
 
     /// Have the faces of `people`, tracked in `frame`, looked at, unless the
-    /// last look is still going on.
+    /// last look is still going on. That they are in view during the
+    /// moment's review item counts either way.
     pub(in crate::analysis) fn offer(
         &mut self,
         frame: &YuvFrame,
@@ -108,13 +114,20 @@ impl FaceWatch {
         let Some((stack, running)) = &mut self.running else {
             return;
         };
-        let Ok(turn) = Arc::clone(&self.idle).try_acquire_owned() else {
-            return;
-        };
         let people: Vec<_> = people.collect();
         if people.is_empty() {
             return;
         }
+        if let Some(item) = moment.review_item_id {
+            for (track, _) in &people {
+                if self.during.insert(*track, item) != Some(item) {
+                    let _ = running.queue.send(Message::During(*track, item));
+                }
+            }
+        }
+        let Ok(turn) = Arc::clone(&self.idle).try_acquire_owned() else {
+            return;
+        };
         if running.queue.is_closed() {
             warn!(camera_id = %self.camera_id,
                 "looking at faces panicked; starting over with the people in view");
@@ -131,7 +144,8 @@ impl FaceWatch {
     }
 
     /// `track` is over: what was seen of its face is final.
-    pub(in crate::analysis) fn lost(&self, track: u64) {
+    pub(in crate::analysis) fn lost(&mut self, track: u64) {
+        self.during.remove(&track);
         if let Some((_, running)) = &self.running {
             let _ = running.queue.send(Message::Lost(track));
         }
@@ -213,6 +227,7 @@ impl Worker {
                         self.look(*track, bbox, &look).await;
                     }
                 }
+                Message::During(track, item) => self.link(track, item).await,
                 Message::Lost(track) => {
                     if let Some(person) = self.people.remove(&track) {
                         self.keep(person).await;
@@ -222,6 +237,19 @@ impl Worker {
         }
         for (_, person) in std::mem::take(&mut self.people) {
             self.keep(person).await;
+        }
+    }
+
+    /// Link what was seen of a person's face to a review item that opened
+    /// since. A face first seen later names its item itself.
+    async fn link(&self, track: u64, item: ReviewItemId) {
+        let sighting = self.people.get(&track).and_then(|p| p.sighting.as_ref());
+        if let Some(sighting) = sighting {
+            let linked = FaceSightingRow {
+                review_item_id: Some(item),
+                ..sighting.clone()
+            };
+            record_sighting(&self.outputs, &linked).await;
         }
     }
 

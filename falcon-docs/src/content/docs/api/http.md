@@ -212,7 +212,7 @@ the item that grouped it. An item must pass every filter sent.
 | Filter | Passes |
 |---|---|
 | `camera_id`, `group_id`, `label`, `zone`, `identity_id` | any value of the parameter, repeated for several: `label=person&label=car` |
-| `face` | a face seen during the item has this label: `known`, `unknown` or `cant_tell`; repeats |
+| `face` | somebody whose face has this label was in view during the item, their face seen then or earlier: `known`, `unknown` or `cant_tell`; repeats |
 | `min_score` | a label of the item scored at least this; with `label`, one of the labels named |
 | `severity`, `since`, `until`, `bookmarked`, `false_positive` | as `GET /api/review` |
 | `reviewed` | the caller's own mark, set with `PUT /api/review/{review_item_id}/reviewed` |

@@ -24,6 +24,7 @@ const E: &str = "face_sighting";
 pub struct FaceSightingFilter {
     pub camera_id: Option<CameraId>,
     pub label: Option<FaceLabel>,
+    /// Only sightings linked to this review item.
     pub review_item_id: Option<ReviewItemId>,
     /// Only sightings at or after this instant.
     pub since: Option<Timestamp>,
@@ -46,7 +47,9 @@ pub struct FaceSightingWithIdentity {
 pub trait FaceSightingRepo: Send + Sync + 'static {
     /// Insert the sighting, or settle the label of a stored one. A settled
     /// label stays, so writes may arrive in any order. A known one whose
-    /// identity is gone is stored as one that cannot be told.
+    /// identity is gone is stored as one that cannot be told. The sighting is
+    /// linked to the row's review item beside any earlier ones; the stored
+    /// one keeps the first.
     async fn record(&self, row: &FaceSightingRow) -> Result<(), DbError>;
     /// Newest first.
     async fn list(
@@ -73,8 +76,10 @@ impl SqlxFaceSightingRepo {
 impl FaceSightingRepo for SqlxFaceSightingRepo {
     #[instrument(skip(self, row), fields(sighting_id = %row.id, label = row.label.as_str()))]
     async fn record(&self, row: &FaceSightingRow) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
-            "INSERT INTO face_sightings
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            sqlx::query(
+                "INSERT INTO face_sightings
              (id, camera_id, recording_id, segment_id, review_item_id, occurred_at,
               label, identity_id, confidence,
               bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax)
@@ -87,23 +92,34 @@ impl FaceSightingRepo for SqlxFaceSightingRepo {
              ON CONFLICT (id) DO UPDATE
              SET label = excluded.label, identity_id = excluded.identity_id
              WHERE face_sightings.label = 'cant_tell'",
-        )
-        .bind(row.id.to_string())
-        .bind(row.camera_id.to_string())
-        .bind(row.recording_id.map(|id| id.to_string()))
-        .bind(row.segment_id.map(|id| id.to_string()))
-        .bind(row.review_item_id.map(|id| id.to_string()))
-        .bind(SqlTimestamp(row.occurred_at))
-        .bind(row.label.as_str())
-        .bind(row.identity_id.map(|id| id.to_string()))
-        .bind(row.confidence)
-        .bind(row.bbox[0])
-        .bind(row.bbox[1])
-        .bind(row.bbox[2])
-        .bind(row.bbox[3])
-        .execute(p)
-        .await?
-        .rows_affected());
+            )
+            .bind(row.id.to_string())
+            .bind(row.camera_id.to_string())
+            .bind(row.recording_id.map(|id| id.to_string()))
+            .bind(row.segment_id.map(|id| id.to_string()))
+            .bind(row.review_item_id.map(|id| id.to_string()))
+            .bind(SqlTimestamp(row.occurred_at))
+            .bind(row.label.as_str())
+            .bind(row.identity_id.map(|id| id.to_string()))
+            .bind(row.confidence)
+            .bind(row.bbox[0])
+            .bind(row.bbox[1])
+            .bind(row.bbox[2])
+            .bind(row.bbox[3])
+            .execute(&mut *tx)
+            .await?;
+            if let Some(item) = row.review_item_id {
+                sqlx::query(
+                    "INSERT INTO face_sighting_items (review_item_id, sighting_id)
+                     VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                )
+                .bind(item.to_string())
+                .bind(row.id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+        });
         Ok(())
     }
 
@@ -153,7 +169,9 @@ where
         q.push(" AND label = ").push_bind(label.as_str().to_owned());
     }
     if let Some(item) = filter.review_item_id {
-        q.push(" AND review_item_id = ").push_bind(item.to_string());
+        q.push(" AND s.id IN (SELECT sighting_id FROM face_sighting_items WHERE review_item_id = ")
+            .push_bind(item.to_string())
+            .push(")");
     }
     if let Some(since) = filter.since {
         q.push(" AND occurred_at >= ")

@@ -18,8 +18,13 @@ CREATE TABLE face_sightings (
 
 CREATE INDEX idx_face_sightings_time ON face_sightings(occurred_at DESC);
 CREATE INDEX idx_face_sightings_camera_time ON face_sightings(camera_id, occurred_at DESC);
-CREATE INDEX idx_face_sightings_review_item ON face_sightings(review_item_id, label);
 CREATE INDEX idx_face_sightings_identity ON face_sightings(identity_id);
+
+CREATE TABLE face_sighting_items (
+    review_item_id TEXT NOT NULL,
+    sighting_id    TEXT NOT NULL,
+    PRIMARY KEY (review_item_id, sighting_id)
+);
 
 CREATE TABLE unassigned_faces (
     id          TEXT PRIMARY KEY,

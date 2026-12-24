@@ -568,7 +568,9 @@ alignment. Identities and `face_matches` stay.
 `face_sightings`, one row per tracked person who showed a face, with `label`
 (`known`, `unknown`, `cant_tell`) and an `identity_id` set only when known;
 deleting an identity resets its sightings to `cant_tell`. It holds no
-biometrics. `unassigned_faces` holds the faces kept to enroll people from:
+biometrics. `face_sighting_items` links a sighting to every review item its
+person was in view during, the first of which is also its `review_item_id`.
+`unassigned_faces` holds the faces kept to enroll people from:
 `embedding` and `thumbnail` are sealed under the camera's data key, and rows
 expire.
 
@@ -594,7 +596,7 @@ expire.
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
-| `face_sightings` | **no FKs at all** | sightings survive |
+| `face_sightings`, `face_sighting_items` | **no FKs at all** (an item's row may be written after the link) | sightings survive |
 | `unassigned_faces.camera_id` → `cameras` | `ON DELETE CASCADE` | kept faces go |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |

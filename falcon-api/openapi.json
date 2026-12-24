@@ -30444,7 +30444,7 @@
                 "$ref": "#/components/schemas/FaceLabel"
               },
               "type": "array",
-              "description": "Only items during which a face with one of these labels was seen.\nRepeat for several: all three find every item with a face."
+              "description": "Only items during which somebody whose face has one of these labels\nwas in view, their face seen then or earlier. Repeat for several: all\nthree find every item with a face."
             }
           },
           {
@@ -30882,7 +30882,7 @@
                 "$ref": "#/components/schemas/FaceLabel"
               },
               "type": "array",
-              "description": "Only items during which a face with one of these labels was seen.\nRepeat for several: all three find every item with a face."
+              "description": "Only items during which somebody whose face has one of these labels\nwas in view, their face seen then or earlier. Repeat for several: all\nthree find every item with a face."
             }
           },
           {
@@ -32167,7 +32167,7 @@
           {
             "name": "review_item_id",
             "in": "query",
-            "description": "Only sightings during this review item.",
+            "description": "Only sightings of people in view during this review item, their faces\nseen then or earlier.",
             "required": false,
             "schema": {
               "type": "string",
@@ -35493,7 +35493,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The review item open when the face was first seen."
+            "description": "The review item open when the face was first seen. Later ones the\nperson stayed in view for are found by filtering on them."
           },
           "label": {
             "$ref": "#/components/schemas/FaceLabel"

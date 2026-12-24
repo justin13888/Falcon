@@ -35,8 +35,8 @@ pub struct ReviewFilter {
     /// Only items a face of any of these identities matched during; empty
     /// is any item.
     pub identities: Vec<FaceIdentityId>,
-    /// Only items during which a face with any of these labels was seen
-    /// (adr/0074); empty is any item.
+    /// Only items during which somebody whose face has any of these labels
+    /// was in view (adr/0074); empty is any item.
     pub faces: Vec<FaceLabel>,
     /// `Some(true)` only items `viewer` reviewed, `Some(false)` only the
     /// rest.
@@ -121,8 +121,9 @@ where
     }
     if !filter.faces.is_empty() {
         q.push(
-            " AND EXISTS (SELECT 1 FROM face_sightings
-             WHERE review_item_id = review_items.id",
+            " AND EXISTS (SELECT 1 FROM face_sighting_items l
+             JOIN face_sightings s ON s.id = l.sighting_id
+             WHERE l.review_item_id = review_items.id",
         );
         push_any_of(
             q,
