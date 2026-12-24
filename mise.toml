@@ -30,17 +30,23 @@ biome = "2.6.8"
 # Pages builds it.
 bun = "1.4.3"
 
-# `test`, `lint`, `all-features` and `docs:check` wait for `ui:install` when it
-# is in the same run, as it is under `check`; alone, they neither install nor
-# wait. `npm ci` deletes and recreates falcon-server/ui/node_modules, and cargo
-# reads every directory of a package it fingerprints by its file list, ignored
-# and `exclude`d ones too, so one that vanishes mid-walk fails the build. `cargo
-# doc` does that today, and any build of a package whose build script declares
-# no `rerun-if-*` would.
+# `test`, `lint`, `all-features` and `docs:check` wait for `ui:install` and
+# `ui:build` when those are in the same run, as they are under `check`; alone,
+# they neither run nor wait for them. Asserted by
+# .github/ci/check_order_test.sh.
+#
+# - `ui:install`: `npm ci` deletes and recreates falcon-server/ui/node_modules,
+#   and cargo reads every directory of a package it fingerprints by its file
+#   list, ignored and `exclude`d ones too, so one that vanishes mid-walk fails
+#   the build. `cargo doc` does that today, and any build of a package whose
+#   build script declares no `rerun-if-*` would.
+# - `ui:build`: `vite build` empties falcon-server/ui/dist before it writes the
+#   new bundle, and falcon-server embeds that directory at compile time
+#   (falcon-server/src/ui.rs).
 
 [tasks.test]
 description = "Correctness: full workspace test suite, one process per test"
-wait_for = ["ui:install"]
+wait_for = ["ui:install", "ui:build"]
 run = "cargo nextest run --workspace"
 
 [tasks."format:check"]
@@ -56,7 +62,7 @@ run = "cargo fmt --all"
 # (root Cargo.toml [workspace.lints]); clippy's deny-by-default correctness
 # lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
 description = "Clippy (deny-by-default correctness lints)"
-wait_for = ["ui:install"]
+wait_for = ["ui:install", "ui:build"]
 run = "cargo clippy --workspace --all-targets"
 # Gates pay for incremental unconditionally and collect on it only when the
 # same gate is re-run against a small edit, which is not how these four are
@@ -76,7 +82,7 @@ env = { CARGO_INCREMENTAL = "0" }
 # predict that CI job, which is the drift ci.yml's header says must not
 # exist.
 description = "Compile the feature union"
-wait_for = ["ui:install"]
+wait_for = ["ui:install", "ui:build"]
 run = "cargo check --workspace --all-features"
 env = { CARGO_INCREMENTAL = "0" }
 
@@ -93,7 +99,7 @@ run = "cargo deny --locked check"
 
 [tasks."docs:check"]
 description = "rustdoc with warnings denied"
-wait_for = ["ui:install"]
+wait_for = ["ui:install", "ui:build"]
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
 
@@ -196,7 +202,7 @@ description = "Print the PR-tier gate groups the changed paths on stdin reach"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, the nextest PostgreSQL setup script"
+description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, `check` task order, the nextest PostgreSQL setup script"
 # The setup script's test stubs the container CLI, so it runs where the
 # tests' Docker or Podman does not; unfiltered in CI like the rest of this
 # task.
@@ -205,6 +211,7 @@ run = [
     "shellcheck .github/ci/*.sh .config/nextest/*.sh",
     "bash .github/ci/changes_test.sh",
     "bash .github/ci/slot_test.sh",
+    "bash .github/ci/check_order_test.sh",
     "bash .config/nextest/postgres-server_test.sh",
 ]
 
