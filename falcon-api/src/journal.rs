@@ -115,7 +115,7 @@ pub async fn run_journal_writer(
 
 /// Publish on `feed` every event other servers journal, from after `seen`
 /// on, until `cancel` fires (adr/0075). `wake` says there may be more; the
-/// journal is also read every [`TAIL_INTERVAL`], so a lost wake-up delays an
+/// journal is also read every few seconds, so a lost wake-up delays an
 /// event and loses none.
 ///
 /// This server's own events come by twice, once from
