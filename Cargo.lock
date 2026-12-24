@@ -1481,6 +1481,7 @@ dependencies = [
  "assert_matches",
  "async-trait",
  "falcon-core",
+ "futures",
  "jiff 1.0.2",
  "metrics",
  "metrics-util",

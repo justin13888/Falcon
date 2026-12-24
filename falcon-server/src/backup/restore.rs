@@ -206,11 +206,11 @@ async fn restore_footage(
     // copied since: boot recovery then finds it in the primary. One that was
     // not is lost with the spool, and is no fault of the replica's.
     let open = repos.chunks.list_open(u32::MAX).await?;
-    known.extend(open.iter().map(|chunk| chunk.storage_key.clone()));
+    known.extend(open.iter().map(|open| open.chunk.storage_key.clone()));
     let mut unsealed = Tally::default();
     copier
         .copy(
-            open.into_iter().map(|chunk| (chunk.storage_key, None)),
+            open.into_iter().map(|open| (open.chunk.storage_key, None)),
             &mut unsealed,
         )
         .await?;

@@ -20,6 +20,7 @@ mod audio;
 mod audit;
 mod camera;
 mod camera_group;
+mod camera_lease;
 mod chunk;
 mod data_key;
 mod detection;
@@ -42,6 +43,8 @@ mod user;
 
 use std::sync::Arc;
 
+use falcon_core::ReplicaId;
+
 use crate::Pool;
 pub use activity::{ActivityRepo, SqlxActivityRepo};
 pub use alert_channel::{AlertChannelRepo, SqlxAlertChannelRepo};
@@ -54,7 +57,8 @@ pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
-pub use chunk::{CameraWrites, ChunkRepo, SqlxChunkRepo, TierUsage};
+pub use camera_lease::{CameraLeaseRepo, ClusterView, SqlxCameraLeaseRepo};
+pub use chunk::{CameraWrites, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
@@ -102,6 +106,8 @@ pub use audit::MockAuditRepo;
 pub use camera::MockCameraRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use camera_group::MockCameraGroupRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use camera_lease::MockCameraLeaseRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use chunk::MockChunkRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -166,6 +172,8 @@ where
 pub struct Repositories {
     pub cameras: Arc<dyn CameraRepo>,
     pub camera_groups: Arc<dyn CameraGroupRepo>,
+    /// Which replica records each camera (adr/0075).
+    pub camera_leases: Arc<dyn CameraLeaseRepo>,
     pub recordings: Arc<dyn RecordingRepo>,
     pub chunks: Arc<dyn ChunkRepo>,
     pub segments: Arc<dyn SegmentRepo>,
@@ -206,14 +214,27 @@ pub struct Repositories {
 }
 
 impl Repositories {
-    /// Build the bundle from a real database pool.
+    /// Build the bundle from a real database pool, for the one process
+    /// using it.
     #[must_use]
     pub fn from_pool(pool: Pool) -> Self {
+        Self::build(pool, None)
+    }
+
+    /// Build the bundle for one of several replicas on `pool`: it signs the
+    /// chunks it opens and tells them from the others' (adr/0075).
+    #[must_use]
+    pub fn for_replica(pool: Pool, replica: ReplicaId) -> Self {
+        Self::build(pool, Some(replica))
+    }
+
+    fn build(pool: Pool, replica: Option<ReplicaId>) -> Self {
         Self {
             cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
             camera_groups: Arc::new(SqlxCameraGroupRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
-            chunks: Arc::new(SqlxChunkRepo::new(pool.clone())),
+            camera_leases: Arc::new(SqlxCameraLeaseRepo::new(pool.clone())),
+            chunks: Arc::new(SqlxChunkRepo::new(pool.clone()).with_writer(replica)),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),
             detections: Arc::new(SqlxDetectionRepo::new(pool.clone())),
             audio: Arc::new(SqlxAudioRepo::new(pool.clone())),

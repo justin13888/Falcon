@@ -769,7 +769,7 @@ impl ChunkRepo for WatchedChunks {
     async fn get(&self, key: &str) -> Result<Option<Chunk>, falcon_db::DbError> {
         self.inner.get(key).await
     }
-    async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+    async fn list_open(&self, limit: u32) -> Result<Vec<falcon_db::OpenChunk>, falcon_db::DbError> {
         self.inner.list_open(limit).await
     }
     async fn is_held(&self, key: &str) -> Result<bool, falcon_db::DbError> {

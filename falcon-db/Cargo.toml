@@ -28,6 +28,7 @@ sqlx = { workspace = true }
 mockall = { workspace = true, optional = true }
 
 [dev-dependencies]
+futures = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
 # Order-preservation property of the stored timestamp form (src/time.rs).
