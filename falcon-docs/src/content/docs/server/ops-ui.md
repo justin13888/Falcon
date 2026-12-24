@@ -23,8 +23,8 @@ it does. There are no native apps.
 | Path | Answer | `Cache-Control` |
 |---|---|---|
 | `/ui/assets/*` | hashed files of the build | one year, `immutable` |
-| `hls.min.js`, `icons/*` | the file | one day |
-| `sw.js`, `manifest.webmanifest` | the file | `no-cache` |
+| `hls.min.js` | the file | one day |
+| `sw.js`, `manifest.webmanifest`, `icons/*` | the file | `no-cache` |
 | anything else under `/ui` | the app shell, `200` | `no-cache` |
 
 - The shell for unknown paths is what lets every page, and
