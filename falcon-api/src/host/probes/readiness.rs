@@ -1,5 +1,5 @@
 //! What `/readyz` checks once startup is done: the database, storage, the
-//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0017).
+//! stores' identity (adr/0061) and camera ownership. Never disk (adr/0076).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -67,7 +67,7 @@ pub type ReadinessProbe = Arc<dyn Fn() -> ProbeFuture<ReadinessReport> + Send + 
 /// `head` on a sentinel key (`storage`: a missing sentinel still proves the
 /// backend is reachable; only an error fails), the last identity check of
 /// every store (`stores`), and `ownership` (`cameras`).
-/// There is no disk check (adr/0017).
+/// There is no disk check (adr/0076).
 #[must_use]
 pub fn readiness_probe(
     repos: Repositories,

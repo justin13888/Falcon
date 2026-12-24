@@ -1,4 +1,4 @@
-//! The Kubernetes probes and `/metrics` (adr/0017).
+//! The Kubernetes probes and `/metrics` (adr/0076).
 //!
 //! - `/livez`: the process loop is alive. A [`Heartbeat`] task beats every
 //!   [`HEARTBEAT_INTERVAL`]; a beat older than [`LIVENESS_STALL`] means the

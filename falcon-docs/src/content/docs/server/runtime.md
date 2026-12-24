@@ -225,7 +225,7 @@ in any operationally useful sense.
 real dependency checks and degrades to 503 when the database or storage is
 unreachable, but readiness takes a replica out of rotation and is
 explicitly **not** a kill switch ([api/http](../api/http.md) D5,
-adr/0017): recording continues best-effort. Wiring a container healthcheck
+adr/0076): recording continues best-effort. Wiring a container healthcheck
 to readiness would turn an unreachable bucket into a restart loop exactly
 when the operator needs the process up to triage it. `/livez` answers
 process liveness only, which is the restart signal. Do not "fix" this by

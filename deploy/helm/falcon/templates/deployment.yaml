@@ -61,6 +61,14 @@ spec:
               value: {{ .Values.publicOrigin | quote }}
             - name: FALCON_SERVER__TRUSTED_PROXIES
               value: {{ .Values.trustedProxies | toJson | quote }}
+            # The other replicas pass on requests for the cameras this one
+            # records (adr/0075).
+            - name: FALCON_CLUSTER__REPLICAS
+              value: {{ .Values.replicaCount | quote }}
+            - name: FALCON_CLUSTER__ADVERTISE_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             {{- if .Values.masterKey.enabled }}
             - name: FALCON_MASTER_KEY
               valueFrom:
@@ -93,7 +101,7 @@ spec:
               containerPort: {{ .Values.service.opsPort }}
               protocol: TCP
           # Every probe is on the ops listener, which binds before anything
-          # else is wired, so each answers through a slow boot (adr/0017).
+          # else is wired, so each answers through a slow boot (adr/0076).
           startupProbe:
             httpGet:
               path: /startupz

@@ -252,7 +252,7 @@ async fn a_backup_taken_during_a_long_run_is_told_apart() {
     ));
 }
 
-/// Replicas sharing one database and store (adr/0007) start and check at
+/// Replicas sharing one database and store (adr/0075) start and check at
 /// once, on a store none has opened and again as its opens come due. Every
 /// store operation yields, so their steps interleave; none ever finds a
 /// mismatch, and each ends verified.

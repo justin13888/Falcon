@@ -98,6 +98,14 @@ refuses to start with auth disabled; the probes are unauthenticated.
 compose stack mounts verbatim), so a key that drifts from `FalconConfig`
 fails CI instead of an operator's boot.
 
+### Failover
+
+`falcon-server/tests/failover.rs` (adr/0075) runs two servers on one
+PostgreSQL database and one store, and kills one: the other takes its
+cameras within the lease, the gap in their footage is bounded, nothing is
+recorded twice, and the timeline plays across it. It uses the suite's
+PostgreSQL server through `testkit::PostgresDatabase`.
+
 ### Live latency
 
 `falcon-server/tests/live_latency.rs` (`mise run e2e:live`, adr/0068)

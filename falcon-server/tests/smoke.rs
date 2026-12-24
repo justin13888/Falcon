@@ -132,7 +132,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     }
 
     // Boot finished, so every startup step is done, and the configured
-    // camera's running chain makes this process ready (adr/0017).
+    // camera's running chain makes this process ready (adr/0076).
     let startup = client
         .get(format!("http://{ops_bind}/startupz"))
         .send()
@@ -434,7 +434,7 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
 }
 
 /// `/metrics` exists **only** on the ops listener at `server.ops_bind` (404
-/// on the main bind) while `/readyz` answers on both (adr/0017).
+/// on the main bind) while `/readyz` answers on both (adr/0076).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_are_served_only_on_the_ops_bind() {
     let issuer = MockIssuer::start().await;

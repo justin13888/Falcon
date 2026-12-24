@@ -19,6 +19,10 @@ spec:
       {{- with .Values.networkPolicy.apiFrom }}
       from:
         {{- toYaml . | nindent 8 }}
+        # The other replicas, for the cameras this one records (adr/0075).
+        - podSelector:
+            matchLabels:
+              {{- include "falcon.selectorLabels" $ | nindent 14 }}
       {{- end }}
     # The ops port is unauthenticated (api/http.md A2): the release's own
     # namespace unless opsFrom names the scrapers.

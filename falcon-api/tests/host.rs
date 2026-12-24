@@ -97,7 +97,7 @@ async fn ready_with(
 
 /// The checks are exactly the database, storage, store identity and camera
 /// ownership: the
-/// disk is never a readiness input (adr/0017).
+/// disk is never a readiness input (adr/0076).
 #[tokio::test]
 async fn ready_is_200_with_live_dependencies() {
     let h = Harness::new().await;

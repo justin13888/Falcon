@@ -103,6 +103,7 @@ the value is a whole number of seconds, otherwise `"<n>ms"`
 (`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `storage.snapshots.interval`,
+`cluster.lease_ttl`,
 `ingest.connect_timeout`,
 `ingest.read_timeout`, `detection.motion_calibration`,
 `detection.motion_static_time`, `detection.event_debounce`,
@@ -114,7 +115,7 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
-| `ops_bind` | `"0.0.0.0:9464"` | length ≥ 3; differs from `bind` unless the port is `0` | `host:port` of the ops listener: `/metrics`, served **only** here, and the probes (adr/0017). Unauthenticated: keep it off the public edge |
+| `ops_bind` | `"0.0.0.0:9464"` | length ≥ 3; differs from `bind` unless the port is `0` | `host:port` of the ops listener: `/metrics`, served **only** here, and the probes (adr/0076). Unauthenticated: keep it off the public edge |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
@@ -148,7 +149,7 @@ the proxies that actually front the process
 | `encryption` | disabled | at-rest encryption, below |
 | `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk, streamed from the spool file. `2s`–`5m` |
 | `spool_dir` | `data/spool` | local directory an open chunk accumulates in until it is sealed; reconciled at boot after a crash. Never fsynced. Unused with the `memory` backend |
-| `disk_min_free_bytes` | `1073741824` (1 GiB) | the least free space eviction keeps on the primary backend's disk (`disk_evict_enabled`), however little the cameras write ([storage/interface](storage/interface.md)). Never a `/readyz` input (adr/0017). Ignored unless the primary is a filesystem |
+| `disk_min_free_bytes` | `1073741824` (1 GiB) | the least free space eviction keeps on the primary backend's disk (`disk_evict_enabled`), however little the cameras write ([storage/interface](storage/interface.md)). Never a `/readyz` input (adr/0076). Ignored unless the primary is a filesystem |
 | `fsync_on_write` | `true` | fsync filesystem chunk and init writes (file + parent dir) after close so completed writes survive power loss ([storage/backends](storage/backends.md) D7); `false` opts out for flash-wear-sensitive installs. Memory/S3 ignore it |
 | `orphan_sweep_enabled` | `true` | orphan reconciliation: delete stored objects under `cameras/` that no DB row references (crash-mid-put garbage; [stream/retention](stream/retention.md)) |
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
@@ -215,6 +216,20 @@ that would otherwise stay at its high-water mark forever, and the
 shutdown-time `TRUNCATE`. Lower `wal_autocheckpoint_pages` to shorten WAL
 replay after an unclean stop; raise it to reduce checkpoint frequency on
 flash-wear-sensitive hosts ([operations/host-setup](operations/host-setup.md)).
+
+### `[cluster]` (`falcon-core/src/config/cluster.rs`)
+
+How servers sharing one PostgreSQL database divide the cameras (adr/0075,
+[operations/deployment](operations/deployment.md)).
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `replicas` | `1` | ≥ 1; exactly 1 with a `sqlite:` URL | how many servers the deployment runs. Only checked |
+| `lease_ttl` | `15s` | `3s`–`5m` | the longest a camera stays without an owner after its server dies. Renewed three times within it, so a short one stops recording sooner when the database is slow. The same on every server |
+| `advertise_host` | unset | an address or host name, no port | where the other servers reach this one, at the port of `server.bind`. Unset, live view, snapshots and the newest footage of its cameras answer only here |
+
+SQLite serves one server: `serve` locks `<database>.lock` and refuses to
+start while another holds it.
 
 ### `[ingest]` (`falcon-core/src/config.rs`)
 

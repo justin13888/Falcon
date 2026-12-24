@@ -99,7 +99,7 @@ pub(crate) async fn run_server(
         move || signal::install(shutdown.clone())
     });
 
-    // The probes come first (adr/0017): the heartbeat `/livez` reads, and
+    // The probes come first (adr/0076): the heartbeat `/livez` reads, and
     // the ops listener, so `/startupz` reports each step below as it lands
     // and `/readyz` answers 503 until the readiness probe is installed.
     let probes = Probes::new();

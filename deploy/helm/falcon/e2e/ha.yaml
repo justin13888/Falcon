@@ -1,6 +1,5 @@
 # kind e2e overrides for values-ha.yaml: the in-cluster backing services
-# from backing.yaml, and no cameras. Until per-camera leases (adr/0007)
-# land, every replica would record every camera.
+# from backing.yaml. kind.sh imports the cameras.
 config: |
   [database]
   url = "postgres://falcon@postgres/falcon"

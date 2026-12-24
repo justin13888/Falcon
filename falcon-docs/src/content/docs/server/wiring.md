@@ -22,14 +22,16 @@ heart of it — the implementation-selection matrix.
 1. `GracefulShutdown` root token (`wiring.rs:39`).
 2. Signal handler task wired to it (`wiring.rs:41-44`,
    [server/runtime](runtime.md)).
-   Then the probes (adr/0017): the supervised `heartbeat` task `/livez`
+   Then the probes (adr/0076): the supervised `heartbeat` task `/livez`
    reads, and the ops listener on `server.ops_bind`, serving
    `ops_router(OpsState { probes, metrics })` from a supervised task. The
    metrics handle goes **only** to the ops router, so `/metrics` is absent
    (404) from the main bind ([api/http](../api/http.md) route table). From
    here `/startupz` reports each step below as it completes.
-3. SQLite pool; migrations when `database.auto_migrate` (`wiring.rs:46-49`).
-   `/startupz` step `migrations` done.
+3. The instance lock on SQLite, then the pool; migrations when
+   `database.auto_migrate` (`wiring/wire_db.rs`). `/startupz` step
+   `migrations` done. On PostgreSQL the server takes its place in the
+   cluster here, and asks for cameras once the first generation is built.
 4. `Repositories::from_pool` (`wiring.rs:50`).
 5. Storage stack (`build_storage`, below) (`wiring.rs:53`). With
    encryption on, the master key is read and decoded once here, and every
@@ -115,7 +117,7 @@ heart of it — the implementation-selection matrix.
     and then every 60 s (`DISK_SAMPLE_INTERVAL`) by a supervised
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
     `statvfs` may stall). It feeds the disk gauges and, from the
-    primary's root, the sweeper's eviction, never `/readyz` (adr/0017).
+    primary's root, the sweeper's eviction, never `/readyz` (adr/0076).
     With a persistent backend, the supervised `store-identity` task checks
     every store each minute ([storage/identity](../storage/identity.md));
     the first check runs as the storage stack is built, before chunk

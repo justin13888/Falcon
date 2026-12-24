@@ -1,0 +1,37 @@
+amends "Adr.pkl"
+
+id = 76
+title = "Readiness asks for the cameras a server is to record"
+status = "accepted"
+date = "2026-12-23"
+supersedes = 17
+context {
+  "Kubernetes is a first-class target and needs distinct liveness, readiness and startup signals. Metrics should not share the public API listener."
+  "ADR 0017 had `/readyz` wait for at least one camera lease. With more servers than cameras some server never gets one, and a rolling update that keeps every old pod until the new one is ready would never finish."
+}
+decision {
+  "`/livez` reports that the process loop is alive."
+  "`/readyz` checks the database, storage, and the cameras this server is to record: the ones it leases, or every stored one when it is alone on its database. It is ready when it runs at least one of them, or there is none."
+  "A server sharing a database is not ready before it has taken its place among the others, or while it cannot renew it."
+  "`/readyz` never checks disk."
+  "`/startupz` reports migrations, model load and key unwrap done. `/metrics` is served on a separate ops port."
+}
+consequences {
+  "A server without a camera is ready: it serves the API and playback, and stands by to take over."
+  "A slow startup is not killed as unhealthy, and a degraded server leaves the load balancer without being restarted."
+  "Operators expose two ports."
+}
+alternatives {
+  new {
+    option = "A single `/health` endpoint"
+    rejectedBecause =
+      "It cannot tell a slow start from a hung process or a server that should only stop taking traffic."
+  }
+  new {
+    option = "Leave cameras out of readiness"
+    rejectedBecause =
+      "A server that runs none of the cameras it holds is the fault that matters most, and would look healthy."
+  }
+}
+issues { 45; 46 }
+tags { "deploy"; "operations" }

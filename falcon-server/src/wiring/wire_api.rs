@@ -301,7 +301,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness over the live dependency handles: the pool via the
     // repositories, object storage, the stores' identity, and camera
-    // ownership; never the disk (adr/0017). Built before `repos` is moved into the API context.
+    // ownership; never the disk (adr/0076). Built before `repos` is moved into the API context.
     probes.set_readiness(readiness_probe(
         repos.clone(),
         storage.clone(),
@@ -340,7 +340,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         falcon_api::service(Api::new(context)).map_err(|e| eyre::eyre!("api router: {e}"))?;
     // The probes answer on the main listener too (the ops UI reads `/readyz`
     // same-origin), but `/metrics` exists only on the ops listener
-    // (adr/0017), so these routes get no metrics handle.
+    // (adr/0076), so these routes get no metrics handle.
     let health = ops_router(OpsState {
         probes: probes.clone(),
         metrics: None,
@@ -414,7 +414,7 @@ fn request_span(request: &Request) -> tracing::Span {
 }
 
 /// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served
-/// nowhere else, and the probes (adr/0017). Started first, before anything
+/// nowhere else, and the probes (adr/0076). Started first, before anything
 /// else is wired, so `/startupz` and `/livez` answer through a slow boot.
 pub(super) async fn spawn_ops_listener(
     config: &FalconConfig,

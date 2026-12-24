@@ -78,6 +78,11 @@ wal_autocheckpoint_pages = 1000
 journal_size_limit_bytes = 67108864
 checkpoint_on_shutdown = true
 
+[cluster]
+replicas = 1
+lease_ttl = "15s"
+advertise_host = "10.0.0.5"
+
 [storage]
 fallback_budget = "10s"
 disk_min_free_bytes = 1073741824

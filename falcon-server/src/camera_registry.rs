@@ -460,7 +460,7 @@ impl CameraRegistry {
     }
 
     /// How many cameras have a running chain: the cameras this process owns
-    /// (`/readyz`, adr/0017).
+    /// (`/readyz`, adr/0076).
     pub(crate) async fn running_count(&self) -> usize {
         self.chains.lock().await.len()
     }

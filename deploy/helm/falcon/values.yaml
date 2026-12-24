@@ -23,8 +23,9 @@ fullnameOverride: ""
 # Falcon's configuration file, verbatim (docs/configuration.md and
 # deploy/falcon.example.toml). The chart sets these keys itself, through
 # FALCON_* variables that override the same keys here: server.bind,
-# server.ops_bind, server.public_origin, server.trusted_proxies, and
-# database.url when `database.existingSecret` is set.
+# server.ops_bind, server.public_origin, server.trusted_proxies,
+# cluster.replicas, cluster.advertise_host, and database.url when
+# `database.existingSecret` is set.
 config: |
   [database]
   url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -61,7 +62,7 @@ masterKey:
   # uninstall` keeps.
   value: ""
 
-# PostgreSQL (required for more than one replica, adr/0007): the URL is read
+# PostgreSQL (required for more than one replica, adr/0075): the URL is read
 # from this Secret into database.url. Empty keeps the config's SQLite URL.
 database:
   existingSecret: ""
@@ -77,7 +78,7 @@ s3:
 # /app/data: the SQLite database, filesystem storage and the chunk spool.
 # Without persistence it is an emptyDir, which is only right when the
 # database and storage live elsewhere (HA): the spool is then pod-local
-# scratch, and deleting a pod loses its unsealed chunks.
+# scratch, and deleting a pod loses the chunks it could not store first.
 persistence:
   enabled: true
   existingClaim: ""
@@ -137,8 +138,8 @@ probes:
     timeoutSeconds: 3
     failureThreshold: 120
   # /readyz: database, storage, store identity (`stores`, adr/0061) and
-  # camera ownership. A failure takes the pod out of the Service; it never
-  # restarts it (adr/0017).
+  # the cameras this pod is to record. A failure takes the pod out of the
+  # Service; it never restarts it (adr/0076).
   readiness:
     periodSeconds: 10
     timeoutSeconds: 3
@@ -206,7 +207,8 @@ serviceMonitor:
 networkPolicy:
   enabled: false
   # Peers allowed to the main port; empty allows every source, which is
-  # what an Ingress needs unless you name its controller here.
+  # what an Ingress needs unless you name its controller here. The release's
+  # own pods always reach each other.
   apiFrom: []
   # Peers allowed to the ops port (/metrics, probes); empty allows only
   # pods in the release's namespace. Kubelet probes are not affected.

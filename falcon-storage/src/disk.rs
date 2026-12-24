@@ -5,7 +5,7 @@
 //! `falcon_storage_disk_used_ratio` gauges, and shows the disk footage is stored
 //! on to the retention sweeper, which evicts from it
 //! ([storage/interface](../../docs/storage/interface.md)). The gauges are the
-//! alert channel; `/readyz` never checks disk (adr/0017). The monitor never
+//! alert channel; `/readyz` never checks disk (adr/0076). The monitor never
 //! blocks or fails a write.
 
 use std::path::{Path, PathBuf};

@@ -87,9 +87,25 @@ expect "ha: NetworkPolicy" "kind: NetworkPolicy" "$haout"
 expect "ha: replicas spread across nodes" "topologyKey: kubernetes.io/hostname" "$haout"
 expect "ha: spread selector rendered" "app.kubernetes.io/instance: 't'" "$haout"
 
+expect "ha: every replica says how many there are" "name: FALCON_CLUSTER__REPLICAS" "$haout"
+if grep -A3 -F "name: FALCON_CLUSTER__ADVERTISE_HOST" <<<"$haout" | grep -qF "fieldPath: status.podIP"; then
+  ok "ha: replicas reach each other by pod address"
+else
+  fail "ha: replicas reach each other by pod address"
+fi
+
 np="$(render "${ha[@]}" --show-only templates/networkpolicy.yaml)"
 expect "networkpolicy: ingress only, egress open" "policyTypes: [Ingress]" "$np"
 expect "networkpolicy: ops port from the namespace by default" "- podSelector: {}" "$np"
+
+npfrom="$(render "${ha[@]}" --set 'networkPolicy.apiFrom[0].ipBlock.cidr=10.0.0.0/8' \
+  --show-only templates/networkpolicy.yaml)"
+expect "networkpolicy: apiFrom names the ingress" "cidr: 10.0.0.0/8" "$npfrom"
+if [[ $(grep -cF "app.kubernetes.io/instance: t" <<<"$npfrom") == 3 ]]; then
+  ok "networkpolicy: replicas reach each other beside apiFrom"
+else
+  fail "networkpolicy: replicas reach each other beside apiFrom"
+fi
 
 # --- optional resources ----------------------------------------------------------
 sm="$(render "${key[@]}" --set serviceMonitor.enabled=true --show-only templates/servicemonitor.yaml)"
@@ -130,7 +146,7 @@ while read -r var; do
 done < <(grep -oE 'name: FALCON_[A-Z0-9_]+' <<<"$everything" | sed 's/^name: //')
 
 # --- refusals ----------------------------------------------------------------
-rejects "SQLite refuses a second replica" "adr/0007" "${key[@]}" --set replicaCount=2
+rejects "SQLite refuses a second replica" "adr/0075" "${key[@]}" --set replicaCount=2
 rejects "a ReadWriteOnce volume refuses a second replica" "ReadWriteOnce" \
   "${key[@]}" --set replicaCount=2 --set database.existingSecret=db
 rejects "a master key is required" "masterKey" --set replicaCount=1

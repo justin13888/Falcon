@@ -212,7 +212,7 @@ USER 65532:65532
 # point at /readyz: a replica that should stop taking traffic (an
 # unreachable database or bucket) is not one a restart fixes, and
 # restarting on it would crash-loop the server exactly when an operator
-# needs it up to triage (adr/0017).
+# needs it up to triage (adr/0076).
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/falcon", "healthcheck"]
 

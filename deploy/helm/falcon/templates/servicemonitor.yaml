@@ -13,7 +13,7 @@ spec:
     matchLabels:
       {{- include "falcon.selectorLabels" . | nindent 6 }}
   endpoints:
-    # /metrics is served only on the ops listener (adr/0017).
+    # /metrics is served only on the ops listener (adr/0076).
     - port: ops
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}

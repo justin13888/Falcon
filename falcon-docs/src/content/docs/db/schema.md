@@ -576,6 +576,15 @@ linked.
 `embedding` and `thumbnail` are sealed under the camera's data key, and rows
 expire.
 
+### Migration 0030 — camera leases
+
+`0030_camera_leases.sql` (adr/0075) adds `replicas`, the servers sharing the
+database (`address` is where the others reach one), and `camera_leases`, the
+one that records each camera (`holder`). Both end at `expires_at`, in
+milliseconds by the database's clock. `chunks.writer` is the server writing
+an open chunk, `NULL` where a database has one server. SQLite has the tables
+and leaves them empty.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -604,6 +613,7 @@ expire.
 | `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
 | `camera_group_members.camera_id` → `cameras`, `.group_id` → `camera_groups` | `ON DELETE CASCADE` | the membership goes with either; the group stays |
 | `camera_group_grants.group_id` → `camera_groups`, `.user_id` → `users` | `ON DELETE CASCADE` | the group grant goes with either |
+| `camera_leases.camera_id` → `cameras` | `ON DELETE CASCADE` | the lease goes |
 | `sessions.user_id`, `api_tokens.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its sessions and tokens go |
 | `alert_rules`, `alert_channels`, `alert_notifications` `.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its rules, channels and notifications go |
 | `alert_notifications.rule_id`, `.camera_id`, `.review_item_id` | **no FK** | notifications survive their rule, camera and review item |
