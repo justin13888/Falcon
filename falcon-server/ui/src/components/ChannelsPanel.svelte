@@ -3,10 +3,12 @@
   import { onMount } from "svelte";
 
   import { api, ok, type Schemas } from "../lib/api";
+  import { isAdmin } from "../lib/me";
   import { Task } from "../lib/task.svelte";
 
   let channels = $state<Schemas["AlertChannel"][]>([]);
-  let form = $state<Schemas["CreateAlertChannel"]>({ name: "", kind: "webhook", url: "" });
+  let form = $state({ name: "", url: "" });
+  let chosen = $state<Schemas["AlertChannelKind"] | null>(null);
   let secret = $state<{ name: string; value: string } | null>(null);
   let sent = $state(false);
   const task = new Task();
@@ -15,6 +17,13 @@
     webhook: "Webhook",
     unified_push: "UnifiedPush",
   };
+  // Only an administrator may have the server send to an address of their choice.
+  const offered = $derived<Schemas["AlertChannelKind"][]>(
+    $isAdmin ? ["webhook", "unified_push"] : ["unified_push"],
+  );
+  const kind = $derived(
+    chosen !== null && offered.includes(chosen) ? chosen : (offered[0] ?? "unified_push"),
+  );
 
   async function read() {
     channels = await ok(api.GET("/api/alerts/channels"));
@@ -24,9 +33,10 @@
   async function add(event: SubmitEvent) {
     event.preventDefault();
     await task.run(async () => {
-      const created = await ok(api.POST("/api/alerts/channels", { body: form }));
+      const created = await ok(api.POST("/api/alerts/channels", { body: { ...form, kind } }));
       secret = created.secret ? { name: created.channel.name, value: created.secret } : null;
-      form = { name: "", kind: "webhook", url: "" };
+      form = { name: "", url: "" };
+      chosen = null;
       await read();
     });
   }
@@ -77,9 +87,9 @@
     <label class="field">Channel name <input bind:value={form.name} required /></label>
     <label class="field">
       Kind
-      <select bind:value={form.kind}>
-        {#each Object.entries(KINDS) as [value, label] (value)}
-          <option {value}>{label}</option>
+      <select bind:value={() => kind, (value) => (chosen = value)}>
+        {#each offered as value (value)}
+          <option {value}>{KINDS[value]}</option>
         {/each}
       </select>
     </label>
