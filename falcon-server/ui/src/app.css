@@ -124,6 +124,8 @@ td {
   padding: 0.4rem 0.6rem;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+  /* A narrow screen scrolls the table (.scroll) and keeps its words whole. */
+  overflow-wrap: normal;
 }
 th {
   color: var(--dim);
@@ -216,6 +218,7 @@ th {
   gap: 0.8rem;
 }
 .tag {
+  white-space: nowrap;
   border: 1px solid currentcolor;
   border-radius: 1rem;
   padding: 0 0.55rem;

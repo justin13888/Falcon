@@ -119,12 +119,13 @@
           </div>
         {/each}
         <p class="dim">
-          {forecast(storage.disk_forecast)}
+          {#if forecast(storage.disk_forecast)}The disk: {forecast(storage.disk_forecast)}.{/if}
           {#if storage.min_free_bytes}
             Footage is deleted early to keep {bytes(storage.min_free_bytes)} free.
           {/if}
         </p>
-        <div class="scroll">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -- the keyboard scrolls it -->
+        <div class="scroll" role="region" aria-label="Footage of each camera" tabindex="0">
           <table>
             <thead>
               <tr>
@@ -161,7 +162,8 @@
   <section class="panel stack">
     <h2>Cameras</h2>
     {#if reading.error !== null}<p class="error" role="alert">{reading.error}</p>{/if}
-    <div class="scroll">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -- the keyboard scrolls it -->
+    <div class="scroll" role="region" aria-label="Health of each camera" tabindex="0">
       <table>
         <thead>
           <tr>
