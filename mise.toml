@@ -30,8 +30,17 @@ biome = "2.6.8"
 # Pages builds it.
 bun = "1.4.3"
 
+# `test`, `lint`, `all-features` and `docs:check` wait for `ui:install` when it
+# is in the same run, as it is under `check`; alone, they neither install nor
+# wait. `npm ci` deletes and recreates falcon-server/ui/node_modules, and cargo
+# reads every directory of a package it fingerprints by its file list, ignored
+# and `exclude`d ones too, so one that vanishes mid-walk fails the build. `cargo
+# doc` does that today, and any build of a package whose build script declares
+# no `rerun-if-*` would.
+
 [tasks.test]
 description = "Correctness: full workspace test suite, one process per test"
+wait_for = ["ui:install"]
 run = "cargo nextest run --workspace"
 
 [tasks."format:check"]
@@ -47,6 +56,7 @@ run = "cargo fmt --all"
 # (root Cargo.toml [workspace.lints]); clippy's deny-by-default correctness
 # lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
 description = "Clippy (deny-by-default correctness lints)"
+wait_for = ["ui:install"]
 run = "cargo clippy --workspace --all-targets"
 # Gates pay for incremental unconditionally and collect on it only when the
 # same gate is re-run against a small edit, which is not how these four are
@@ -66,6 +76,7 @@ env = { CARGO_INCREMENTAL = "0" }
 # predict that CI job, which is the drift ci.yml's header says must not
 # exist.
 description = "Compile the feature union"
+wait_for = ["ui:install"]
 run = "cargo check --workspace --all-features"
 env = { CARGO_INCREMENTAL = "0" }
 
@@ -82,6 +93,7 @@ run = "cargo deny --locked check"
 
 [tasks."docs:check"]
 description = "rustdoc with warnings denied"
+wait_for = ["ui:install"]
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
 
