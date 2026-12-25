@@ -1,14 +1,81 @@
 //! Shedding analysis rate while results stay late (adr/0062).
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use falcon_core::AnalysisRate;
+use falcon_core::{AnalysisRate, CameraId, CameraMeter};
 use jiff::Timestamp;
 use metrics::gauge;
+use parking_lot::Mutex;
 use tracing::{info, warn};
 
 use super::state::State;
 use super::{CAUSE_ANALYSIS_RATE, CameraAnalyzer};
+
+/// Whose rate each camera's gauges carry. The gauges are the process's, one
+/// set to a camera, so this is too.
+static REPORTING: LazyLock<Mutex<HashMap<CameraId, Arc<()>>>> = LazyLock::new(Mutex::default);
+
+/// What one analyzer reports of its camera's analysis rate, to the meter and
+/// the gauges. Dropping it reports no rate, so an analyzer that panics or is
+/// aborted leaves none behind.
+///
+/// The newest claim on a camera is the only one heard: an analyzer that
+/// outlived its chain's drain deadline cannot touch its replacement's rate.
+pub(super) struct RateReport {
+    camera_id: CameraId,
+    meter: Option<Arc<CameraMeter>>,
+    claim: Arc<()>,
+}
+
+impl RateReport {
+    pub(super) fn claim(camera_id: CameraId, meter: Option<Arc<CameraMeter>>) -> Self {
+        let claim = Arc::new(());
+        REPORTING.lock().insert(camera_id, claim.clone());
+        Self {
+            camera_id,
+            meter,
+            claim,
+        }
+    }
+
+    /// `None` while the camera is excluded for its codec and once the
+    /// analyzer stopped, which the gauges read as 0.
+    pub(super) fn report(&self, rate: Option<AnalysisRate>) {
+        // Held while reporting, so that no newer claim comes in between.
+        let reporting = REPORTING.lock();
+        if self.is_newest(&reporting) {
+            self.set(rate);
+        }
+    }
+
+    fn is_newest(&self, reporting: &HashMap<CameraId, Arc<()>>) -> bool {
+        reporting
+            .get(&self.camera_id)
+            .is_some_and(|newest| Arc::ptr_eq(newest, &self.claim))
+    }
+
+    fn set(&self, rate: Option<AnalysisRate>) {
+        if let Some(meter) = &self.meter {
+            meter.analysis_rate(rate);
+        }
+        let (fps, steps) = rate.map_or((0.0, 0), |r| (r.fps, r.shed_steps));
+        let camera = self.camera_id.to_string();
+        gauge!("falcon_vision_analysis_fps", "camera" => camera.clone()).set(f64::from(fps));
+        gauge!("falcon_vision_analysis_shed_steps", "camera" => camera).set(f64::from(steps));
+    }
+}
+
+impl Drop for RateReport {
+    fn drop(&mut self) {
+        let mut reporting = REPORTING.lock();
+        if self.is_newest(&reporting) {
+            self.set(None);
+            reporting.remove(&self.camera_id);
+        }
+    }
+}
 
 impl CameraAnalyzer {
     /// How long ago ingest received something, by the pipeline's clock.
@@ -32,7 +99,7 @@ impl CameraAnalyzer {
         state.sampler.set_fps(fps);
         // An excluded camera is analysed at no rate, whatever is judged here.
         if !state.codec_excluded {
-            self.report_rate(Some(rate));
+            state.rate.report(Some(rate));
         }
         let configured = self.config.analysis_fps;
         if rate.shed_steps == 0 {
@@ -52,18 +119,6 @@ impl CameraAnalyzer {
                 ),
             );
         }
-    }
-
-    /// `None` while the camera is excluded for its codec and once the
-    /// analyzer stopped, which the gauges read as 0.
-    pub(super) fn report_rate(&self, rate: Option<AnalysisRate>) {
-        if let Some(meter) = &self.meter {
-            meter.analysis_rate(rate);
-        }
-        let (fps, steps) = rate.map_or((0.0, 0), |r| (r.fps, r.shed_steps));
-        let camera = self.camera_id.to_string();
-        gauge!("falcon_vision_analysis_fps", "camera" => camera.clone()).set(f64::from(fps));
-        gauge!("falcon_vision_analysis_shed_steps", "camera" => camera).set(f64::from(steps));
     }
 
     pub(super) fn recover_rate(&self, detail: &str) {
