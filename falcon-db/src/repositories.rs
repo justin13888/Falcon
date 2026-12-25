@@ -60,7 +60,9 @@ pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use camera_lease::{CameraLeaseRepo, ClusterView, SqlxCameraLeaseRepo};
-pub use chunk::{CameraWrites, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage};
+pub use chunk::{
+    CameraWrites, ChunkFootage, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage,
+};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use description::{DescriptionRepo, SqlxDescriptionRepo, StillDescription};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};

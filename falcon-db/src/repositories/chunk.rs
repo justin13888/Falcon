@@ -3,6 +3,7 @@
 //! table's delete cascades to.
 
 mod delete;
+mod footage;
 mod rows;
 mod store;
 
@@ -12,7 +13,7 @@ use jiff::Timestamp;
 
 use crate::error::DbError;
 use crate::pool::Pool;
-use crate::types::{Chunk, ChunkTier};
+use crate::types::{Chunk, ChunkTier, Recording, Segment};
 
 /// One camera's sealed footage of one tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,15 @@ pub struct OpenChunk {
     pub writer: ChunkWriter,
 }
 
+/// A chunk with its recording and its fragments, in byte order: every row
+/// playing it takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkFootage {
+    pub recording: Recording,
+    pub chunk: Chunk,
+    pub segments: Vec<Segment>,
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ChunkRepo: Send + Sync + 'static {
@@ -78,6 +88,15 @@ pub trait ChunkRepo: Send + Sync + 'static {
         motion: bool,
     ) -> Result<(), DbError>;
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError>;
+    /// The chunk with its recording and its fragments: what the index it
+    /// is stored with says (adr/0087).
+    async fn footage(&self, key: &str) -> Result<Option<ChunkFootage>, DbError>;
+    /// Take in a stored chunk this database lacks, or has as still open,
+    /// with its fragments and, where that is missing too, its recording
+    /// (adr/0087). Returns `false`, changing nothing, when it is already
+    /// sealed. A camera this database lacks is `NotFound("camera")`, and a
+    /// fragment in another's place `Conflict`; both change nothing.
+    async fn restore(&self, footage: &ChunkFootage) -> Result<bool, DbError>;
     /// Chunks still open, oldest first: ones being written, and ones a crash
     /// left behind.
     async fn list_open(&self, limit: u32) -> Result<Vec<OpenChunk>, DbError>;

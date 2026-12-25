@@ -9,8 +9,8 @@ use crate::repositories::review::{ReviewRepo, SqlxReviewRepo};
 use crate::repositories::segment::{SegmentRepo, SqlxSegmentRepo};
 use crate::testing::contract_tests;
 use crate::time::SqlTimestamp;
-use crate::types::ChunkState;
 use crate::types::{Camera, Segment};
+use crate::types::{ChunkState, Recording, RecordingStatus};
 use falcon_core::RecordingId;
 use falcon_core::{
     CameraState, ClipRange, ExportId, HoldId, ReviewItemId, ReviewItemRow, ReviewSeverity,
@@ -29,6 +29,9 @@ contract_tests!(
     usage_is_split_by_camera_and_tier_and_windowed_by_end,
     held_chunks_leave_every_deletion_feed,
     delete_cascades_to_the_fragment_index,
+    footage_comes_back_whole_and_once,
+    restoring_an_open_chunk_replaces_its_first_fragments,
+    footage_is_not_restored_over_other_rows,
 );
 
 async fn setup(pool: Pool) -> (Pool, CameraId, RecordingId) {
@@ -763,4 +766,144 @@ async fn delete_cascades_to_the_fragment_index(pool: Pool) {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A sealed chunk of `fragments` fragments, as its own index has it, in a
+/// recording no row knows.
+fn footage(cam: CameraId, fragments: u64) -> ChunkFootage {
+    let start = Timestamp::from_second(1_800_000_000).unwrap();
+    let id = RecordingId::new();
+    let mut chunk = chunk(cam, id, 0, start);
+    chunk.storage_key = format!("cameras/{cam}/{id}.chunk");
+    chunk.ended_at = start + SignedDuration::from_secs(2 * fragments as i64);
+    chunk.size_bytes = 100 * fragments + 40;
+    chunk.state = ChunkState::Sealed;
+    chunk.motion = true;
+    chunk.tier = ChunkTier::Event;
+    let segments = (0..fragments).map(|n| Segment {
+        id: SegmentId::new(),
+        recording_id: id,
+        camera_id: cam,
+        sequence: n,
+        started_at: start + SignedDuration::from_secs(2 * n as i64),
+        duration_seconds: 2.0,
+        size_bytes: 100,
+        storage_key: chunk.storage_key.clone(),
+        byte_offset: 100 * n,
+        content_type: "video/iso.segment".into(),
+        is_keyframe_aligned: true,
+    });
+    ChunkFootage {
+        recording: Recording {
+            id,
+            camera_id: cam,
+            started_at: start,
+            ended_at: Some(chunk.ended_at),
+            status: RecordingStatus::Failed,
+            init_storage_key: Some(format!("cameras/{cam}/{id}/init.m4s")),
+        },
+        segments: segments.collect(),
+        chunk,
+    }
+}
+
+/// What is taken in reads back as it went, and a second time changes
+/// nothing, whatever retention made of it since. A later chunk of the same
+/// recording only moves its end.
+async fn footage_comes_back_whole_and_once(pool: Pool) {
+    let (pool, cam, _) = setup(pool).await;
+    let repo = SqlxChunkRepo::new(pool.clone());
+    let first = footage(cam, 3);
+    let key = first.chunk.storage_key.as_str();
+    assert_eq!(repo.footage(key).await.unwrap(), None);
+    assert!(repo.restore(&first).await.unwrap());
+    assert_eq!(repo.footage(key).await.unwrap().as_ref(), Some(&first));
+
+    repo.set_tier(key, ChunkTier::Continuous).await.unwrap();
+    assert!(!repo.restore(&first).await.unwrap());
+    let kept = repo.get(key).await.unwrap().unwrap();
+    assert_eq!(kept.tier, ChunkTier::Continuous);
+
+    let mut next = footage(cam, 1);
+    let later = first.chunk.ended_at + SignedDuration::from_secs(60);
+    next.chunk.recording_id = first.recording.id;
+    next.recording = Recording {
+        ended_at: Some(later),
+        init_storage_key: None,
+        ..first.recording.clone()
+    };
+    next.segments[0].recording_id = first.recording.id;
+    next.segments[0].sequence = 9;
+    assert!(repo.restore(&next).await.unwrap());
+    let recordings = SqlxRecordingRepo::new(pool);
+    let recording = recordings.get(first.recording.id).await.unwrap().unwrap();
+    assert_eq!(recording.ended_at, Some(later));
+    assert_eq!(recording.init_storage_key, first.recording.init_storage_key);
+}
+
+/// A backup taken while the chunk was being written knows its first
+/// fragments and a recording still active: the chunk ends sealed with all
+/// of them, and the recording stays as it was.
+async fn restoring_an_open_chunk_replaces_its_first_fragments(pool: Pool) {
+    let (pool, cam, rec) = setup(pool).await;
+    let repo = SqlxChunkRepo::new(pool.clone());
+    let mut whole = footage(cam, 3);
+    whole.recording.id = rec;
+    whole.chunk.recording_id = rec;
+    for segment in &mut whole.segments {
+        segment.recording_id = rec;
+    }
+    let open = Chunk {
+        ended_at: whole.chunk.started_at,
+        size_bytes: 0,
+        state: ChunkState::Open,
+        motion: false,
+        tier: ChunkTier::Pending,
+        ..whole.chunk.clone()
+    };
+    repo.open(&open).await.unwrap();
+    let segments = SqlxSegmentRepo::new(pool);
+    segments.insert(&whole.segments[0]).await.unwrap();
+
+    assert!(repo.restore(&whole).await.unwrap());
+    let key = whole.chunk.storage_key.as_str();
+    let back = repo.footage(key).await.unwrap().unwrap();
+    assert_eq!(back.chunk, whole.chunk);
+    assert_eq!(back.segments, whole.segments);
+    assert_eq!(back.recording.status, RecordingStatus::Active);
+    assert_eq!(back.recording.ended_at, None);
+    assert!(repo.list_open(10).await.unwrap().is_empty());
+}
+
+/// A chunk of a camera this database lacks, or one claiming a fragment that
+/// is another chunk's, is refused and leaves no row behind.
+async fn footage_is_not_restored_over_other_rows(pool: Pool) {
+    let (pool, cam, _) = setup(pool).await;
+    let repo = SqlxChunkRepo::new(pool.clone());
+    let stranger = footage(CameraId::new(), 1);
+    let error = repo.restore(&stranger).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DbError::NotFound {
+                entity: "camera",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    let first = footage(cam, 2);
+    repo.restore(&first).await.unwrap();
+    let mut thief = footage(cam, 1);
+    thief.segments[0].id = first.segments[1].id;
+    let error = repo.restore(&thief).await.unwrap_err();
+    assert!(matches!(error, DbError::Conflict { .. }), "{error:?}");
+    let recordings = SqlxRecordingRepo::new(pool);
+    for refused in [stranger, thief] {
+        let key = refused.chunk.storage_key.as_str();
+        assert_eq!(repo.get(key).await.unwrap(), None);
+        let recording = recordings.get(refused.recording.id).await.unwrap();
+        assert_eq!(recording, None);
+    }
 }
