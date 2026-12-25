@@ -304,7 +304,7 @@ mod tests {
     }
 
     async fn open(url: &str) -> Result<Speaker, TalkbackError> {
-        Speaker::open(&camera(url), &IngestConfig::default()).await
+        Speaker::open(&camera(url), &IngestConfig::default(), ()).await
     }
 
     fn u16_at(packet: &[u8], at: usize) -> u16 {
@@ -382,7 +382,7 @@ mod tests {
         config.username = Some("admin".to_owned());
         for (password, works) in [("s3cret", true), ("wrong", false)] {
             config.password = Some(CameraPassword::new(password));
-            let opened = Speaker::open(&config, &IngestConfig::default()).await;
+            let opened = Speaker::open(&config, &IngestConfig::default(), ()).await;
             assert_eq!(opened.is_ok(), works, "{opened:?}");
         }
     }
@@ -395,7 +395,7 @@ mod tests {
             connect_timeout: Duration::from_millis(100),
             ..IngestConfig::default()
         };
-        let opened = Speaker::open(&camera(&url), &ingest).await;
+        let opened = Speaker::open(&camera(&url), &ingest, ()).await;
         assert!(matches!(opened, Err(TalkbackError::Stream(_))));
 
         let rude = SpeakerCamera::hanging_up_after(2).await;

@@ -46,14 +46,51 @@ pub enum TalkbackError {
     Stream(#[from] StreamError),
 }
 
+/// The end of a talk-back session: keeps `hold` until the camera has ended
+/// the session or [`TEARDOWN_TIMEOUT`] has passed. It has to be dropped after
+/// the session, whose own drop starts the teardown.
+struct Ending {
+    /// Tracks the session's teardown.
+    group: Arc<SessionGroup>,
+    hold: Option<Box<dyn Send>>,
+}
+
+impl Ending {
+    /// Wait for the end, with the session dropped.
+    async fn wait(mut self) {
+        await_teardown(&self.group).await;
+        self.hold = None;
+    }
+}
+
+impl Drop for Ending {
+    /// Whoever goes away does not wait, so a task does.
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let group = self.group.clone();
+            runtime.spawn(async move {
+                await_teardown(&group).await;
+                drop(hold);
+            });
+        }
+    }
+}
+
+async fn await_teardown(group: &SessionGroup) {
+    // A camera that will not say goodbye ends the session by itself.
+    let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, group.await_teardown()).await;
+}
+
 /// A camera's speaker, ready to play. Dropping it ends its session.
 pub struct Speaker {
+    // Dropped before `ending`, which waits for its teardown.
     session: Session<Playing>,
     /// The backchannel's place among the session's streams.
     stream: usize,
     law: PcmLaw,
-    /// Tracks the session's teardown.
-    group: Arc<SessionGroup>,
+    ending: Ending,
     /// How long the camera may leave a packet unread.
     stall: Duration,
 }
@@ -70,74 +107,49 @@ impl Speaker {
     /// Open the backchannel of the camera at `camera.url`, within
     /// `ingest.connect_timeout`.
     ///
+    /// `hold` is dropped once the camera has ended the session, or did not
+    /// within two seconds, however the session came to its end: played,
+    /// failed, or dropped part-way.
+    ///
     /// # Errors
     ///
     /// [`TalkbackError::Unsupported`] when the camera offers no G.711
     /// backchannel, and [`TalkbackError::Stream`] when it does not answer or
     /// refuses the session.
-    pub async fn open(camera: &CameraConfig, ingest: &IngestConfig) -> Result<Self, TalkbackError> {
+    pub async fn open(
+        camera: &CameraConfig,
+        ingest: &IngestConfig,
+        hold: impl Send + 'static,
+    ) -> Result<Self, TalkbackError> {
         if camera.url.scheme() != "rtsp" {
             return Err(TalkbackError::Unsupported("only RTSP cameras have one"));
         }
         let after = ingest.connect_timeout;
-        tokio::time::timeout(after, Self::connect(camera, after))
+        let ending = Ending {
+            group: Arc::default(),
+            hold: Some(Box::new(hold)),
+        };
+        let connected = tokio::time::timeout(after, connect(camera, ending.group.clone()))
             .await
-            .map_err(|_| StreamError::Timeout {
-                phase: "talk-back",
-                after,
-            })?
-    }
-
-    async fn connect(camera: &CameraConfig, stall: Duration) -> Result<Self, TalkbackError> {
-        let creds = RetinaCameraIngest::new(camera.id, camera).resolve_credentials()?;
-        let group = Arc::new(SessionGroup::default());
-        let options = SessionOptions::default()
-            .creds(creds)
-            .user_agent(USER_AGENT.to_owned())
-            .session_group(group.clone())
-            .backchannel(true);
-        let mut session = Session::describe(camera.url.clone(), options)
-            .await
-            .map_err(|e| match e.status_code() {
-                // "Option not supported": the answer the specification asks
-                // of a camera without a backchannel.
-                Some(551) => TalkbackError::Unsupported("the camera offers no ONVIF backchannel"),
-                _ => map_stream_error(&e).into(),
-            })?;
-        let backchannels: Vec<_> = session
-            .streams()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.media() == "audio" && s.direction() == StreamDirection::Sending)
-            .collect();
-        let (stream, law) = backchannels
-            .iter()
-            .find_map(|(i, s)| Some((*i, g711(s)?)))
-            .ok_or(TalkbackError::Unsupported(if backchannels.is_empty() {
-                "the camera offers no ONVIF backchannel"
-            } else {
-                "the camera's backchannel does not take G.711 at 8 kHz"
-            }))?;
-        session
-            .setup(
+            .unwrap_or_else(|_| {
+                Err(TalkbackError::Stream(StreamError::Timeout {
+                    phase: "talk-back",
+                    after,
+                }))
+            });
+        match connected {
+            Ok((session, stream, law)) => Ok(Self {
+                session,
                 stream,
-                // The one transport a backchannel can be sent over.
-                SetupOptions::default().transport(Transport::Tcp(Default::default())),
-            )
-            .await
-            .map_err(|e| map_stream_error(&e))?;
-        let session = session
-            .play(PlayOptions::default())
-            .await
-            .map_err(|e| map_stream_error(&e))?;
-        debug!(camera_id = %camera.id, ?law, "talk-back session opened");
-        Ok(Self {
-            session,
-            stream,
-            law,
-            group,
-            stall,
-        })
+                law,
+                ending,
+                stall: after,
+            }),
+            Err(e) => {
+                ending.wait().await;
+                Err(e)
+            }
+        }
     }
 
     /// Play `samples`, 16-bit mono at [`TALK_SAMPLE_RATE`], at the speed
@@ -152,7 +164,7 @@ impl Speaker {
             session,
             stream,
             law,
-            group,
+            ending,
             stall,
         } = self;
         let (mut speaker, mut incoming) = session.split();
@@ -176,10 +188,59 @@ impl Speaker {
             ended = ended => ended,
         };
         drop((speaker, incoming));
-        // A camera that will not say goodbye ends the session by itself.
-        let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, group.await_teardown()).await;
+        ending.wait().await;
         played
     }
+}
+
+/// A session in which `camera` listens, the stream it listens on, and the law
+/// it wants. `group` tracks the session's teardown.
+async fn connect(
+    camera: &CameraConfig,
+    group: Arc<SessionGroup>,
+) -> Result<(Session<Playing>, usize, PcmLaw), TalkbackError> {
+    let creds = RetinaCameraIngest::new(camera.id, camera).resolve_credentials()?;
+    let options = SessionOptions::default()
+        .creds(creds)
+        .user_agent(USER_AGENT.to_owned())
+        .session_group(group)
+        .backchannel(true);
+    let mut session = Session::describe(camera.url.clone(), options)
+        .await
+        .map_err(|e| match e.status_code() {
+            // "Option not supported": the answer the specification asks
+            // of a camera without a backchannel.
+            Some(551) => TalkbackError::Unsupported("the camera offers no ONVIF backchannel"),
+            _ => map_stream_error(&e).into(),
+        })?;
+    let backchannels: Vec<_> = session
+        .streams()
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.media() == "audio" && s.direction() == StreamDirection::Sending)
+        .collect();
+    let (stream, law) = backchannels
+        .iter()
+        .find_map(|(i, s)| Some((*i, g711(s)?)))
+        .ok_or(TalkbackError::Unsupported(if backchannels.is_empty() {
+            "the camera offers no ONVIF backchannel"
+        } else {
+            "the camera's backchannel does not take G.711 at 8 kHz"
+        }))?;
+    session
+        .setup(
+            stream,
+            // The one transport a backchannel can be sent over.
+            SetupOptions::default().transport(Transport::Tcp(Default::default())),
+        )
+        .await
+        .map_err(|e| map_stream_error(&e))?;
+    let session = session
+        .play(PlayOptions::default())
+        .await
+        .map_err(|e| map_stream_error(&e))?;
+    debug!(camera_id = %camera.id, ?law, "talk-back session opened");
+    Ok((session, stream, law))
 }
 
 /// Send `payloads` to `stream`, one every [`PACKET_TIME`]. `speaker` may leave

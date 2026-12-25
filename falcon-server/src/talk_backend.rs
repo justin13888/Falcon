@@ -62,8 +62,8 @@ impl Talkback for CameraTalkback {
         let config = camera_config(camera, None, &self.credentials)
             .await
             .map_err(TalkError::Unsupported)?;
-        match Speaker::open(&config, &self.ingest).await {
-            Ok(speaker) => Ok(Box::new(CameraTalker { speaker, turn })),
+        match Speaker::open(&config, &self.ingest, turn).await {
+            Ok(speaker) => Ok(Box::new(CameraTalker { camera_id, speaker })),
             Err(TalkbackError::Unsupported(why)) => Err(TalkError::Unsupported(why.to_owned())),
             Err(TalkbackError::Stream(e)) => {
                 warn!(%camera_id, error = %e, "the camera did not open a talk-back session");
@@ -74,16 +74,16 @@ impl Talkback for CameraTalkback {
 }
 
 struct CameraTalker {
+    camera_id: CameraId,
     speaker: Speaker,
-    turn: Turn,
 }
 
 #[async_trait]
 impl Talker for CameraTalker {
     async fn say(self: Box<Self>, speech: &[i16]) -> Result<(), TalkError> {
-        let Self { speaker, turn } = *self;
+        let Self { camera_id, speaker } = *self;
         speaker.play(speech).await.map_err(|e| {
-            warn!(camera_id = %turn.camera_id, error = %e, "talk-back ended early");
+            warn!(%camera_id, error = %e, "talk-back ended early");
             TalkError::Interrupted
         })
     }

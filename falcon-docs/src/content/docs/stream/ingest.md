@@ -287,7 +287,8 @@ camera's credentials, and ends it.
   real time, then a quarter second of silence, so that a camera which
   buffers finishes the last word.
 - The session's teardown is waited for, up to 2 s, before the next talker
-  may start.
+  may start. That holds for a talk that is cut short or never begins, so an
+  immediate retry after hanging up can be answered 409.
 
 `testkit::SpeakerCamera` is the camera the tests talk to. **No real one has
 been tried.**
