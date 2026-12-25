@@ -194,6 +194,7 @@ impl AnalysisRig {
             tracker: tracker_config(&self.detection),
             event_debounce: self.detection.event_debounce,
             faces: self.faces.clone().filter(|_| cfg.face_enabled),
+            plates: None,
             decode_failure_threshold: self.detection.decode_failure_threshold,
             motion: AnalysisMotion::new(cfg.motion_source, device),
             masks: cfg.masks.clone(),

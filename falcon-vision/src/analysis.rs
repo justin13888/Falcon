@@ -10,7 +10,9 @@
 //! camera whose results stay late is sampled less often until they are
 //! prompt again (adr/0062). The frames decoded for all this also become the
 //! camera's snapshots, thumbnails and timeline previews (adr/0065), and how
-//! much moved in them its motion-activity series (adr/0070).
+//! much moved in them its motion-activity series (adr/0070). Tracked people
+//! may have their faces looked at (adr/0074), and tracked vehicles their
+//! licence plates read (adr/0080), beside all this and never in its way.
 
 mod activity;
 mod camera;
@@ -23,6 +25,7 @@ mod frame;
 mod inference;
 mod mask;
 mod merge;
+mod plates;
 mod regions;
 mod review;
 mod shedding;
@@ -46,6 +49,9 @@ pub use inference::{
     RegionCrop,
 };
 pub use mask::FrameMask;
+#[cfg(any(test, feature = "mocks"))]
+pub use plates::MockPlateReader;
+pub use plates::{PlateRead, PlateReader, PlateRules, PlateStack};
 pub use regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets};
 pub use review::{ReviewFootage, ReviewGrouper, SeenObject};
 pub use shedding::SheddingConfig;
