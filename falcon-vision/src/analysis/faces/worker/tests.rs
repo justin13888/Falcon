@@ -13,10 +13,12 @@ use parking_lot::Mutex;
 
 use super::*;
 use crate::analysis::FaceRules;
+use crate::analysis::frame::YuvFrame;
 use crate::deferred::DeferredWriteQueue;
 use crate::error::CvError;
 use crate::face::{FaceDetection, FaceDetector, FaceEmbedder};
 use crate::matcher::{CosineFaceMatcher, MatchRules};
+use std::sync::Arc;
 
 const ALICE: [f32; 3] = [1.0, 0.0, 0.0];
 const STRANGER: [f32; 3] = [0.0, 0.0, 1.0];

@@ -20,7 +20,9 @@ use parking_lot::Mutex;
 use super::*;
 use crate::analysis::decode::AccessUnitDecoder;
 use crate::analysis::device_motion::{DeviceMotion, DeviceMotionConfig};
+use crate::analysis::emit::Emitter;
 use crate::analysis::feed::AnalysisFeed;
+use crate::analysis::frame::YuvFrame;
 use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
 use crate::analysis::test_stream::moving_square_stream;
 use crate::analysis::tracker::Track;
@@ -31,6 +33,8 @@ use crate::face::{
     FaceDetection, FaceDetector, FaceMatch, FaceMatcher, FaceVerdict, StubFaceDetector,
     StubFaceEmbedder,
 };
+use falcon_core::ReviewItemRow;
+use std::time::Instant;
 
 /// "Detects" a person wherever a crop has near-white pixels.
 struct BrightPersonDetector;
