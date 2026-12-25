@@ -47,7 +47,8 @@ impl WordClip {
 #[async_trait]
 impl ClipEmbedder for WordClip {
     async fn embed_image(&self, file: Bytes) -> Result<Vec<f32>, CvError> {
-        let words = String::from_utf8(file.to_vec()).unwrap();
+        // As with a sealed picture, whose bytes are no picture's.
+        let words = String::from_utf8(file.to_vec()).unwrap_or_else(|_| "damaged".into());
         self.seen.lock().push(words.clone());
         if words == "damaged" {
             let error = image::load_from_memory(b"damaged").unwrap_err();
@@ -295,6 +296,36 @@ async fn a_failure_holds_nothing_up() {
     let new = rig.thumbnail(camera, 3, Some("car")).await;
     assert_eq!(search.embed_page(&mut retries).await.unwrap(), 1);
     assert_eq!(found(&search, &query("car")).await.first(), Some(&new.id));
+}
+
+/// A thumbnail stored sealed cannot be read while encryption is off. It
+/// waits like any other failure, and is found once encryption is back on.
+#[tokio::test]
+async fn a_sealed_thumbnail_waits_for_encryption_to_return() {
+    let mut rig = Rig::new().await;
+    let media = (*rig.infra.media).clone();
+    let sealing = Arc::new(MediaStills::new(
+        Arc::new(media.with_encryption(rig.envelope.clone())),
+        rig.infra.repos.stills.clone(),
+    ));
+    let plainly = std::mem::replace(&mut rig.stills, sealing.clone());
+    let still = rig.thumbnail(CameraId::new(), 0, Some("dog")).await;
+
+    rig.stills = plainly;
+    let search = rig.search(WordClip::new("a"), false);
+    let mut retries = Retries::default();
+    assert_eq!(search.embed_page(&mut retries).await.unwrap(), 1);
+    assert_eq!(rig.missing("a").await, HashSet::from([still.id]));
+    assert_eq!(
+        search.embed_page(&mut retries).await.unwrap(),
+        0,
+        "it waits"
+    );
+
+    rig.stills = sealing;
+    let search = rig.search(WordClip::new("a"), true);
+    search.embed_page(&mut Retries::default()).await.unwrap();
+    assert_eq!(found(&search, &query("dog")).await, [still.id]);
 }
 
 /// A picture deleted while it was embedded leaves nothing behind.
