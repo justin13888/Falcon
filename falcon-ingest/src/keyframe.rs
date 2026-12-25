@@ -172,7 +172,6 @@ mod tests {
     use std::time::Duration;
 
     use tokio::time::timeout;
-    use tokio_stream::StreamExt as _;
 
     use super::*;
 

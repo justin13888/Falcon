@@ -18,23 +18,19 @@ falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync"] }
 base64 = { workspace = true }
-tokio-stream = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 jiff = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
 parking_lot = { workspace = true }
-tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 jsonwebtoken = { workspace = true }
 wiremock = { workspace = true }
-mockall = { workspace = true }
 tempfile = { workspace = true }
 sqlx = { workspace = true }
-opendal = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true }
