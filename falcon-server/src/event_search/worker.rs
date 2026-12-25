@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use falcon_core::{GracefulShutdown, PortError, StillId, StillRow, spawn_supervised};
 use falcon_db::DbError;
+use falcon_storage::Envelope;
 use falcon_vision::CvError;
 use metrics::counter;
 use tokio::task::JoinHandle;
@@ -172,6 +173,13 @@ impl EventSearch {
                 "the thumbnail's picture is not stored",
             )));
         };
+        if Envelope::is_sealed(&jpeg) {
+            // Stored before encryption was turned off. It can be read again
+            // once that is back on, so this is no picture to give up on.
+            return Err(PortError::new(std::io::Error::other(
+                "the thumbnail is sealed, and storage encryption is off",
+            )));
+        }
         let (outcome, embedding) = match self.clip.embed_image(jpeg).await {
             Ok(values) => {
                 let bytes = self

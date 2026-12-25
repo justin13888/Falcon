@@ -289,6 +289,14 @@ impl Envelope {
             .map_err(|_| EncryptionError::OpenFailed)
     }
 
+    /// Whether `stored` has the form of a sealed payload. A reader without
+    /// encryption tells by it an object sealed while there was some. It
+    /// authenticates nothing: only [`Self::open`] does.
+    #[must_use]
+    pub fn is_sealed(stored: &[u8]) -> bool {
+        stored.len() >= ENVELOPE_OVERHEAD && stored.first() == Some(&FORMAT_V2)
+    }
+
     async fn kek(&self) -> Result<&Kek, EncryptionError> {
         self.kek
             .get_or_try_init(|| async {

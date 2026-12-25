@@ -43,7 +43,8 @@ With a file missing, search stays off and `/api/search` answers 503.
   the leader embeds, and each can search.
 - Both models stay in memory, up to 800 MB while they load and run.
 - A thumbnail that cannot be read is tried again after 10 s, then ever later
-  up to an hour. One that does not decode is not tried again.
+  up to an hour, and so is one stored sealed while storage encryption is off.
+  One that does not decode is not tried again.
 - Each search compares the text with every embedding in its cameras and time
   range, one search at a time.
 - An embedding is deleted [with its thumbnail](../stream/retention.md#still-frames)
