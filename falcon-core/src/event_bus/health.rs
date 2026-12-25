@@ -23,7 +23,7 @@ use super::events::{Event, EventPayload, HealthStatus, SystemHealthEvent};
 /// removes a cause and publishes `Up` only when the **last** cause clears.
 /// Independent writers that genuinely overlap on one component (the CV
 /// scheduler's decode-failure and codec-gate paths on `cv:camera:{id}`, the
-/// two deferred-write queues on `cv:persistence`) must share one instance
+/// deferred-write queues on `cv:persistence`) must share one instance
 /// (see [`HealthRegistry`]) **and** use distinct cause keys, so one writer's
 /// recovery can never mask another's standing degradation. The plain
 /// [`degrade`](Self::degrade) / [`recover`](Self::recover) pair is the
