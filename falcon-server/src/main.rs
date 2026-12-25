@@ -20,6 +20,7 @@ mod snapshots;
 mod stills;
 mod store;
 mod talk_backend;
+mod thumbnail_worker;
 mod ui;
 mod wiring;
 

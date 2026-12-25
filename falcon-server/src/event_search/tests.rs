@@ -14,10 +14,10 @@ use parking_lot::Mutex;
 use testkit::{TestInfra, envelope_over};
 use tokio::time::Instant;
 
-use super::worker::{REST, Retries};
 use super::*;
 use crate::cluster::Cluster;
 use crate::stills::MediaStills;
+use crate::thumbnail_worker::{REST, Retries};
 
 /// Places a picture or a text by its words: one axis for each it knows. A
 /// picture's bytes are its words.
@@ -168,7 +168,7 @@ async fn events_are_found_by_what_their_thumbnails_show() {
     let plain = rig.thumbnail(yard, 1, Some("person")).await.id;
     let newer = rig.thumbnail(yard, 2, Some("person")).await.id;
     let dog = rig.thumbnail(porch, 3, Some("dog")).await.id;
-    let tried = search.embed_page(&mut Retries::default()).await.unwrap();
+    let tried = search.work_page(&mut Retries::default()).await.unwrap();
     assert_eq!(tried, 4);
 
     let matches = search.search(&query("a person in red")).await.unwrap();
@@ -226,10 +226,10 @@ async fn embeddings_are_sealed_when_pictures_are() {
     let camera = CameraId::new();
     let open = rig.thumbnail(camera, 0, Some("person")).await;
     let plainly = rig.search(WordClip::new("a"), false);
-    plainly.embed_page(&mut Retries::default()).await.unwrap();
+    plainly.work_page(&mut Retries::default()).await.unwrap();
     let sealed = rig.thumbnail(camera, 1, Some("person")).await;
     let sealing = rig.search(WordClip::new("a"), true);
-    sealing.embed_page(&mut Retries::default()).await.unwrap();
+    sealing.work_page(&mut Retries::default()).await.unwrap();
 
     let plaintext = encode_embedding(&place("person"));
     let stored = rig.stored("a").await;
@@ -264,10 +264,10 @@ async fn another_model_starts_over() {
     let still = rig.thumbnail(CameraId::new(), 0, Some("dog")).await;
     let (old, new) = (WordClip::new("a"), WordClip::new("b"));
     let search = rig.search(old, false);
-    search.embed_page(&mut Retries::default()).await.unwrap();
+    search.work_page(&mut Retries::default()).await.unwrap();
     let search = rig.search(new, false);
     assert!(found(&search, &query("dog")).await.is_empty());
-    assert_eq!(search.embed_page(&mut Retries::default()).await.unwrap(), 1);
+    assert_eq!(search.work_page(&mut Retries::default()).await.unwrap(), 1);
     assert_eq!(found(&search, &query("dog")).await, [still.id]);
     assert!(rig.stored("a").await.is_empty());
 }
@@ -285,16 +285,16 @@ async fn a_failure_holds_nothing_up() {
     let absent = rig.thumbnail(camera, 2, None).await;
 
     let mut retries = Retries::default();
-    assert_eq!(search.embed_page(&mut retries).await.unwrap(), 3);
+    assert_eq!(search.work_page(&mut retries).await.unwrap(), 3);
     assert_eq!(*clip.seen.lock(), ["damaged", "dog"], "newest first");
     assert_eq!(rig.missing("a").await, HashSet::from([absent.id]));
     assert_eq!(found(&search, &query("dog")).await, [old.id]);
     assert!(!rig.missing("a").await.contains(&damaged.id));
 
     // Nothing is due: the one that failed waits.
-    assert_eq!(search.embed_page(&mut retries).await.unwrap(), 0);
+    assert_eq!(search.work_page(&mut retries).await.unwrap(), 0);
     let new = rig.thumbnail(camera, 3, Some("car")).await;
-    assert_eq!(search.embed_page(&mut retries).await.unwrap(), 1);
+    assert_eq!(search.work_page(&mut retries).await.unwrap(), 1);
     assert_eq!(found(&search, &query("car")).await.first(), Some(&new.id));
 }
 
@@ -314,17 +314,13 @@ async fn a_sealed_thumbnail_waits_for_encryption_to_return() {
     rig.stills = plainly;
     let search = rig.search(WordClip::new("a"), false);
     let mut retries = Retries::default();
-    assert_eq!(search.embed_page(&mut retries).await.unwrap(), 1);
+    assert_eq!(search.work_page(&mut retries).await.unwrap(), 1);
     assert_eq!(rig.missing("a").await, HashSet::from([still.id]));
-    assert_eq!(
-        search.embed_page(&mut retries).await.unwrap(),
-        0,
-        "it waits"
-    );
+    assert_eq!(search.work_page(&mut retries).await.unwrap(), 0, "it waits");
 
     rig.stills = sealing;
     let search = rig.search(WordClip::new("a"), true);
-    search.embed_page(&mut Retries::default()).await.unwrap();
+    search.work_page(&mut Retries::default()).await.unwrap();
     assert_eq!(found(&search, &query("dog")).await, [still.id]);
 }
 
@@ -335,8 +331,8 @@ async fn a_thumbnail_deleted_meanwhile_is_forgotten() {
     let search = rig.search(WordClip::new("a"), false);
     let still = rig.thumbnail(CameraId::new(), 0, Some("dog")).await;
     rig.infra.repos.stills.delete(still.id).await.unwrap();
-    let outcome = search.embed(&still).await.unwrap();
-    assert_eq!(outcome, super::worker::Outcome::Gone);
+    let outcome = search.work(&still).await.unwrap();
+    assert_eq!(outcome, Outcome::Gone);
     assert!(rig.stored("a").await.is_empty());
 }
 
@@ -456,7 +452,7 @@ async fn each_thumbnail_is_followed_by_a_rest() {
 
     tokio::time::pause();
     let started = Instant::now();
-    let tried = search.embed_page(&mut Retries::default()).await.unwrap();
+    let tried = search.work_page(&mut Retries::default()).await.unwrap();
     assert_eq!(tried, 3);
     let began: Vec<u64> = clip
         .began
