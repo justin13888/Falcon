@@ -4,8 +4,12 @@
 //! It speaks as much of RTSP 1.0 as one client pulling one video track over
 //! TCP needs (RFC 2326, interleaved), and packs RTP per RFC 6184.
 
+mod speaker;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use speaker::{Backchannel, Heard, SpeakerCamera};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -128,7 +132,7 @@ async fn serve(
     let mut frames = Some(frames);
     let mut playing = None;
     let result = loop {
-        let request = match read_request(&mut read).await {
+        let request = match read_request(&mut read, |_, _| {}).await {
             Ok(Some(request)) => request,
             Ok(None) => break Ok(()),
             Err(e) => break Err(e),
@@ -146,7 +150,10 @@ async fn serve(
                 .to_owned(),
             _ => "Session: 1\r\n\r\n".to_owned(),
         };
-        let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}", request.cseq);
+        let reply = format!(
+            "RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}",
+            request.header("cseq")
+        );
         write.lock().await.write_all(reply.as_bytes()).await?;
         if request.method == "PLAY"
             && let Some(frames) = frames.take()
@@ -165,12 +172,21 @@ async fn serve(
 
 struct Request {
     method: String,
-    cseq: String,
+    /// By lowercase name.
+    headers: HashMap<String, String>,
 }
 
-/// The next request, skipping the client's interleaved RTCP.
+impl Request {
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", String::as_str)
+    }
+}
+
+/// The next request, giving `interleaved` the channel and packet of what the
+/// client sends before it.
 async fn read_request(
     read: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    mut interleaved: impl FnMut(u8, &[u8]),
 ) -> std::io::Result<Option<Request>> {
     loop {
         match read.fill_buf().await?.first() {
@@ -180,6 +196,7 @@ async fn read_request(
                 read.read_exact(&mut header).await?;
                 let mut body = vec![0; usize::from(u16::from_be_bytes([header[2], header[3]]))];
                 read.read_exact(&mut body).await?;
+                interleaved(header[1], &body);
             }
             Some(_) => break,
         }
@@ -188,17 +205,16 @@ async fn read_request(
     read.read_line(&mut line).await?;
     let mut request = Request {
         method: line.split(' ').next().unwrap_or_default().to_owned(),
-        cseq: String::new(),
+        headers: HashMap::new(),
     };
     loop {
         line.clear();
         if read.read_line(&mut line).await? == 0 || line.trim().is_empty() {
             return Ok(Some(request));
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("cseq")
-        {
-            request.cseq = value.trim().to_owned();
+        if let Some((name, value)) = line.split_once(':') {
+            let (name, value) = (name.to_ascii_lowercase(), value.trim().to_owned());
+            request.headers.insert(name, value);
         }
     }
 }

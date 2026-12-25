@@ -3,7 +3,8 @@
 //! Every operation lives under `/api` and requires a credential
 //! ([`Caller`](crate::security::Caller)) holding the permission it names:
 //! `view` to read and to keep one's own reviewed marks, `operate` to mark
-//! events and hold footage, `admin` to configure. A resource on a camera the caller is not granted answers 404. Four
+//! events, hold footage and talk through cameras, `admin` to configure. A
+//! resource on a camera the caller is not granted answers 404. Four
 //! operations take no credential: `/version`, because the AGPL source offer
 //! must not demand one, and sign-in and first-run setup, which issue one.
 
@@ -24,6 +25,7 @@ mod settings;
 mod stills;
 mod stream;
 mod system;
+mod talk;
 mod users;
 
 use falcon_core::EventId;
@@ -238,7 +240,8 @@ pub(crate) fn router() -> ApiRouter {
                     faces::unassigned::assign_faces,
                 ])
                 .mount(kynos::routes![cameras::check_camera])
-                .mount(kynos::routes![search::search_events]),
+                .mount(kynos::routes![search::search_events])
+                .mount(kynos::routes![talk::talk_to_camera]),
         )
         .mount(kynos::routes![system::version])
 }

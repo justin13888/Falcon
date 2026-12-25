@@ -226,6 +226,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         masks: Vec::new(),
         detection_enabled: true,
         face_enabled: true,
+        talkback_enabled: false,
     }
 }
 

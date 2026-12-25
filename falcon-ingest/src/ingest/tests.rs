@@ -118,6 +118,7 @@ fn camera_config(url: &str) -> CameraConfig {
         masks: Vec::new(),
         detection_enabled: false,
         face_enabled: false,
+        talkback_enabled: false,
     }
 }
 

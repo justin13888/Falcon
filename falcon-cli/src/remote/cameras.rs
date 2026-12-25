@@ -165,6 +165,7 @@ macro_rules! settings {
             motion_cooldown_seconds: sent(changes.motion_cooldown_seconds),
             detection_enabled: sent(changes.detection_enabled),
             face_enabled: sent(changes.face_enabled),
+            talkback_enabled: sent(changes.talkback_enabled),
         }
     }};
 }

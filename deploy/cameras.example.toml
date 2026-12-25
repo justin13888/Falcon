@@ -131,6 +131,9 @@ trigger_cooldown = "30s"
 # part_duration_seconds = 0.5
 # detection_enabled = true
 # face_enabled = true
+# Let operators talk through the camera's speaker (docs/configuration.md).
+# Needs a camera with an ONVIF backchannel. Untested on real cameras.
+# talkback_enabled = false
 #
 # Recording mode, schedule and retention tiers (adr/0044). Every frame is
 # recorded; retention keeps it by mode: "continuous" keeps every chunk,

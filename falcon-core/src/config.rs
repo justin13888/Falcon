@@ -1618,6 +1618,10 @@ pub struct CameraConfig {
     /// Run face recognition on this camera? On by default.
     #[serde(default = "default_true")]
     pub face_enabled: bool,
+    /// Let people talk through the camera's speaker, over its ONVIF
+    /// backchannel (adr/0082)? Off by default.
+    #[serde(default)]
+    pub talkback_enabled: bool,
 }
 
 /// A camera password held in memory: zeroized on drop, redacted in `Debug`
@@ -2198,6 +2202,7 @@ mod tests {
             masks: Vec::new(),
             detection_enabled: false,
             face_enabled: false,
+            talkback_enabled: false,
         }
     }
 
@@ -3606,6 +3611,7 @@ mod tests {
                 masks: Vec::new(),
                 detection_enabled: false,
                 face_enabled: false,
+                talkback_enabled: false,
             };
             assert!(camera.validate().is_err(), "{url} must be rejected");
         }
@@ -3683,6 +3689,7 @@ mod tests {
             masks: Vec::new(),
             detection_enabled: false,
             face_enabled: false,
+            talkback_enabled: false,
         };
         let err = camera.validate().unwrap_err();
         assert!(

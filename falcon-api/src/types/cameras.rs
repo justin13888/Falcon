@@ -167,6 +167,9 @@ pub struct CameraSettings {
     pub detection_enabled: bool,
     /// Run face recognition, when it is on globally.
     pub face_enabled: bool,
+    /// Take audio for the camera's speaker, on a camera with an ONVIF
+    /// backchannel.
+    pub talkback_enabled: bool,
 }
 
 /// `raw` with any userinfo (`user:password@`) cut from its authority, so a
@@ -214,6 +217,7 @@ impl From<&falcon_core::CameraSettings> for CameraSettings {
             motion_cooldown_seconds: s.motion_cooldown_seconds,
             detection_enabled: s.detection_enabled,
             face_enabled: s.face_enabled,
+            talkback_enabled: s.talkback_enabled,
         }
     }
 }
@@ -236,6 +240,7 @@ pub struct CameraSettingsPatch {
     pub motion_cooldown_seconds: Option<f64>,
     pub detection_enabled: Option<bool>,
     pub face_enabled: Option<bool>,
+    pub talkback_enabled: Option<bool>,
 }
 
 /// An optional URL setting: `""` clears it.
@@ -275,6 +280,7 @@ impl CameraSettingsPatch {
             motion_cooldown_seconds,
             detection_enabled,
             face_enabled,
+            talkback_enabled,
         } = self;
         if let Some(v) = substream_url {
             s.substream_url = optional_url("settings.substream_url", v)?;
@@ -317,6 +323,9 @@ impl CameraSettingsPatch {
         }
         if let Some(v) = face_enabled {
             s.face_enabled = v;
+        }
+        if let Some(v) = talkback_enabled {
+            s.talkback_enabled = v;
         }
         Ok(s)
     }

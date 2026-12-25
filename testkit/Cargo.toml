@@ -39,7 +39,7 @@ opendal = { workspace = true }
 [dev-dependencies]
 futures = { workspace = true }
 # testkit's own fixture round-trip tests need a full Tokio runtime.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

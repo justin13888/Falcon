@@ -174,7 +174,7 @@ fn synthetic_nal(sequence: u32) -> Bytes {
 // ---------------------------------------------------------------------------
 
 /// User-Agent sent on every RTSP request.
-const USER_AGENT: &str = "falcon";
+pub(crate) const USER_AGENT: &str = "falcon";
 
 /// Production ingest for `rtsp://` cameras, built on the pure-Rust `retina`
 /// RTSP/RTP client (stream/ingest.md D2). Constructed lazily: `new` captures
@@ -277,7 +277,7 @@ impl RetinaCameraIngest {
     /// `password_env` (or taking an inline password verbatim). `Ok(None)`
     /// means anonymous. A missing/unreadable env var is a
     /// `StreamError::Ingest` (stream/ingest.md: credentials at `start`).
-    fn resolve_credentials(&self) -> Result<Option<Credentials>, StreamError> {
+    pub(crate) fn resolve_credentials(&self) -> Result<Option<Credentials>, StreamError> {
         if let (Some(username), Some(password)) = (&self.username, &self.inline_password) {
             return Ok(Some(Credentials {
                 username: username.clone(),
@@ -763,7 +763,7 @@ fn timeout_error(camera_id: CameraId, phase: &'static str, after: Duration) -> S
 /// is walked for an `std::io::Error` first (transport-level loss), and only
 /// when no io source exists does it fall back to substring-matching the
 /// rendered message (retina hides its error internals).
-fn map_stream_error(err: &retina::Error) -> StreamError {
+pub(crate) fn map_stream_error(err: &retina::Error) -> StreamError {
     let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
     while let Some(s) = source {
         if let Some(io) = s.downcast_ref::<std::io::Error>() {

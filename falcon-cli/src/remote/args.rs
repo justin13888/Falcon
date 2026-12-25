@@ -175,6 +175,10 @@ pub struct CameraChangeArgs {
     /// Run face recognition, when it is on globally.
     #[arg(long, value_name = "BOOL")]
     pub face_enabled: Option<bool>,
+
+    /// Take audio for the camera's speaker, over its ONVIF backchannel.
+    #[arg(long, value_name = "BOOL")]
+    pub talkback_enabled: Option<bool>,
 }
 
 /// `--motion-source` values.

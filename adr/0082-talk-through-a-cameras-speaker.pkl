@@ -1,0 +1,54 @@
+amends "Adr.pkl"
+
+id = 82
+title = "Talk through a camera's speaker in short HTTP posts"
+status = "accepted"
+date = "2026-12-24"
+context {
+  "Many cameras have a speaker. ONVIF's streaming specification sends it audio over a backchannel of an RTSP session, and requires cameras that have one to take G.711."
+  "Clients reach Falcon over HTTP only, often through a proxy. There is no WebRTC and no media port."
+  "The RTSP client Falcon records with, retina, can send on a backchannel. No camera with a speaker is at hand to test with."
+}
+decision {
+  "`POST /api/cameras/{camera_id}/talk` takes one utterance: a WAV file of 16-bit mono PCM at 8 kHz, at most 30 seconds. It answers once the camera has been sent all of it, and closing the request stops the audio."
+  "`talkback_enabled` allows it per camera and is off by default."
+  "Talking needs the `operate` permission and a grant for the camera. Each talk a camera accepts is in the audit log. What was said is not stored."
+  "Every talk has an RTSP session of its own, over TCP, with the camera's stored credentials. The session that records the camera is not touched."
+  "One talker per camera at a time. Another is answered 409 at once and is not queued."
+  "Falcon sends G.711, µ-law or A-law as the camera offers. A camera with neither at 8 kHz is answered 422."
+  "The feature is documented as untested on real cameras until somebody reports one that works. Its tests talk to a fake camera."
+}
+consequences {
+  "Talking is push-to-talk: the listener hears nothing until the talker lets go and the camera has answered. A conversation held this way is slow."
+  "A client converts its recording to 8 kHz WAV, as nothing in Falcon resamples it."
+  "A camera that allows one RTSP session cannot be talked to while it is recorded, and refuses."
+  "With several servers on one database, any of them talks to the camera itself, and each knows only its own talker. Between servers it is the camera that refuses a second one."
+}
+alternatives {
+  new {
+    option = "WebRTC"
+    rejectedBecause =
+      "It needs a media stack and UDP ports for audio alone, and Falcon is reached over HTTP."
+  }
+  new {
+    option = "A WebSocket, or a request whose body is played as it is uploaded"
+    rejectedBecause =
+      "Browsers stream uploads only over HTTP/2 and not all do, proxies buffer them, and the API has no WebSocket. It can be added beside this if short posts prove too slow."
+  }
+  new {
+    option = "Send on the session that records the camera"
+    rejectedBecause =
+      "A camera that mishandles the backchannel would cost footage, and recording would have to be renegotiated for every camera with talk-back on."
+  }
+  new {
+    option = "Queue a second talker"
+    rejectedBecause = "Words spoken half a minute late are worse than being told to wait."
+  }
+  new {
+    option = "Accept any audio format"
+    rejectedBecause =
+      "It takes a decoder for each. Every platform can write PCM, and G.711 carries no more than 8 kHz."
+  }
+}
+issues { 64 }
+tags { "api"; "ingest"; "audio" }

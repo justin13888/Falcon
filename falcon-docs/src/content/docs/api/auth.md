@@ -75,7 +75,7 @@ container image has no `stty` to turn echo off, so pipe it there.
 | Role | Permissions (scopes) |
 |---|---|
 | viewer | `view`: cameras, footage, events, review items and their own reviewed marks, health |
-| operator | `view`, `operate`: acknowledge, bookmark, mark, hold footage |
+| operator | `view`, `operate`: acknowledge, bookmark, mark, hold footage, [talk through cameras](http.md#talk-back-adr0082) |
 | admin | `view`, `operate`, `admin`: cameras, faces, accounts, discovery, audit log |
 
 - Each operation declares the permission it needs; lacking it is 403.

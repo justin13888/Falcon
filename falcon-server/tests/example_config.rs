@@ -238,6 +238,7 @@ motion_luma_threshold = 12
 motion_cooldown_seconds = 10.0
 detection_enabled = true
 face_enabled = true
+talkback_enabled = true
 
 [cameras.front_door.recording]
 mode = "motion"

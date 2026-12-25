@@ -64,6 +64,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/search` | main | `search_events` | `view`; granted cameras only | event thumbnails that match a text, best first; see [Event search](#event-search-adr0081) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
+| `POST /api/cameras/{id}/talk` | main | `talk_to_camera` | `operate`; granted cameras only | `204` once the camera was sent the audio; see [Talk-back](#talk-back-adr0082) |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0076) |
 | `GET /streams/{camera_id}/…` | main | merged HLS router | a [stream token](auth.md#stream-tokens) for the camera | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 | `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
@@ -273,6 +274,38 @@ English text ([cv/search](../cv/search.md)), narrowed by `camera_id`,
 `review_item_id` names the event. The best matches come back however poor they
 are: `score` ranks within one answer and has no threshold. It answers 503
 while search is off or a model is missing.
+
+### Talk-back (adr/0082)
+
+**`POST /api/cameras/{id}/talk`** plays a recording through a camera's
+speaker, over its [ONVIF backchannel](../stream/ingest.md#talk-back-adr0082).
+**It has only been tried on a fake camera**: whether a real one plays it is
+unknown.
+
+It is off until `talkback_enabled` is set on the camera
+([configuration](../configuration.md)). The body is one utterance, at most
+30 seconds, as a WAV file of 16-bit mono PCM at 8 kHz:
+
+```bash
+ffmpeg -i hello.m4a -ac 1 -ar 8000 -c:a pcm_s16le hello.wav
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: audio/wav' \
+  --data-binary @hello.wav "$FALCON/api/cameras/$CAMERA/talk"
+```
+
+The answer comes when the audio has been played, so a proxy must wait at
+least that long. Closing the request stops the audio. What was said is not
+stored; who spoke, and when, is in the audit log as `camera.talk`.
+
+| Status | Meaning |
+|---|---|
+| 400 | not a WAV file of that format, empty, or too long |
+| 409 | somebody else is talking to the camera, or it is still ending their session. Nothing is queued |
+| 422 | `talkback_enabled` is off, or the camera has no backchannel that takes G.711 |
+| 500 | the server cannot use the camera as stored, for example because the master key does not open its credentials. The log says why |
+| 503 | the camera did not answer or refused the session, or ended it before the audio did |
+
+With several servers on one database each knows only its own talker; a
+second one at another server is the camera's to refuse.
 
 ### Motion activity (adr/0070)
 

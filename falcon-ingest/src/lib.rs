@@ -1,6 +1,7 @@
 //! Falcon ingest: camera sources (RTSP via retina, synthetic test
-//! patterns), the keyframe and audio tees, the stream probe, and the ONVIF
-//! client with WS-Discovery (adr/0029-crate-topology.pkl).
+//! patterns), the keyframe and audio tees, talk-back to a camera's
+//! speaker, the stream probe, and the ONVIF client with WS-Discovery
+//! (adr/0029-crate-topology.pkl).
 
 mod factory;
 mod ingest;
@@ -9,6 +10,7 @@ mod onvif;
 mod pipeline;
 mod probe;
 mod substream;
+mod talkback;
 
 pub use factory::{
     BuiltCameraIngest, IngestKind, UnsupportedCameraScheme, build_camera_ingest,
@@ -28,3 +30,4 @@ pub use probe::{
     OnvifObservation, ParameterSetsLocation, StreamObservation, probe_onvif, probe_stream,
 };
 pub use substream::{SubstreamBackoff, run_substream, with_parameter_sets};
+pub use talkback::{Speaker, TALK_SAMPLE_RATE, TalkbackError};
