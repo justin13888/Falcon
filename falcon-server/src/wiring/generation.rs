@@ -23,13 +23,12 @@ use super::{
 };
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::cluster::Cluster;
-use crate::event_descriptions::{EventDescriber, SealedDescriptions};
+use crate::event_descriptions;
 use crate::event_search::EventSearch;
 use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
 use crate::stills::MediaStills;
-use crate::thumbnail_worker::ThumbnailWork as _;
 
 /// What every generation is built over and what outlives each one.
 pub(super) struct Lasting<'a> {
@@ -270,19 +269,20 @@ impl Generation {
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
         handles.push(face_memory.spawn_sweep(scope));
-        let seal = config.storage.encryption.enabled;
-        let descriptions =
-            SealedDescriptions::new(repos.descriptions.clone(), envelope.clone(), seal);
-        if let Some(model) = describer {
-            let describer = Arc::new(EventDescriber {
-                model,
-                descriptions: descriptions.clone(),
-                stills: stills.clone(),
-            });
-            handles.push(describer.spawn_worker(cluster, scope));
-        }
+        let encryption = &config.storage.encryption;
+        let (descriptions, description_worker) = event_descriptions::start(
+            describer,
+            repos,
+            stills.clone(),
+            envelope.clone(),
+            encryption,
+            cluster,
+            scope,
+        );
+        handles.extend(description_worker);
         let event_search = clip.map(|clip| {
             let stills = stills.clone();
+            let seal = encryption.enabled;
             let (search, worker) =
                 EventSearch::start(clip, repos, stills, envelope, seal, cluster, scope);
             handles.push(worker);

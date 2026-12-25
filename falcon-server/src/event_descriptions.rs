@@ -11,14 +11,43 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    CameraId, EventDescriptions, PortError, ReviewItemId, StillId, StillRow, StillStore,
+    CameraId, EncryptionConfig, EventDescriptions, GracefulShutdown, PortError, ReviewItemId,
+    StillId, StillRow, StillStore,
 };
-use falcon_db::{DbError, DescriptionRepo, StillDescription, ThumbnailCursor};
+use falcon_db::{DbError, DescriptionRepo, Repositories, StillDescription, ThumbnailCursor};
 use falcon_storage::{EncryptionError, Envelope, KeyScope};
 use falcon_vision::{CvError, Describer};
+use tokio::task::JoinHandle;
 use tracing::warn;
 
+use crate::cluster::Cluster;
 use crate::thumbnail_worker::{Outcome, ThumbnailWork};
+
+/// The descriptions in `repos` and, with a `model`, the worker that adds to
+/// them until `shutdown`, while `cluster` has this server lead. Together, so
+/// there is no model that describes nothing. What is stored from now on is
+/// sealed when `encryption` is on.
+pub(crate) fn start(
+    model: Option<Arc<dyn Describer>>,
+    repos: &Repositories,
+    stills: Arc<dyn StillStore>,
+    envelope: Arc<Envelope>,
+    encryption: &EncryptionConfig,
+    cluster: &Arc<Cluster>,
+    shutdown: &GracefulShutdown,
+) -> (Arc<SealedDescriptions>, Option<JoinHandle<()>>) {
+    let descriptions =
+        SealedDescriptions::new(repos.descriptions.clone(), envelope, encryption.enabled);
+    let worker = model.map(|model| {
+        let describer = Arc::new(EventDescriber {
+            model,
+            descriptions: descriptions.clone(),
+            stills,
+        });
+        describer.spawn_worker(cluster, shutdown)
+    });
+    (descriptions, worker)
+}
 
 /// The descriptions there are. They are read whether or not new ones are
 /// being written.
@@ -36,11 +65,7 @@ fn binding(still: StillId) -> Vec<u8> {
 }
 
 impl SealedDescriptions {
-    pub(crate) fn new(
-        rows: Arc<dyn DescriptionRepo>,
-        envelope: Arc<Envelope>,
-        seal: bool,
-    ) -> Arc<Self> {
+    fn new(rows: Arc<dyn DescriptionRepo>, envelope: Arc<Envelope>, seal: bool) -> Arc<Self> {
         Arc::new(Self {
             rows,
             envelope,
@@ -112,10 +137,10 @@ impl EventDescriptions for SealedDescriptions {
 }
 
 /// Describes every review item that has no description.
-pub(crate) struct EventDescriber {
-    pub(crate) model: Arc<dyn Describer>,
-    pub(crate) descriptions: Arc<SealedDescriptions>,
-    pub(crate) stills: Arc<dyn StillStore>,
+struct EventDescriber {
+    model: Arc<dyn Describer>,
+    descriptions: Arc<SealedDescriptions>,
+    stills: Arc<dyn StillStore>,
 }
 
 #[async_trait]

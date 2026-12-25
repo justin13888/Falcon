@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use falcon_core::StillKind;
+use std::time::Duration;
+
+use falcon_core::{ReplicaId, StillKind, await_with_timeout};
 use falcon_storage::MemoryDekStore;
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
@@ -63,6 +65,27 @@ impl Rig {
         }
     }
 
+    fn start(
+        &self,
+        model: &Arc<Spelled>,
+        encrypted: bool,
+        cluster: &Arc<Cluster>,
+        shutdown: &GracefulShutdown,
+    ) -> (Arc<SealedDescriptions>, Option<JoinHandle<()>>) {
+        start(
+            Some(model.clone()),
+            &self.infra.repos,
+            self.stills.clone(),
+            self.envelope.clone(),
+            &EncryptionConfig {
+                enabled: encrypted,
+                ..EncryptionConfig::default()
+            },
+            cluster,
+            shutdown,
+        )
+    }
+
     /// Store the thumbnail of a new review item, whose picture is `words`.
     async fn event(&self, minutes: i64, words: &'static str) -> StillRow {
         let (id, camera_id) = (StillId::new(), CameraId::new());
@@ -98,6 +121,20 @@ async fn text(describer: &EventDescriber, still: &StillRow) -> Option<String> {
     let item = still.review_item_id.unwrap();
     let mut texts = describer.descriptions.of(&[item]).await.unwrap();
     texts.remove(&item)
+}
+
+/// What `descriptions` say of `item`, once a worker wrote it.
+async fn written(descriptions: &SealedDescriptions, item: ReviewItemId) -> String {
+    let wait = async {
+        loop {
+            if let Some(text) = descriptions.of(&[item]).await.unwrap().remove(&item) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let text = tokio::time::timeout(Duration::from_secs(10), wait).await;
+    text.expect("nothing described it")
 }
 
 /// Acceptance of #66: each event gets one description, newest first, and one
@@ -164,4 +201,52 @@ async fn a_thumbnail_deleted_meanwhile_is_forgotten() {
     rig.infra.repos.stills.delete(still.id).await.unwrap();
     assert_eq!(describer.work(&still).await.unwrap(), Outcome::Gone);
     assert_eq!(text(&describer, &still).await, None);
+}
+
+/// Of two servers on one database only the one that leads describes, and
+/// starting descriptions with a model is all it takes.
+#[tokio::test]
+async fn only_the_leading_server_describes() {
+    let rig = Rig::new().await;
+    let still = rig.event(0, "A person.").await;
+    let member = || {
+        let leases = rig.infra.repos.camera_leases.clone();
+        Cluster::shared(leases, ReplicaId::new(), None, Duration::from_secs(60))
+    };
+    let (a, b) = (member(), member());
+    a.beat_now().await;
+    b.beat_now().await;
+    a.beat_now().await;
+    let (leading, other) = if a.share().leads { (a, b) } else { (b, a) };
+    assert!(leading.share().leads && !other.share().leads);
+
+    let shutdown = GracefulShutdown::new();
+    let (idle, busy) = (Arc::new(Spelled::default()), Arc::new(Spelled::default()));
+    let (_, resting) = rig.start(&idle, false, &other, &shutdown);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(idle.seen.lock().is_empty(), "it does not lead");
+
+    let (descriptions, working) = rig.start(&busy, false, &leading, &shutdown);
+    let text = written(&descriptions, still.review_item_id.unwrap()).await;
+    assert_eq!(text, "A person.");
+    assert_eq!(*busy.seen.lock(), ["A person."]);
+    shutdown.trigger();
+    let tasks = vec![resting.unwrap(), working.unwrap()];
+    assert_eq!(await_with_timeout(tasks, Duration::from_secs(10)).await, 0);
+    assert!(idle.seen.lock().is_empty(), "it never led");
+}
+
+/// `storage.encryption.enabled` decides whether what is written is sealed.
+#[tokio::test]
+async fn storage_encryption_seals_what_is_written() {
+    for encrypted in [false, true] {
+        let rig = Rig::new().await;
+        let still = rig.event(0, "A person.").await;
+        let shutdown = GracefulShutdown::new();
+        let alone = Cluster::alone();
+        let (descriptions, _) = rig.start(&rig.model, encrypted, &alone, &shutdown);
+        written(&descriptions, still.review_item_id.unwrap()).await;
+        assert_eq!(Envelope::is_sealed(&rig.stored(&still).await), encrypted);
+        shutdown.trigger();
+    }
 }
