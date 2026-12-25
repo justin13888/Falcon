@@ -432,14 +432,17 @@ fn the_report_holds_no_credential_host_or_serial() {
 #[test]
 fn inline_credentials_leave_the_url_decoded() {
     let url = Url::parse("rtsp://ad%20min:p%40ss%3Aw0rd@cam.example:554/stream").unwrap();
-    let (clean, inline) = super::split_inline_credentials(&url);
+    let (clean, inline) = super::source::split_inline_credentials(&url);
     assert_eq!(clean.as_str(), "rtsp://cam.example:554/stream");
     assert_eq!(
         inline,
         Some(("ad min".to_string(), "p@ss:w0rd".to_string()))
     );
     let bare = Url::parse("rtsp://cam.example/stream").unwrap();
-    assert_eq!(super::split_inline_credentials(&bare), (bare.clone(), None));
+    assert_eq!(
+        super::source::split_inline_credentials(&bare),
+        (bare.clone(), None)
+    );
 }
 
 /// An escape is `%` and two hex digits (RFC 3986 §2.1): a signed pair
@@ -450,7 +453,7 @@ fn a_signed_pair_after_percent_is_not_an_escape() {
     assert_eq!(super::redact::percent_decode("a%-5b").unwrap(), "a%-5b");
     let url = Url::parse("rtsp://admin:pa%+5ss@cam.example/stream").unwrap();
     assert_eq!(
-        super::split_inline_credentials(&url).1,
+        super::source::split_inline_credentials(&url).1,
         Some(("admin".to_string(), "pa%+5ss".to_string()))
     );
 }
@@ -462,13 +465,13 @@ fn a_signed_pair_after_percent_is_not_an_escape() {
 fn undecodable_inline_credentials_pass_through_as_written() {
     let not_utf8 = Url::parse("rtsp://ad%FFmin:pa%C3ss@cam.example/stream").unwrap();
     assert_eq!(
-        super::split_inline_credentials(&not_utf8).1,
+        super::source::split_inline_credentials(&not_utf8).1,
         Some(("ad%FFmin".to_string(), "pa%C3ss".to_string()))
     );
     let literal = Url::parse("rtsp://admin:100%zz%25%4@cam.example/stream").unwrap();
     assert_eq!(literal.password(), Some("100%zz%25%4"));
     assert_eq!(
-        super::split_inline_credentials(&literal).1,
+        super::source::split_inline_credentials(&literal).1,
         Some(("admin".to_string(), "100%zz%%4".to_string()))
     );
 }
@@ -481,18 +484,18 @@ fn onvif_signs_in_with_the_main_streams_credentials() {
     let bare = Url::parse("rtsp://cam.example/stream").unwrap();
     let explicit = ("operator".to_string(), "from-env".to_string());
     assert_eq!(
-        super::onvif_credentials(None, &inline),
+        super::source::onvif_credentials(None, &inline),
         Some(("admin".to_string(), "s3cr@t".to_string()))
     );
     assert_eq!(
-        super::onvif_credentials(Some(&explicit), &inline),
+        super::source::onvif_credentials(Some(&explicit), &inline),
         Some(explicit.clone())
     );
     assert_eq!(
-        super::onvif_credentials(Some(&explicit), &bare),
+        super::source::onvif_credentials(Some(&explicit), &bare),
         Some(explicit)
     );
-    assert_eq!(super::onvif_credentials(None, &bare), None);
+    assert_eq!(super::source::onvif_credentials(None, &bare), None);
 }
 
 #[test]
