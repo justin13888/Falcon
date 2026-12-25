@@ -28,7 +28,7 @@ pub struct DetectionEvent {
     /// `[x_min, y_min, x_max, y_max]` in source-frame pixels.
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
-    /// The review item it was reported under (adr/0038), when one grouped
+    /// The review item it was reported under (adr/0047), when one grouped
     /// it.
     pub review_item_id: Option<Uuid>,
     /// The text of the licence plate that was read (adr/0080), `A` to `Z`
@@ -198,7 +198,7 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: SystemHealth,
     },
-    /// A review item opened or changed (adr/0038).
+    /// A review item opened or changed (adr/0047).
     ReviewItem {
         #[serde(flatten)]
         event: ReviewItem,

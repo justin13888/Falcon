@@ -1,4 +1,4 @@
-//! Review items (adr/0038): a camera's tracked objects grouped into one
+//! Review items (adr/0047): a camera's tracked objects grouped into one
 //! event, with a reviewer's marks.
 
 use std::collections::BTreeMap;

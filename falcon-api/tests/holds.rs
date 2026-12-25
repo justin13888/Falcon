@@ -1,4 +1,4 @@
-//! Retention holds over HTTP (adr/0064): who may hold, see and release
+//! Retention holds over HTTP (adr/0066): who may hold, see and release
 //! footage, what a hold covers, and what refuses to delete it.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

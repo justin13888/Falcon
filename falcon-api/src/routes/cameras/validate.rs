@@ -63,7 +63,7 @@ pub(super) fn validate_zones(zones: &[ZoneConfig]) -> Result<(), ApiError> {
     falcon_core::validate_camera_zones(zones).map_err(|e| rule_error!(e))
 }
 
-/// The same validation for masks (adr/0038).
+/// The same validation for masks (adr/0047).
 pub(super) fn validate_masks(masks: &[MaskConfig]) -> Result<(), ApiError> {
     falcon_core::validate_camera_masks(masks).map_err(|e| rule_error!(e))
 }

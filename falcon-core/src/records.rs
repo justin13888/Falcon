@@ -4,11 +4,11 @@
 //! They live here rather than in `falcon-db` because they cross a subsystem
 //! boundary: `falcon-vision` writes them through the [`crate::DetectionSink`]
 //! port and reads the gallery through [`crate::FaceGallery`], and
-//! `falcon-db` persists them (adr/0029-crate-topology.pkl). Each mirrors one
+//! `falcon-db` persists them (adr/0077). Each mirrors one
 //! table row in shape and uses the typed IDs so a caller cannot, e.g., pass a
 //! `RecordingId` where a `SegmentId` is expected.
 //!
-//! Review items (adr/0038) cross the same boundary through
+//! Review items (adr/0047) cross the same boundary through
 //! [`crate::ReviewSink`].
 
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub struct DetectionEventRow {
     pub confidence: f32,
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
-    /// The review item this detection was reported under (adr/0038), or
+    /// The review item this detection was reported under (adr/0047), or
     /// `None` for detections from a pipeline that groups none.
     pub review_item_id: Option<ReviewItemId>,
     /// The text of a licence plate (adr/0080), on a
@@ -46,7 +46,7 @@ impl DetectionEventRow {
     pub const LICENSE_PLATE: &str = "license_plate";
 }
 
-/// How much attention a review item asks for (adr/0038).
+/// How much attention a review item asks for (adr/0047).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewSeverity {
@@ -79,7 +79,7 @@ impl ReviewSeverity {
 }
 
 /// One review item: the tracked objects of one camera grouped into one
-/// event (adr/0038). Analysis writes everything up to `zones`; the three
+/// event (adr/0047). Analysis writes everything up to `zones`; the three
 /// marks are a reviewer's, written only through the API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewItemRow {

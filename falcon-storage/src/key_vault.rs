@@ -1,6 +1,6 @@
 //! The master key (KEK) for at-rest encryption, and where it is read from.
 //!
-//! The master key only wraps data keys (adr/0051): it never seals footage
+//! The master key only wraps data keys (adr/0052): it never seals footage
 //! or credentials itself. [`KekId`] names it without revealing it.
 
 use std::path::PathBuf;

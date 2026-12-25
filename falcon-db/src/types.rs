@@ -8,7 +8,7 @@ mod accounts;
 
 use falcon_core::{CameraId, CameraState, EventId, RecordingId, SegmentId};
 // The analysis records cross the vision/db boundary, so they are defined in
-// `falcon-core` (adr/0029-crate-topology.pkl) and re-exported here for the
+// `falcon-core` (adr/0077) and re-exported here for the
 // repositories that persist them.
 pub use falcon_core::{
     AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,
@@ -100,7 +100,7 @@ impl RecordingStatus {
 
 /// One fragment of footage, about two seconds, and its entry in the
 /// fragment index: the bytes are `size_bytes` long at `byte_offset` inside
-/// the chunk `storage_key` names (migration 0010, adr/0008).
+/// the chunk `storage_key` names (migration 0010, adr/0036).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     pub id: SegmentId,
@@ -121,7 +121,7 @@ pub struct Segment {
 }
 
 /// A chunk: one stored object of about a minute holding consecutive
-/// fragments of one recording (migration 0010, adr/0008).
+/// fragments of one recording (migration 0010, adr/0036).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chunk {
     /// The object's key, and the chunk's identity.
@@ -135,13 +135,13 @@ pub struct Chunk {
     pub size_bytes: u64,
     pub state: ChunkState,
     /// Whether the camera's motion gate saw motion in it, set when it is
-    /// sealed (migration 0015, adr/0044).
+    /// sealed (migration 0015, adr/0066).
     pub motion: bool,
     /// What retention decided to keep it as.
     pub tier: ChunkTier,
 }
 
-/// What retention keeps a sealed chunk as (adr/0044).
+/// What retention keeps a sealed chunk as (adr/0066).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChunkTier {

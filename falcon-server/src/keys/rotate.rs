@@ -1,4 +1,4 @@
-//! `falcon keys rotate` (adr/0051): re-wrap each data key from the old
+//! `falcon keys rotate` (adr/0052): re-wrap each data key from the old
 //! master key to the one the configuration names, touching no footage.
 //!
 //! Stop the server first: a server still holding the old master key cannot

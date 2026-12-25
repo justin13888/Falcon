@@ -91,7 +91,7 @@ async fn runtime_added_camera_begins_recording() {
     );
 }
 
-/// adr/0060: a running chain reports its stream's rate and its footage,
+/// adr/0067: a running chain reports its stream's rate and its footage,
 /// and stops being reported once it stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_camera_is_measured_until_it_stops() {

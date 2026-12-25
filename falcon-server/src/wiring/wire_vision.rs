@@ -126,7 +126,7 @@ pub(super) fn spawn_detection_scheduler(
                 None,
                 None,
                 // The vision ports' database adapter
-                // (adr/0029-crate-topology.pkl).
+                // (adr/0077).
                 Arc::new(repos.clone()),
                 Arc::new(repos.clone()),
                 event_bus.clone(),

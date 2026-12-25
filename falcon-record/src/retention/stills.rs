@@ -1,6 +1,6 @@
 //! Retention of still frames (adr/0065): the part of a sweep that keeps
 //! snapshots and thumbnails as long as their camera's event footage and
-//! previews as long as the footage they show. A retention hold (adr/0064)
+//! previews as long as the footage they show. A retention hold (adr/0066)
 //! keeps its event's stills, and its footage's previews with the footage.
 
 use falcon_core::{CameraId, RecordingSettings, StillRow};

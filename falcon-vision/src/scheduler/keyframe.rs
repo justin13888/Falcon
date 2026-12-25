@@ -133,7 +133,7 @@ impl DetectionScheduler {
                 confidence: det.confidence,
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
-                // The keyframe pipeline groups no review items (adr/0038).
+                // The keyframe pipeline groups no review items (adr/0047).
                 review_item_id: None,
                 plate: None,
             };

@@ -58,7 +58,7 @@ async fn write_zones(
 
 /// Replaces a camera's analysis masks and applies them to the running
 /// camera (a recording boundary). Masked pixels never reach motion
-/// detection or inference; recorded footage is not masked (adr/0038).
+/// detection or inference; recorded footage is not masked (adr/0047).
 #[kynos::put("/cameras/{camera_id}/masks")]
 pub(crate) async fn set_camera_masks(
     caller: Scoped<Caller, Admin>,

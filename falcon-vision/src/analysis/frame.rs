@@ -220,7 +220,7 @@ impl YuvFrame {
     }
 
     /// A copy of this frame with every pixel `inside` flags set to black
-    /// (Y 16, neutral chroma), for analysis masks (adr/0038). A chroma
+    /// (Y 16, neutral chroma), for analysis masks (adr/0047). A chroma
     /// sample is neutralised when any luma pixel it covers is masked, so no
     /// colour from a masked pixel survives. `inside` is row-major, one flag
     /// per luma pixel; a flag slice of the wrong length masks nothing.

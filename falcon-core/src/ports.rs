@@ -1,5 +1,5 @@
 //! Port traits: the seams subsystem crates talk through
-//! (adr/0029-crate-topology.pkl).
+//! (adr/0077).
 //!
 //! A subsystem that needs something another subsystem provides depends on a
 //! trait here instead of on that subsystem's crate. The composition root
@@ -64,7 +64,7 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn record_activity(&self, row: &ActivityBucketRow) -> Result<(), PortError>;
 }
 
-/// Where the vision subsystem writes its review items (adr/0038).
+/// Where the vision subsystem writes its review items (adr/0047).
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ReviewSink: Send + Sync + 'static {

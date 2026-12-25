@@ -57,7 +57,7 @@ url = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
 # Tests drive the vision ports through the real database adapter
 # (`falcon_db::Repositories`); production code never depends on falcon-db
-# (adr/0029-crate-topology.pkl).
+# (adr/0077).
 falcon-db = { workspace = true }
 
 [lints]

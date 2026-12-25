@@ -243,7 +243,7 @@ async fn weak_motion_holds_the_gate_but_cannot_arm_it() {
     }
 }
 
-/// adr/0053: decide() never waits for analysis. A keyframe decided before
+/// adr/0066: decide() never waits for analysis. A keyframe decided before
 /// its analysis gets the held verdict, and the trigger analysis confirms for
 /// it afterwards is reported once as late motion from that keyframe.
 #[tokio::test]

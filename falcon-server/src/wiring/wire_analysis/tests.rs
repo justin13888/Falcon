@@ -191,7 +191,7 @@ async fn the_motion_knobs_reach_the_regions() {
     assert_eq!(regions.min_frames, 5);
 }
 
-/// adr/0038: the camera's effective masks reach its analyzer.
+/// adr/0047: the camera's effective masks reach its analyzer.
 #[tokio::test]
 async fn the_cameras_masks_reach_its_analyzer() {
     let infra = testkit::TestInfra::new().await.unwrap();
@@ -205,7 +205,7 @@ async fn the_cameras_masks_reach_its_analyzer() {
     assert_eq!(rig.analyzer_config(&cfg, None).masks, cfg.masks);
 }
 
-/// adr/0038: the camera's effective zones and the review gap reach its
+/// adr/0047: the camera's effective zones and the review gap reach its
 /// analyzer.
 #[tokio::test]
 async fn the_cameras_zones_and_the_review_gap_reach_its_analyzer() {

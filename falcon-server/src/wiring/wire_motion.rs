@@ -21,7 +21,7 @@ pub(crate) struct SelectedMotion {
     pub(crate) onvif: Option<Arc<falcon_vision::OnvifMotionGate>>,
 }
 
-/// Select a camera's motion gate from its recording settings (adr/0044): a
+/// Select a camera's motion gate from its recording settings (adr/0066): a
 /// camera whose mode, or any schedule window's mode, is `motion` gets the
 /// production `LumaDeltaGate` built from its `motion_*` thresholds; any other
 /// the neutral `AlwaysRecord`. The gate never drops a frame: its verdict only

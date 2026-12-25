@@ -44,7 +44,7 @@ pub enum CvError {
     Scheduler(String),
 
     /// A port adapter (the database, in production) failed
-    /// (adr/0029-crate-topology.pkl).
+    /// (adr/0077).
     #[error("persistence error: {0}")]
     Persistence(#[from] PortError),
 

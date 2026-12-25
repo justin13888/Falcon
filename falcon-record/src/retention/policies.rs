@@ -1,5 +1,5 @@
 //! Where retention reads each camera's recording settings, every sweep, so
-//! a change through the API applies without a restart (adr/0044, adr/0046).
+//! a change through the API applies without a restart (adr/0066, adr/0046).
 
 use std::sync::Arc;
 
@@ -52,9 +52,9 @@ impl RecordingPolicies for CameraRecordingPolicies {
                     Ok(None) => RecordingSettings::keep_forever(),
                     // Deleted between the list and the read.
                     Err(DbError::NotFound { .. }) => continue,
-                    // An override that no longer parses is skipped, never
-                    // guessed at: retention deletes nothing of this camera
-                    // until it is fixed.
+                    // Settings that no longer parse are never guessed at:
+                    // retention deletes nothing of this camera until they
+                    // are fixed.
                     Err(e) => {
                         warn!(camera_id = %camera.id, error = %e,
                             "unreadable recording settings; retention skips the camera");

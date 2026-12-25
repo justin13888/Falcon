@@ -1,7 +1,7 @@
 //! Falcon ingest: camera sources (RTSP via retina, synthetic test
 //! patterns), the keyframe and audio tees, talk-back to a camera's
 //! speaker, the stream probe, and the ONVIF client with WS-Discovery
-//! (adr/0029-crate-topology.pkl).
+//! (adr/0077).
 
 mod factory;
 mod ingest;

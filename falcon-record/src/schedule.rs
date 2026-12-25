@@ -1,5 +1,5 @@
 //! Which recording mode is in force when, and what a sealed chunk is kept
-//! as (adr/0044). Pure: retention gathers the facts from the database and
+//! as (adr/0066). Pure: retention gathers the facts from the database and
 //! asks here.
 
 use std::time::Duration;

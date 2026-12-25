@@ -23,7 +23,7 @@ pub enum EventPayload {
     CameraStateChanged(CameraStateChangedEvent),
     SystemHealth(SystemHealthEvent),
     /// A review item was written: opened, grown, raised to an alert or
-    /// closed (adr/0038). Carries the item's whole state as analysis wrote
+    /// closed (adr/0047). Carries the item's whole state as analysis wrote
     /// it, so the last one seen is the item.
     ReviewItem(ReviewItemRow),
     /// A user was notified (adr/0072). Only that user's streams carry it.
@@ -82,7 +82,7 @@ pub struct DetectionEvent {
     pub confidence: f32,
     /// (x_min, y_min, x_max, y_max) in original frame coordinates.
     pub bbox: [f32; 4],
-    /// The review item the detection was reported under (adr/0038).
+    /// The review item the detection was reported under (adr/0047).
     /// Defaulted so journal entries written before it read back.
     #[serde(default)]
     pub review_item_id: Option<ReviewItemId>,

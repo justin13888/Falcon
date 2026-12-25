@@ -1,9 +1,9 @@
 //! Falcon storage: a backend-agnostic [`Storage`] trait, filesystem and S3
 //! (via `opendal`) implementations, redundant writes with synchronous
 //! fallbacks and an outbox for off-site replicas, envelope encryption under
-//! per-camera, per-day data keys (adr/0051), and
+//! per-camera, per-day data keys (adr/0052), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
-//! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
+//! fragments (adr/0036). A [`StoreIdentity`] proves each persistent backend
 //! is the database's own before it is written to (adr/0061).
 
 /// Where database snapshots live in a store (adr/0063), beside the footage

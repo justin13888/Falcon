@@ -2,7 +2,7 @@
 //!
 //! A camera in motion mode marks each chunk by whether anything is "happening"
 //! in the scene, and retention keeps or discards the chunk on that mark
-//! (adr/0044); the recorder writes every frame either way. [`LumaDeltaGate`]
+//! (adr/0066); the recorder writes every frame either way. [`LumaDeltaGate`]
 //! is the production gate.
 
 mod compare;
@@ -95,7 +95,7 @@ struct GateState {
     /// verdict has ever arrived; drives the starvation half of the
     /// fail-open latch. Irrelevant once any verdict lands.
     starvation_timeouts: u32,
-    /// PTS of the last video frame `decide` answered (adr/0053).
+    /// PTS of the last video frame `decide` answered (adr/0066).
     decided_pts: Option<Duration>,
     /// PTS of the first frame of the current run of `Skip` answers, `None`
     /// while the gate answers `Record`: the footage a late trigger marks
@@ -113,7 +113,7 @@ struct GateState {
 /// and hands the image to [`Self::observe_keyframe`] unconditionally —
 /// upstream of the CV sampling throttle — while the recorder consults
 /// [`MotionGate::decide`] per frame. `decide` never waits for analysis
-/// (adr/0053): it answers with the verdict the gate holds. A trigger that
+/// (adr/0066): it answers with the verdict the gate holds. A trigger that
 /// analysis confirms at a keyframe `decide` has already answered `Skip` for is
 /// reported through [`MotionGate::take_late_motion`], so the recorder marks
 /// the footage from the triggering keyframe on, however late the analysis was.
@@ -219,7 +219,7 @@ impl LumaDeltaGate {
         }
 
         if confirmed {
-            // Late motion (adr/0053): `decide` already answered `Skip` for
+            // Late motion (adr/0066): `decide` already answered `Skip` for
             // this keyframe, so the recorder marks the footage from here,
             // or from where the `Skip` answers began if that is later.
             if let (Some(skipped_from), Some(decided)) = (state.skipped_from, state.decided_pts)

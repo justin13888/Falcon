@@ -1,9 +1,10 @@
 //! Falcon vision: the motion gates (luma delta, ONVIF events), the
 //! `ObjectDetector`, `FaceDetector`, `FaceEmbedder` and `FaceMatcher` traits
-//! with their ONNX Runtime implementations, audio classification, and the
-//! `DetectionScheduler` that runs the CV pipeline against a keyframe stream.
+//! with their ONNX Runtime implementations, audio classification, the
+//! `CameraAnalyzer` that runs them over one camera's stream (adr/0011), and
+//! the `DetectionScheduler` that decodes keyframes for the motion gates.
 //! Findings leave through the `falcon-core` ports, never the database
-//! (adr/0029-crate-topology.pkl).
+//! (adr/0077).
 
 mod analysis;
 mod audio;

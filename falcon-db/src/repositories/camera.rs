@@ -54,7 +54,7 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn update(&self, camera: &Camera) -> Result<(), DbError>;
     /// Delete a camera and, by cascade, the rows of its footage, whose
     /// objects the orphan sweep then collects. `Held` while a retention
-    /// hold is on any of it (adr/0064).
+    /// hold is on any of it (adr/0066).
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError>;
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError>;
@@ -68,29 +68,25 @@ pub trait CameraRepo: Send + Sync + 'static {
         state: CameraState,
         detail: Option<String>,
     ) -> Result<bool, DbError>;
-    /// The camera's motion-zone runtime override (`cameras.zones_json`, migration
-    /// 0006). `Ok(None)` = the column is NULL and zones
-    /// are config-managed for this camera; `Ok(Some(zones))` = a
-    /// mutation-written override, authoritative over the config file. A
-    /// missing camera row is `NotFound`; an unparsable column is `InvalidRow`.
+    /// The camera's motion zones (`cameras.zones_json`, migration 0006);
+    /// `Ok(None)` = it has none. A missing camera row is `NotFound`; an
+    /// unparsable column is `InvalidRow`.
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError>;
-    /// Write (`Some`) or clear (`None`) the zone override. Validation is the
+    /// Write (`Some`) or clear (`None`) the zones. Validation is the
     /// caller's contract; the repository stores what it is given. 0 rows →
     /// `NotFound`.
     async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError>;
-    /// The camera's analysis-mask runtime override (`cameras.masks_json`,
-    /// migration 0011, adr/0038), with `get_zones`' semantics: `Ok(None)` =
-    /// config-managed, `Ok(Some(masks))` = an API-written override.
+    /// The camera's analysis masks (`cameras.masks_json`, migration 0011,
+    /// adr/0047), with `get_zones`' semantics.
     async fn get_masks(&self, id: CameraId) -> Result<Option<Vec<MaskConfig>>, DbError>;
-    /// Write (`Some`) or clear (`None`) the mask override. Validation is the
+    /// Write (`Some`) or clear (`None`) the masks. Validation is the
     /// caller's contract. 0 rows → `NotFound`.
     async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError>;
-    /// The camera's recording-settings runtime override
-    /// (`cameras.recording_json`, migration 0015, adr/0044), with
-    /// `get_zones`' semantics: `Ok(None)` = config-managed,
-    /// `Ok(Some(settings))` = an API-written override.
+    /// The camera's recording settings (`cameras.recording_json`, migration
+    /// 0015, adr/0066), with `get_zones`' semantics. A camera with none
+    /// records continuously and keeps its footage forever.
     async fn get_recording(&self, id: CameraId) -> Result<Option<RecordingSettings>, DbError>;
-    /// Write (`Some`) or clear (`None`) the recording-settings override.
+    /// Write (`Some`) or clear (`None`) the recording settings.
     /// Validation is the caller's contract. 0 rows → `NotFound`.
     async fn set_recording(
         &self,

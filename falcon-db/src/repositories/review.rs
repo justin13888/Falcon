@@ -1,4 +1,4 @@
-//! Review items (adr/0038): one camera's tracked objects grouped into one
+//! Review items (adr/0047): one camera's tracked objects grouped into one
 //! event, and a reviewer's acknowledge, bookmark and false-positive marks.
 
 mod filter;
@@ -128,7 +128,7 @@ pub trait ReviewRepo: Send + Sync + 'static {
     ) -> Result<(), DbError>;
     /// Whether an item of the camera not marked false positive overlaps
     /// `[from, to]`, an open item reaching to now: what makes footage
-    /// event footage for retention (adr/0044).
+    /// event footage for retention (adr/0066).
     async fn overlaps(
         &self,
         camera_id: CameraId,

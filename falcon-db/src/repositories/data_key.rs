@@ -1,4 +1,4 @@
-//! Wrapped data keys (adr/0051): one row per scope and UTC day, holding a
+//! Wrapped data keys (adr/0052): one row per scope and UTC day, holding a
 //! DEK sealed under the master key. Nothing here sees a key in the clear;
 //! falcon-storage's envelope wraps and unwraps.
 

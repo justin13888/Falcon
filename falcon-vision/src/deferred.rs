@@ -1,8 +1,7 @@
 //! Bounded deferred-write queue for detection/face rows.
 //!
-//! A DB outage used to drop detection and face-match rows silently: the
-//! insert error was logged and the loop moved on. Rows now enqueue here for
-//! best-effort, bounded-time recovery — the scheduler flushes the queue
+//! Rows a DB outage keeps from being stored wait here for best-effort,
+//! bounded-time recovery: each analysis task flushes its queue
 //! every few seconds, FIFO, stopping at the first failure (natural backoff
 //! to the next tick). The bounds are hard: on overflow the *oldest* entry
 //! is dropped, and entries older than `max_age` are dropped at flush time —

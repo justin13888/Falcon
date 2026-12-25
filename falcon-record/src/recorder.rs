@@ -1,13 +1,13 @@
 //! Recorder: consumes frames from a single camera, cuts them into segments
 //! on keyframe boundaries, hands segments to the muxer, appends each to the
 //! camera's open chunk (sealed per fragment when encryption is on, uploaded
-//! whole once full, adr/0008), indexes it, and emits `SegmentWritten`
+//! whole once full, adr/0036), indexes it, and emits `SegmentWritten`
 //! events.
 //!
 //! Every frame is recorded whatever the camera's recording mode: the motion
 //! gate's verdict only marks the chunk holding the frame as having motion,
 //! and retention keeps or discards the chunk on that mark later
-//! (adr/0044).
+//! (adr/0066).
 
 mod config;
 mod recording;
@@ -45,11 +45,10 @@ pub struct Recorder {
     event_bus: Arc<dyn EventBus>,
     /// Where this camera's recording currently is, published for the analysis
     /// path so detection/face/audio events can name their footage. `None`
-    /// leaves every event unlinked, which is the pre-existing behaviour and
-    /// stays legal everywhere.
+    /// leaves every event unlinked, which is legal everywhere.
     cursors: Option<RecordingCursors>,
     /// Told of every segment indexed, so gaps between them are counted
-    /// (adr/0060).
+    /// (adr/0067).
     meter: Option<Arc<CameraMeter>>,
     /// The `storage:writes` component, one cause per camera (adr/0072).
     storage_health: Option<Arc<HealthSignal>>,
@@ -112,7 +111,7 @@ impl Recorder {
         self
     }
 
-    /// Report the footage recorded to this camera's meter (adr/0060).
+    /// Report the footage recorded to this camera's meter (adr/0067).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
@@ -315,7 +314,7 @@ impl Recorder {
                             .await?;
                         }
                         // The verdict marks the frame's chunk; it never
-                        // drops the frame (adr/0053). The gate answers
+                        // drops the frame (adr/0066). The gate answers
                         // without waiting on analysis.
                         let motion =
                             matches!(self.motion.decide(&frame).await?, MotionDecision::Record);

@@ -163,7 +163,7 @@ async fn storage_build_reads_the_master_key() {
 
 /// A master key replaced without `falcon keys rotate` does not wrap the
 /// stored data keys: boot fails naming the command, rather than every read
-/// of old footage failing later (adr/0051).
+/// of old footage failing later (adr/0052).
 #[tokio::test]
 async fn storage_build_refuses_a_master_key_that_does_not_wrap_the_data_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -1148,7 +1148,7 @@ async fn recording_trigger_forces_only_the_target_gate() {
 /// `chunks` seconds after `t0` the recorder marks as motion, when it
 /// decides every 100 ms frame they hold only after `gate`'s windows have
 /// long since elapsed on the wall clock. A chunk is marked when any frame in
-/// it is, as the recorder marks one (adr/0044).
+/// it is, as the recorder marks one (adr/0066).
 async fn lagging_chunk_marks(
     gate: &dyn falcon_media::MotionGate,
     codec: VideoCodec,

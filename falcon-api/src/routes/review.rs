@@ -1,4 +1,4 @@
-//! `/api/review`: review items (adr/0038), newest first, their detections,
+//! `/api/review`: review items (adr/0047), newest first, their detections,
 //! and a reviewer's acknowledged, bookmarked and false-positive marks.
 //!
 //! Each mark is a sub-resource set with `PUT` and cleared with `DELETE`;

@@ -74,7 +74,7 @@ pub trait RecordingTrigger: Send + Sync + 'static {
 pub struct AudioAnalyzer {
     config: AudioAnalyzerConfig,
     classifier: Arc<dyn AudioClassifier>,
-    /// Where sound events are persisted (adr/0029-crate-topology.pkl
+    /// Where sound events are persisted (adr/0077
     /// `DetectionSink` port).
     sink: Arc<dyn DetectionSink>,
     event_bus: Arc<dyn EventBus>,

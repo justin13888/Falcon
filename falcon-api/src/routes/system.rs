@@ -109,7 +109,7 @@ pub(crate) async fn camera_health(
 }
 
 /// How long before now the day footage growth is measured over ends. A
-/// chunk's tier is decided 10 to 15 minutes after it ends (adr/0053), so by
+/// chunk's tier is decided 10 to 15 minutes after it ends (adr/0066), so by
 /// then every chunk has one.
 const GROWTH_LAG: SignedDuration = SignedDuration::from_hours(1);
 const GROWTH_WINDOW: SignedDuration = SignedDuration::from_hours(24);
@@ -247,7 +247,7 @@ async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<P
 /// events only once no continuous footage is left. So continuous footage
 /// that reaches back to `start` shows neither tier was cut short, and event
 /// footage that does speaks for itself alone. Held chunks show nothing:
-/// they stay whatever is deleted around them (adr/0064).
+/// they stay whatever is deleted around them (adr/0066).
 ///
 /// The quota counts held footage tiered `discard`, which only its hold
 /// keeps, so it is added to the continuous bytes; it is no growth, since

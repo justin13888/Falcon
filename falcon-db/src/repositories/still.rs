@@ -46,7 +46,7 @@ pub trait StillRepo: Send + Sync + 'static {
         offset: u32,
     ) -> Result<Vec<StillRow>, DbError>;
     /// The camera's snapshots and thumbnails that ended before
-    /// `ended_before` and no retention hold pins (adr/0064), oldest first:
+    /// `ended_before` and no retention hold pins (adr/0066), oldest first:
     /// retention's feed for their day window. A hold pins the stills of its
     /// review item and those its span touches.
     async fn list_event_stills(
@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(due(1).await, [older.id]);
     }
 
-    /// A held event keeps its pictures (adr/0064), and so does a held range.
+    /// A held event keeps its pictures (adr/0066), and so does a held range.
     async fn held_event_stills_do_not_expire(pool: Pool) {
         let repo = SqlxStillRepo::new(pool.clone());
         let holds = SqlxHoldRepo::new(pool.clone());

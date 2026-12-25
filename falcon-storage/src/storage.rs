@@ -187,7 +187,7 @@ pub trait Storage: Send + Sync + 'static {
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError>;
 
     /// Read `len` bytes of an object starting at byte `offset`: one fragment
-    /// of a chunk (adr/0008). A range that runs past the end of the object is
+    /// of a chunk (adr/0036). A range that runs past the end of the object is
     /// [`StorageError::RangeOutOfBounds`], never a short read, because the
     /// caller's index claimed bytes the object does not hold.
     ///

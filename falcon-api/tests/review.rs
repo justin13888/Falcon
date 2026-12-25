@@ -1,4 +1,4 @@
-//! `/api/review` (adr/0038): review items listed and filtered, their
+//! `/api/review` (adr/0047): review items listed and filtered, their
 //! detections, and the acknowledge, bookmark and false-positive lifecycle;
 //! searched and counted by what was in them, with reviewed state per user
 //! (adr/0069).

@@ -1,4 +1,4 @@
-//! Zone object filters (adr/0038): which tracked objects count in which of
+//! Zone object filters (adr/0047): which tracked objects count in which of
 //! a camera's zones.
 //!
 //! An object is in a zone when the bottom centre of its box, where it

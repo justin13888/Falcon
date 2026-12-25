@@ -168,7 +168,7 @@ impl CameraRepo for SqlxCameraRepo {
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
         on_pool!(self.pool, |p| {
             let mut tx = p.begin().await?;
-            // An export's lapsed lease holds nothing (adr/0064).
+            // An export's lapsed lease holds nothing (adr/0066).
             sqlx::query("DELETE FROM retention_holds WHERE camera_id = $1 AND expires_at <= $2")
                 .bind(id.to_string())
                 .bind(SqlTimestamp(Timestamp::now()))

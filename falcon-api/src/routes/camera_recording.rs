@@ -1,5 +1,5 @@
 //! `/api/cameras/{camera_id}/recording`: a camera's recording mode,
-//! schedule and retention tiers (adr/0044).
+//! schedule and retention tiers (adr/0066).
 //!
 //! The settings are stored on the camera's row (adr/0046); a camera with
 //! none records continuously and keeps footage forever. Retention reads

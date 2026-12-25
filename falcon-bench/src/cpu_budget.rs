@@ -331,7 +331,7 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
             .values()
             .map(|s| missing_keyframes(s, GOP_SECONDS))
             .sum(),
-        // The recorder drops no frame on a gate verdict (adr/0044): only
+        // The recorder drops no frame on a gate verdict (adr/0066): only
         // invalid frames are dropped on the record path.
         frames_dropped: delta("falcon_ingest_invalid_frames_total"),
         frames_analysed: delta("falcon_vision_frames_analysed_total"),

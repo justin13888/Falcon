@@ -1,4 +1,4 @@
-//! The recorder's chunk writer (adr/0008): each finished segment is one
+//! The recorder's chunk writer (adr/0036): each finished segment is one
 //! fragment appended to the camera's open chunk, and the chunk is sealed
 //! (uploaded whole) once it holds `chunk_duration` of media.
 //!
@@ -34,7 +34,7 @@ struct OpenChunk {
     media: Duration,
     /// End of its last fragment.
     ended_at: Timestamp,
-    /// The motion gate saw motion in one of its fragments (adr/0044).
+    /// The motion gate saw motion in one of its fragments (adr/0066).
     motion: bool,
 }
 
@@ -125,7 +125,7 @@ impl ChunkWriter {
         Ok(false)
     }
 
-    /// Mark motion analysis reported late (adr/0053), from `after` on: the
+    /// Mark motion analysis reported late (adr/0066), from `after` on: the
     /// open chunk in memory, since it is the latest and its seal writes the
     /// mark, and the camera's sealed chunks awaiting their tier that end
     /// after it. Returns how many sealed chunks were marked.

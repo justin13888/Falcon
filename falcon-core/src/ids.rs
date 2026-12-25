@@ -120,7 +120,7 @@ define_id!(
 );
 define_id!(
     /// Identifier for a review item: the tracked objects of one camera
-    /// grouped into one event to review (adr/0038).
+    /// grouped into one event to review (adr/0047).
     ReviewItemId,
     "ReviewItemId"
 );
@@ -172,7 +172,7 @@ define_id!(
 );
 define_id!(
     /// Identifier for a retention hold: footage nothing may delete while
-    /// it stands (adr/0064).
+    /// it stands (adr/0066).
     HoldId,
     "HoldId"
 );

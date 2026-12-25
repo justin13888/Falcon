@@ -1,5 +1,5 @@
 //! A camera's recording settings: its mode, weekly schedule and retention
-//! tiers (adr/0044).
+//! tiers (adr/0066).
 
 use falcon_core::{ClockTime, UtcOffset};
 use kynos::prelude::*;

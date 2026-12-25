@@ -1,7 +1,7 @@
 //! The local spool: where a chunk accumulates while it is open.
 //!
 //! An open chunk lives here, one file per chunk named by its storage key,
-//! until it is sealed and uploaded whole (adr/0008). Appends are never
+//! until it is sealed and uploaded whole (adr/0036). Appends are never
 //! fsynced: the durable copy is the uploaded object, and a crash that loses
 //! the spool's page cache is reconciled against the fragment index on the
 //! next boot ([`ChunkStore::recover`](super::ChunkStore::recover)).

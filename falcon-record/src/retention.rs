@@ -39,7 +39,7 @@ use sweep::before;
 
 /// The shortest time a sealed chunk waits before it is tiered, so the
 /// review items around it, and its neighbours' motion marks, have been
-/// reported (adr/0044).
+/// reported (adr/0066).
 const MIN_DECISION_DELAY: Duration = Duration::from_secs(600);
 
 /// What one sweep did.

@@ -16,7 +16,7 @@
 //!   UnifiedPush message, retrying with backoff.
 //!
 //! It consumes only `falcon-core` ports and events, never another
-//! subsystem (adr/0029).
+//! subsystem (adr/0077).
 
 mod engine;
 mod faults;

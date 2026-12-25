@@ -40,14 +40,13 @@ pub struct StorageConfig {
     #[validate(nested)]
     pub snapshots: SnapshotConfig,
     /// Maximum wall-clock budget for the primary→fallback chain before a
-    /// segment write is declared failed. Matches the README's "10 s tolerance"
-    /// promise.
+    /// segment write is declared failed.
     #[serde(with = "humantime_serde_compat")]
     pub fallback_budget: Duration,
     /// At-rest encryption settings. Disabled by default; recommended for prod.
     #[validate(nested)]
     pub encryption: EncryptionConfig,
-    /// Media length of one chunk, the object footage is stored as (adr/0008):
+    /// Media length of one chunk, the object footage is stored as (adr/0036):
     /// about thirty 2 s fragments at the default 60 s. Longer chunks mean
     /// fewer objects and uploads; shorter ones mean less footage held only in
     /// the spool. Between 2 s and 5 min.
