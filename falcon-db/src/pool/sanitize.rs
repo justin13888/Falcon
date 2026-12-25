@@ -1,5 +1,7 @@
 //! Strips secrets from a database URL before it reaches a log or an error.
 
+use std::net::Ipv6Addr;
+
 #[cfg(test)]
 mod tests;
 
@@ -40,9 +42,30 @@ fn without_secrets(url: &str) -> Option<String> {
             let user = userinfo.split(':').next().unwrap_or_default();
             format!("{scheme}://{user}@{host}{path}")
         }
+        // Without an `@`, what stands in the port's place may be a password.
+        // SQLite has neither: its authority is the start of a path.
+        None if scheme != "sqlite" && !has_only_a_port(authority) => return None,
         None => format!("{scheme}://{authority}{path}"),
     };
     without_password_pairs(&shown)
+}
+
+/// Whether nothing but a port, if anything, follows the host of an authority
+/// without userinfo. An all-digit password that is a valid port cannot be
+/// told from one.
+fn has_only_a_port(authority: &str) -> bool {
+    let address = authority.split_whitespace().next().unwrap_or_default();
+    // The `:`s of an IPv6 host are inside its brackets.
+    let after_ipv6 = address
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']'))
+        .filter(|(host, _)| host.parse::<Ipv6Addr>().is_ok())
+        .map(|(_, after)| after);
+    let port = after_ipv6
+        .unwrap_or(address)
+        .split_once(':')
+        .map_or("", |(_, port)| port);
+    port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
 }
 
 /// Whether `s` is a URL scheme: a letter, then letters, digits, `+`, `-` and
