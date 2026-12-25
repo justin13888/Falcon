@@ -511,10 +511,11 @@ mod tests {
         let key = f
             .uploaded_but_not_owed(Arc::new(crate::DbOutbox::new(outbox.clone())))
             .await;
-        assert!(!outbox.is_owed(&target, key.as_str()).await.unwrap());
+        assert_eq!(outbox.owed(&target, key.as_str()).await.unwrap(), None);
 
         assert_eq!(f.recover().await.sealed, 1);
-        assert!(outbox.is_owed(&target, key.as_str()).await.unwrap());
+        let copy = Some(falcon_db::ReplicationOp::Copy);
+        assert_eq!(outbox.owed(&target, key.as_str()).await.unwrap(), copy);
     }
 
     struct FullOutbox;

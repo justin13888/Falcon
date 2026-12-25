@@ -151,7 +151,7 @@ impl Check<'_> {
     /// problem. Returns whether the replica holds it.
     async fn settled_since(&mut self, key: &str, size: Option<u64>) -> Result<bool> {
         let target = &self.replica.location;
-        if self.repos.replication.is_owed(target, key).await? {
+        if self.repos.replication.owed(target, key).await?.is_some() {
             return Ok(false);
         }
         let found = self.replica.storage.head(&StorageKey::new(key)?).await?;
