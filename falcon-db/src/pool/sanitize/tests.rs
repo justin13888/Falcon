@@ -143,15 +143,90 @@ fn an_embedded_url_with_userinfo_is_redacted_whole() {
     }
 }
 
+/// Every key that names a password holds a secret, `sslpassword` (the client
+/// key's passphrase) as much as `password`, and in whatever case it is typed.
+#[test]
+fn every_password_key_is_dropped() {
+    for (dsn, shown) in [
+        ("host=db sslpassword=s3cret", "host=db"),
+        (
+            "host=db sslpassword='s3 cret' password=s3cret user=falcon",
+            "host=db user=falcon",
+        ),
+        ("PGPASSWORD=s3cret host=db", "host=db"),
+        ("host=db dbname=password", "host=db dbname=password"),
+    ] {
+        assert_eq!(sanitize_url(dsn), shown, "{dsn}");
+    }
+}
+
+/// Where a malformed string leaves no telling which words are the password's
+/// (an empty value takes the next pair as its value, as in libpq; an unquoted
+/// password holds a space; a quote is never closed), nothing is shown.
+#[test]
+fn a_password_without_a_clear_extent_is_redacted_whole() {
+    for text in [
+        "host=db user= password=s3cret",
+        "host=db user= password = s3cret",
+        "host='db password=s3cret",
+        "host=db password=s3 cret",
+        "host=db password='s3'cret' user=falcon",
+        "postgres://db/falcon password=s3 cret",
+        "postgres://db/falcon user= password=s3cret",
+    ] {
+        assert_eq!(sanitize_url(text), "<redacted>", "{text}");
+    }
+}
+
+/// An unencoded `/` or `?` in the password ends the authority before the `@`
+/// that closes the userinfo, so an `@` after either cannot be told apart from
+/// one inside the password and nothing is shown.
+#[test]
+fn a_url_with_an_at_sign_after_its_authority_is_redacted_whole() {
+    for url in [
+        "postgres://user:s3/cret@db/falcon",
+        "postgres://user:s3?cret@db/falcon",
+        "postgres://user:s3@cr/et@db/falcon",
+        "postgres://user:s3@cr?et@db/falcon",
+        "postgres://falcon@db/falcon?password=s3@cret",
+    ] {
+        assert_eq!(sanitize_url(url), "<redacted>", "{url}");
+    }
+}
+
+/// A pair written after a URL is not part of its host or path: a password
+/// there is dropped as it is from a keyword/value string.
+#[test]
+fn a_password_pair_after_a_url_is_dropped() {
+    for (url, shown) in [
+        (
+            "postgres://db/falcon password=s3cret",
+            "postgres://db/falcon",
+        ),
+        (
+            "postgres://user:s3cret@db/falcon sslpassword = 's3 cret' connect_timeout=5",
+            "postgres://user@db/falcon connect_timeout=5",
+        ),
+        ("postgres://db password=s3/cret", "postgres://db"),
+        ("postgres://db password=s3@cret", "postgres://db"),
+        (
+            "sqlite:///my data/falcon.sqlite",
+            "sqlite:///my data/falcon.sqlite",
+        ),
+    ] {
+        assert_eq!(sanitize_url(url), shown, "{url}");
+    }
+}
+
 proptest! {
     /// Wherever the password pair sits among pairs whose values may hold
-    /// `://`, `@` or `?` and are never empty, its value is not shown.
+    /// `://`, `@` or `?` or be empty, its value is not shown.
     #[test]
     fn no_key_value_string_shows_its_password(
-        before in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{1,12}", 0..4),
+        before in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
         prefix in "[a-z:/@?=]{0,6}",
         suffix in "[a-z:/@?=]{0,6}",
-        after in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{1,12}", 0..4),
+        after in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
     ) {
         let mut pairs = before;
         pairs.push(format!("password={prefix}S3CRET{suffix}"));
@@ -159,5 +234,36 @@ proptest! {
         let dsn = pairs.join(" ");
         let shown = sanitize_url(&dsn);
         prop_assert!(!shown.contains("S3CRET"), "{dsn} -> {shown}");
+    }
+
+    /// Whatever delimiters an unencoded password holds, no part of a URL's
+    /// userinfo password is shown.
+    #[test]
+    fn no_url_shows_its_userinfo_password(
+        prefix in "[a-z:/@?#= ]{0,6}",
+        suffix in "[a-z:/@?#= ]{0,6}",
+    ) {
+        let url = format!("postgres://user:{prefix}S3CRET{suffix}@db/falcon");
+        let shown = sanitize_url(&url);
+        prop_assert!(!shown.contains("S3CRET"), "{url} -> {shown}");
+    }
+
+    /// Wherever a password pair sits among the pairs after a URL, and
+    /// whichever password it names, its value is not shown.
+    #[test]
+    fn no_url_shows_the_password_of_a_pair_after_it(
+        before in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
+        key in "(ssl)?password ?= ?",
+        prefix in "[a-z:/@?=]{0,6}",
+        suffix in "[a-z:/@?=]{0,6}",
+        after in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
+    ) {
+        let mut words = vec!["postgres://db/falcon".to_owned()];
+        words.extend(before);
+        words.push(format!("{key}{prefix}S3CRET{suffix}"));
+        words.extend(after);
+        let url = words.join(" ");
+        let shown = sanitize_url(&url);
+        prop_assert!(!shown.contains("S3CRET"), "{url} -> {shown}");
     }
 }
