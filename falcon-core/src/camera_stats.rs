@@ -103,7 +103,8 @@ pub struct CameraSnapshot {
     /// From handing a frame's regions to inference to its detections;
     /// `None` when nothing was inferred in the last minute.
     pub inference_latency: Option<LatencySummary>,
-    /// How often frames are analysed; `None` while no analyzer runs.
+    /// How often frames are analysed; `None` while no analyzer runs, or the
+    /// camera is excluded for its codec.
     pub analysis_rate: Option<AnalysisRate>,
 }
 
@@ -223,8 +224,8 @@ impl CameraMeter {
         push_sample(&mut self.state.lock().inferences, Instant::now(), latency);
     }
 
-    /// Frames are analysed at `rate` from now on; `None` once the analyzer
-    /// stopped.
+    /// Frames are analysed at `rate` from now on; `None` while the camera is
+    /// excluded for its codec and once the analyzer stopped.
     pub fn analysis_rate(&self, rate: Option<AnalysisRate>) {
         self.state.lock().analysis_rate = rate;
     }

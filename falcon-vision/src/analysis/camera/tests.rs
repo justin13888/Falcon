@@ -1449,6 +1449,8 @@ struct LiveCamera {
     meter: Arc<CameraMeter>,
     metrics: Arc<SeriesRecorder>,
     feed: AnalysisFeed,
+    /// What the stream is said to be coded in.
+    codec: KeyframeCodec,
     keyframe: Bytes,
     started: Instant,
     cancel: CancellationToken,
@@ -1514,6 +1516,7 @@ impl LiveCamera {
             meter,
             metrics,
             feed,
+            codec: KeyframeCodec::H264,
             keyframe: Bytes::from(moving_square_stream(160, 160, 1, 24, |_| None).remove(0)),
             started: Instant::now(),
             cancel,
@@ -1537,7 +1540,7 @@ impl LiveCamera {
                 self.metrics.rates()
             );
             self.feed.push(AnalysisAccessUnit {
-                codec: KeyframeCodec::H264,
+                codec: self.codec,
                 payload: self.keyframe.clone(),
                 pts: self.started.elapsed(),
                 keyframe: true,
@@ -1628,5 +1631,50 @@ fn stopping_while_shed_leaves_nothing_behind() {
         assert_eq!(camera.metered(), None);
         assert_eq!(camera.metrics.rate(), Some(0.0));
         assert_eq!(camera.metrics.steps(), Some(0.0));
+    });
+}
+
+/// A camera whose stream analysis cannot decode is not analysed, so it has
+/// no rate, though its analyzer runs.
+#[test]
+fn a_camera_excluded_for_its_codec_has_no_rate() {
+    with_live_camera(Duration::ZERO, async |mut camera| {
+        camera.codec = KeyframeCodec::H265;
+        camera
+            .stream_until(|c| c.signal.is_degraded() && c.metered().is_none())
+            .await;
+        assert_eq!(camera.metrics.rate(), Some(0.0));
+        assert_eq!(camera.metrics.steps(), Some(0.0));
+        camera.stop().await;
+    });
+}
+
+/// A camera excluded while its rate is lowered reads no rate for as long as
+/// it is excluded, even as the lowered rate is restored behind it, and reads
+/// one again once its stream is H.264.
+#[test]
+fn an_excluded_camera_has_a_rate_again_once_its_stream_is_h264() {
+    with_live_camera(Duration::from_millis(400), async |mut camera| {
+        camera.stream_until(|c| c.metrics.steps() > Some(0.0)).await;
+        camera.codec = KeyframeCodec::H265;
+        camera.stream_until(|c| c.metered().is_none()).await;
+        *camera.detector.delay.lock() = Duration::ZERO;
+
+        // A step is restored after two prompt windows of 500 ms.
+        let reported = camera.metrics.rates().len();
+        let excluded = Instant::now();
+        camera
+            .stream_until(|_| excluded.elapsed() > Duration::from_millis(2500))
+            .await;
+        assert_eq!(camera.metered(), None);
+        assert_eq!(camera.metrics.rates().len(), reported);
+        assert_eq!(camera.metrics.rate(), Some(0.0));
+
+        camera.codec = KeyframeCodec::H264;
+        camera
+            .stream_until(|c| c.metered() == Some((16.0, 0)))
+            .await;
+        assert_eq!(camera.metrics.rate(), Some(16.0));
+        camera.stop().await;
     });
 }

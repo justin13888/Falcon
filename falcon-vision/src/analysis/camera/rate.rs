@@ -30,7 +30,10 @@ impl CameraAnalyzer {
         let rate = state.shedder.rate();
         let fps = rate.fps;
         state.sampler.set_fps(fps);
-        self.report_rate(Some(rate));
+        // An excluded camera is analysed at no rate, whatever is judged here.
+        if !state.codec_excluded {
+            self.report_rate(Some(rate));
+        }
         let configured = self.config.analysis_fps;
         if rate.shed_steps == 0 {
             info!(camera_id = %self.camera_id, fps, "analysis rate restored");
@@ -51,7 +54,8 @@ impl CameraAnalyzer {
         }
     }
 
-    /// `None` once the analyzer stopped, which the gauges read as 0.
+    /// `None` while the camera is excluded for its codec and once the
+    /// analyzer stopped, which the gauges read as 0.
     pub(super) fn report_rate(&self, rate: Option<AnalysisRate>) {
         if let Some(meter) = &self.meter {
             meter.analysis_rate(rate);
