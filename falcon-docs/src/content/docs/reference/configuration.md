@@ -37,10 +37,14 @@ then environment variables.
 | --- | --- | --- |
 | `bind` | `"0.0.0.0:3000"` | address of the API, streams and web app |
 | `ops_bind` | `"0.0.0.0:9464"` | address of metrics and probes. No authentication: keep it private |
-| `public_origin` | `http://{bind}` | the address users open. Playlist URLs are built from it |
+| `public_origin` | see below | the address users open, such as `https://falcon.example.com`. Playlist URLs are built from it |
 | `cors_allow_origins` | `[]` | other origins that may call the API |
 | `enable_ui` | `true` | serve the web app at `/ui` |
 | `trusted_proxies` | `[]` | CIDRs whose `X-Forwarded-For` is believed ([why](../operations/reverse-proxy.md#client-addresses)) |
+
+**Set `public_origin`.** Without it the server starts only when `bind` names one
+address, such as `127.0.0.1:3000`, and uses `http://{bind}`. The default `bind`
+is every address, which no browser can open.
 
 ## `[observability]`
 
@@ -104,7 +108,7 @@ A store is one of:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | `sqlite:` for one server, `postgres://user:password@host/db` for one or more |
+| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | `sqlite:` for one server, in a directory that exists; `postgres://user:password@host/db` for one or more |
 | `max_connections` | `16` | 1 to 256 |
 | `auto_migrate` | `true` | migrate at startup; else run `falcon migrate` |
 | `wal_autocheckpoint_pages` | `1000` | SQLite: lower restarts faster after a crash, higher spares flash. `0` turns it off |

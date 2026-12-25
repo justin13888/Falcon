@@ -15,7 +15,7 @@ channels and notifications.
 | --- | --- |
 | Triggers | a review item, or one of the [faults](#faults) |
 | Filters | cameras, groups, labels, zones, severities; empty means any |
-| Arming modes | when it applies |
+| Arming modes | when it applies to review items, and to faults only with `faults_follow_arming` |
 | Cooldown | no second notification of the same kind about the same camera within it |
 | Quiet hours | recorded and sent to webhooks, but not pushed |
 
@@ -23,9 +23,12 @@ You get at most one notification for each review item or fault, from your
 oldest matching rule.
 
 **Arming** is one mode for the household: `home`, `away` or `off`, set by hand
-or by a weekly schedule. A new install is `away`. `off` silences review items,
-not faults. Times are at a fixed UTC offset: change the offset when daylight
-saving time does.
+or by a weekly schedule. A new install is `away`. `off` silences review items.
+Faults come through in every mode, unless the rule sets `faults_follow_arming`:
+then only in its arming modes, and never in `off`.
+
+Times are at a fixed UTC offset: change the offset when daylight saving time
+does.
 
 ## Faults
 

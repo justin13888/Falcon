@@ -13,8 +13,9 @@ renders an Ingress or a Gateway API route.
    URLs from it.
 2. **Not buffer.** The event stream and low-latency playlists are answered
    piece by piece. Turn response buffering off.
-3. **Wait long enough**: playlist requests are held for up to 6 s, the event
-   stream sends something every 15 s, and talk-back takes as long as the sound.
+3. **Wait long enough**: playlist requests are held for up to 15 s, the first of a
+   stream that has to start longest; the event stream sends something every
+   15 s; talk-back takes as long as the sound. Allow 30 s or more.
 4. **Add no caching and no CORS headers.** Falcon sends its own
    (`server.cors_allow_origins`).
 5. **Not expose port 9464**, which has metrics and probes and no

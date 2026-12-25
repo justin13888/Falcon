@@ -11,8 +11,7 @@ falcon models fetch --model scrfd-500m --model arcface-mbf
 ```
 
 Each download is checked against a digest built into Falcon. Files go to
-`models/`, or `--dir`; in the container that is `/app/models`, which you mount.
-Restart the server afterwards.
+`models/`, or `--dir`. Restart the server afterwards.
 
 | For | Names | License | In the image |
 | --- | --- | --- | --- |
@@ -26,6 +25,17 @@ Restart the server afterwards.
 - **A missing model** turns its feature off, with a warning in the log.
 - **A model that does not match its `*_sha256` setting** stops the server. Set
   the digests in production.
+
+## In a container
+
+The image has the object detector in `/app/models`. To keep other models, mount
+a volume there. **The volume hides the detector**, and without it object
+detection is off, so fetch it into the volume as well:
+
+```bash
+falcon models fetch --dir /app/models                    # the object detector
+falcon models fetch --dir /app/models --model scrfd-500m --model arcface-mbf
+```
 
 The faster 8-bit object detector is
 [not published yet](https://github.com/justin13888/Falcon/issues/116).

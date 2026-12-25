@@ -64,7 +64,7 @@ Every value is described in the chart's `values.yaml`.
 | `publicOrigin` | the address users open, such as `https://falcon.example.com` |
 | `trustedProxies` | CIDRs your ingress controller connects from; without them logs name the controller as every client |
 | `ingress`, `httpRoute` | one of the two; [buffering and timeouts](../operations/reverse-proxy.md) are your controller's annotations |
-| `extraVolumes`, `extraVolumeMounts` | mount more [models](../reference/models.md) at `/app/models` |
+| `extraVolumes`, `extraVolumeMounts` | a volume at `/app/models` for more [models](../reference/models.md#in-a-container). **It hides the object detector in the image**: fetch that one into it too |
 
 The chart sets `server.bind`, `server.ops_bind`, `server.public_origin`,
 `server.trusted_proxies`, `cluster.replicas`, `cluster.advertise_host`,

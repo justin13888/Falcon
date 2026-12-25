@@ -63,5 +63,9 @@ Multicast does not cross subnets: use `--target` for a camera on another one.
 
 ## Exit status
 
-`0` done, `1` failed, `2` wrong arguments. `camera doctor` exits with `0`
-pass, `3` warnings, `2` failed checks, `1` could not run.
+`0` done, `1` failed, `2` wrong arguments. Two commands differ:
+
+| Command | `0` | `1` | `2` | `3` |
+| --- | --- | --- | --- | --- |
+| `camera doctor` | passed | could not run | a check failed, or wrong arguments | warnings |
+| `healthcheck` | the server is live | bad `--url` or configuration | the probe failed, or wrong arguments | |

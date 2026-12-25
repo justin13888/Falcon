@@ -23,7 +23,9 @@ docker build -t falcon:dev -f deploy/Dockerfile .
 Or run from source (latest stable toolchain, selected by `rust-toolchain.toml`):
 
 ```bash
-# generate the at-rest encryption master key once
+mkdir -p data   # the database and the footage
+export FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:3000
+# generate the at-rest encryption master key once, and keep it
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
 cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
 ```

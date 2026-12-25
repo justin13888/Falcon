@@ -20,6 +20,8 @@ and mise pins every other tool.
 ## Run it
 
 ```bash
+mkdir -p data           # the database and the footage; ignored by git
+export FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:3000
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
 cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
 ```
