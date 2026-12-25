@@ -109,6 +109,20 @@ fn every_module_is_within_the_bound() {
 }
 
 #[test]
+fn the_walk_skips_build_output_and_what_is_gone() {
+    let checkout = tempfile::tempdir().unwrap();
+    let root = checkout.path();
+    for dir in ["a/src", "site/dist", "target", "ui/node_modules", ".git"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("b.rs"), "").unwrap();
+    }
+    let mut found = Vec::new();
+    modules(root, root, &mut found);
+    modules(root, &root.join("gone"), &mut found);
+    assert_eq!(found, [PathBuf::from("a/src/b.rs")]);
+}
+
+#[test]
 fn inline_test_modules_are_not_counted() {
     let source = "\
 use a::b;
