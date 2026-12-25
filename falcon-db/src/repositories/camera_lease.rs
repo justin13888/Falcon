@@ -224,7 +224,10 @@ impl CameraLeaseRepo for SqlxCameraLeaseRepo {
             .await?;
             // Locked in id order, as `acquire` does, so neither ever waits
             // for the other while holding what it wants. An UPDATE alone
-            // locks rows in whatever order it finds them.
+            // locks rows in whatever order it finds them. `locked` counts
+            // them, so it reads the clock once every lock is held: a lease
+            // that ended during the wait is lost, whichever row the UPDATE
+            // comes to first.
             let held = sqlx::query_scalar(concat!(
                 "WITH mine AS MATERIALIZED (
                      SELECT camera_id FROM camera_leases
@@ -232,13 +235,16 @@ impl CameraLeaseRepo for SqlxCameraLeaseRepo {
                 now!(),
                 " ORDER BY camera_id",
                 for_update!(),
-                ")
+                "), locked AS MATERIALIZED (
+                     SELECT COUNT(*) AS leases, ",
+                now!(),
+                " AS at FROM mine
+                 )
                  UPDATE camera_leases SET expires_at = $1 + ",
                 now!(),
                 " WHERE camera_id IN (SELECT camera_id FROM mine)
-                 AND holder = $2 AND expires_at > ",
-                now!(),
-                " RETURNING camera_id"
+                 AND holder = $2 AND expires_at > (SELECT at FROM locked)
+                 RETURNING camera_id"
             ))
             .bind(millis(ttl))
             .bind(&id)
