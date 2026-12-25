@@ -86,8 +86,8 @@ pub struct PlateStack {
 }
 
 impl PlateStack {
-    /// Clones share one [`Pace`], so hand clones of one stack to every
-    /// camera.
+    /// Clones share the limit on what plate reading costs, so hand clones of
+    /// one stack to every camera.
     #[must_use]
     pub fn new(reader: Arc<dyn PlateReader>, rules: PlateRules) -> Self {
         Self {
