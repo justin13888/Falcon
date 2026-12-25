@@ -1,0 +1,35 @@
+amends "Adr.pkl"
+
+id = 84
+title = "Modules of at most 400 lines, held by a test"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "`CLAUDE.md` bounds a module at about 400 lines excluding tests, but nothing checked it, and 53 modules had outgrown it, the largest at 2,093 lines."
+  "A bound with no exact number cannot be checked, and one that is not checked is noticed only once a module is expensive to split."
+}
+decision {
+  "A module has at most 400 lines. Blank lines and comments count; inline `#[cfg(test)]` modules do not."
+  "Files that are tests throughout are not bounded: `tests.rs`, `*_tests.rs` and anything under a `tests` directory."
+  "`falcon-server/tests/module_bound.rs` measures every Rust file in the repository, so `mise run test` and `mise run check` fail on a module over the bound."
+  "A module that is better whole is named in that test's exceptions with its reason. An exception that no longer applies fails the test too."
+  "A module is split into private child modules by concern, and the parent re-exports their public items, so a split changes no caller."
+}
+consequences {
+  "The change that takes a module over the bound splits it, or says why not."
+  "A trait implementation cannot be divided between files, so a long one moves some method bodies into functions beside it."
+  "A log line from a split module names the child as its target. A filter on the parent still matches it."
+}
+alternatives {
+  new {
+    option = "Allow a margin over 400 lines"
+    rejectedBecause =
+      "The margin becomes the bound, and six modules within a few lines of it would stay as they are."
+  }
+  new {
+    option = "Clippy's `too_many_lines`"
+    rejectedBecause = "It measures functions, not modules, and no lint measures a file."
+  }
+}
+issues { 87 }
+tags { "code"; "tests" }
