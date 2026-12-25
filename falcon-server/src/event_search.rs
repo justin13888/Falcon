@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use falcon_api::{EventMatch, EventQuery, EventSearcher};
-use falcon_core::{CameraId, PortError, StillId, StillStore};
+use falcon_core::{CameraId, GracefulShutdown, PortError, StillId, StillStore};
 use falcon_db::{
     EmbeddingFilter, EmbeddingRepo, Repositories, StillEmbedding, StillRepo, decode_embedding,
     encode_embedding,
@@ -18,7 +18,10 @@ use falcon_db::{
 use falcon_storage::{EncryptionError, Envelope, KeyScope};
 use falcon_vision::ClipEmbedder;
 use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
 use tracing::warn;
+
+use crate::cluster::Cluster;
 
 /// Embeddings a search reads at a time.
 const PAGE: u32 = 512;
@@ -37,7 +40,24 @@ pub(crate) struct EventSearch {
 }
 
 impl EventSearch {
-    pub(crate) fn new(
+    /// Search over `repos`, and the worker that embeds what it searches
+    /// until `shutdown`, while `cluster` has this server lead. Together, so
+    /// there is no search whose thumbnails nothing embeds.
+    pub(crate) fn start(
+        clip: Arc<dyn ClipEmbedder>,
+        repos: &Repositories,
+        stills: Arc<dyn StillStore>,
+        envelope: Arc<Envelope>,
+        seal: bool,
+        cluster: &Arc<Cluster>,
+        shutdown: &GracefulShutdown,
+    ) -> (Arc<Self>, JoinHandle<()>) {
+        let search = Self::new(clip, repos, stills, envelope, seal);
+        let worker = search.spawn_worker(cluster, shutdown);
+        (search, worker)
+    }
+
+    fn new(
         clip: Arc<dyn ClipEmbedder>,
         repos: &Repositories,
         stills: Arc<dyn StillStore>,

@@ -267,11 +267,12 @@ impl Generation {
         handles.push(face_memory.spawn_sweep(scope));
         let event_search = clip.map(|clip| {
             let seal = config.storage.encryption.enabled;
-            EventSearch::new(clip, repos, stills.clone(), envelope, seal)
+            let stills = stills.clone();
+            let (search, worker) =
+                EventSearch::start(clip, repos, stills, envelope, seal, cluster, scope);
+            handles.push(worker);
+            search
         });
-        if let Some(search) = &event_search {
-            handles.push(search.spawn_worker(cluster, scope));
-        }
 
         // Cameras: the reconciler starts every stored camera this server owns. One that
         // cannot be built is marked unhealthy and does not hold up boot.

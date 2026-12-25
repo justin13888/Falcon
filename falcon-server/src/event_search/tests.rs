@@ -1,19 +1,22 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use falcon_core::{StillKind, StillRow};
-use falcon_db::ThumbnailCursor;
+use falcon_core::{GracefulShutdown, ReplicaId, StillKind, StillRow};
+use falcon_db::{MockEmbeddingRepo, ThumbnailCursor};
 use falcon_storage::MemoryDekStore;
 use falcon_vision::CvError;
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use testkit::{TestInfra, envelope_over};
+use tokio::time::Instant;
 
-use super::worker::Retries;
+use super::worker::{REST, Retries};
 use super::*;
+use crate::cluster::Cluster;
 use crate::stills::MediaStills;
 
 /// Places a picture or a text by its words: one axis for each it knows. A
@@ -304,4 +307,132 @@ async fn a_thumbnail_deleted_meanwhile_is_forgotten() {
     let outcome = search.embed(&still).await.unwrap();
     assert_eq!(outcome, super::worker::Outcome::Gone);
     assert!(rig.stored("a").await.is_empty());
+}
+
+/// Of two servers on one database only the one that leads embeds, and
+/// starting search is all it takes.
+#[tokio::test]
+async fn only_the_leading_server_embeds() {
+    let rig = Rig::new().await;
+    let still = rig.thumbnail(CameraId::new(), 0, Some("person")).await.id;
+    let member = || {
+        let leases = rig.infra.repos.camera_leases.clone();
+        Cluster::shared(leases, ReplicaId::new(), None, Duration::from_secs(60))
+    };
+    let (a, b) = (member(), member());
+    a.beat_now().await;
+    b.beat_now().await;
+    a.beat_now().await;
+    let (leading, other) = if a.share().leads { (a, b) } else { (b, a) };
+    assert!(leading.share().leads && !other.share().leads);
+
+    let shutdown = GracefulShutdown::new();
+    let start = |clip: &Arc<WordClip>, cluster| {
+        EventSearch::start(
+            clip.clone(),
+            &rig.infra.repos,
+            rig.stills.clone(),
+            rig.envelope.clone(),
+            false,
+            cluster,
+            &shutdown,
+        )
+    };
+    let (idle, busy) = (WordClip::new("a"), WordClip::new("a"));
+    let (_, resting) = start(&idle, &other);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(idle.seen.lock().is_empty(), "it does not lead");
+
+    let (search, working) = start(&busy, &leading);
+    while rig.stored("a").await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(found(&search, &query("person")).await, [still]);
+    assert_eq!(*busy.seen.lock(), ["person"]);
+    shutdown.trigger();
+    resting.await.unwrap();
+    working.await.unwrap();
+    assert!(idle.seen.lock().is_empty(), "it never led");
+}
+
+/// Every picture is one byte: the size its row states.
+struct SizeStills;
+
+#[async_trait]
+impl StillStore for SizeStills {
+    async fn put(&self, _: &StillRow, _: Bytes) -> Result<(), PortError> {
+        Ok(())
+    }
+    async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError> {
+        let size = u8::try_from(still.size_bytes).unwrap();
+        Ok(Some(Bytes::from(vec![size])))
+    }
+}
+
+/// Takes as many seconds over a picture as its one byte says, and notes
+/// when it began.
+#[derive(Default)]
+struct SlowClip {
+    began: Mutex<Vec<Instant>>,
+}
+
+#[async_trait]
+impl ClipEmbedder for SlowClip {
+    async fn embed_image(&self, file: Bytes) -> Result<Vec<f32>, CvError> {
+        self.began.lock().push(Instant::now());
+        tokio::time::sleep(Duration::from_secs(file[0].into())).await;
+        Ok(place("person"))
+    }
+    async fn embed_text(&self, text: &str) -> Result<Vec<f32>, CvError> {
+        Ok(place(text))
+    }
+    fn model_id(&self) -> &str {
+        "slow"
+    }
+}
+
+/// adr/0081's quarter of a core: after each thumbnail the worker rests
+/// three times as long as that one took.
+#[tokio::test]
+async fn each_thumbnail_is_followed_by_a_rest() {
+    assert_eq!(REST, 3);
+    let rig = Rig::new().await;
+    let camera = CameraId::new();
+    let mut due = Vec::new();
+    for (minutes, seconds) in [(0, 2), (1, 5), (2, 1)] {
+        let still = rig.thumbnail(camera, minutes, None).await;
+        due.push(StillRow {
+            size_bytes: seconds,
+            ..still
+        });
+    }
+    // Nothing real is waited for, so paused time passes only in sleeps.
+    let mut embeddings = MockEmbeddingRepo::new();
+    embeddings
+        .expect_list_missing()
+        .returning(move |_, _, _| Ok(due.clone()));
+    embeddings.expect_put().returning(|_, _, _| Ok(true));
+    let clip = Arc::new(SlowClip::default());
+    let search = EventSearch {
+        clip: clip.clone(),
+        embeddings: Arc::new(embeddings),
+        rows: rig.infra.repos.stills.clone(),
+        stills: Arc::new(SizeStills),
+        envelope: rig.envelope.clone(),
+        seal: false,
+        turn: Semaphore::new(1),
+    };
+
+    tokio::time::pause();
+    let started = Instant::now();
+    let tried = search.embed_page(&mut Retries::default()).await.unwrap();
+    assert_eq!(tried, 3);
+    let began: Vec<u64> = clip
+        .began
+        .lock()
+        .iter()
+        .map(|at| at.duration_since(started).as_secs())
+        .collect();
+    assert_eq!(began, [0, 8, 28]);
+    assert_eq!(started.elapsed().as_secs(), 32);
 }

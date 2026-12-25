@@ -22,7 +22,7 @@ const POLL: Duration = Duration::from_secs(15);
 const PAGE: u32 = 32;
 /// The worker rests this many times as long as it worked, so it uses at most
 /// a quarter of one core (adr/0081).
-const REST: u32 = 3;
+pub(super) const REST: u32 = 3;
 /// How long one that failed waits, doubled at every failure up to the most.
 const RETRY_FIRST: Duration = Duration::from_secs(10);
 const RETRY_MOST: Duration = Duration::from_secs(60 * 60);
@@ -68,7 +68,7 @@ impl Retries {
 
 impl EventSearch {
     /// Embed what has no embedding by this model, until shutdown.
-    pub(crate) fn spawn_worker(
+    pub(super) fn spawn_worker(
         self: &Arc<Self>,
         cluster: &Arc<Cluster>,
         shutdown: &GracefulShutdown,
