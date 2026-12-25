@@ -109,7 +109,7 @@ impl SqlxEmbeddingRepo {
 }
 
 /// End a query over `stills s` with one page of the walk.
-fn push_page<DB>(q: &mut QueryBuilder<DB>, after: Option<ThumbnailCursor>, limit: u32)
+pub(super) fn push_page<DB>(q: &mut QueryBuilder<DB>, after: Option<ThumbnailCursor>, limit: u32)
 where
     DB: Database,
     String: for<'t> Encode<'t, DB> + Type<DB>,
