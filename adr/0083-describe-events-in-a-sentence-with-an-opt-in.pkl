@@ -1,0 +1,71 @@
+amends "Adr.pkl"
+
+id = 83
+title = "Describe events in a sentence with an opt-in SmolVLM model"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "A review item says \"person\". What the person did takes opening the picture, and a list of thirty items takes thirty looks."
+  "Surveillance pictures must not leave the server for another company's model, and analysis runs on the CPU beside recording (ADR 0011)."
+  "Small models that put a picture into words exist with open licenses. They are often wrong, and more so on dark or small pictures."
+  "What such a model writes reads like a statement of fact, and may name or judge a person."
+}
+decision {
+  "`descriptions.enabled`, off by default, writes one English sentence for each review item, from its thumbnail (ADR 0065). It is experimental, and the settings, API and web app say so or that the text may be wrong."
+  "The model is SmolVLM-256M-Instruct by Hugging Face, in the 8-bit ONNX files they publish: `smolvlm-vision`, `smolvlm-embeddings`, `smolvlm-decoder` and `smolvlm-vocabulary`, 261 MB, pinned by commit. They are not bundled and are fetched by name."
+  "Its license, Apache-2.0, is one the AGPL accepts. It runs on the ONNX Runtime the image ships, 1.23.2, with nothing added."
+  "Accepted at 1.3 s on one thread of a Ryzen 9 7900X for a description and a peak of 680 MB of memory, measured by `falcon-vision/examples/describe_picture.rs` on 24 pictures."
+  "Nobody is named. The model is given the picture and nothing Falcon knows of it, no face match, plate or camera name. It can only write lowercase words and the marks of a sentence, so capitals, digits and quoted text cannot be copied off a sign or a jersey."
+  "The model is asked one fixed question, its answer is begun for it, and the likeliest token is always taken. One sentence is kept, of 40 tokens at most, so the same picture on the same machine gets the same text."
+  "One worker describes what has no description, newest first, on one thread, and rests three times as long as each took: at most a quarter of a core. It is the worker of ADR 0081, made to serve both, and with several servers only the leader's runs."
+  "`description` on a review item is the text, for whoever may see the camera. Events, alerts and logs do not carry it."
+  "It is sealed under the camera's data key whenever footage is, and deleted with the thumbnail it was made from."
+}
+consequences {
+  "Of 24 crops of everyday photos from COCO, framed as Falcon frames a thumbnail, 22 were described by what they show, some with a wrong detail. Made dark and 96 pixels wide, 10 were: no vehicle was recognised, and many were called a person."
+  "So a description is a hint for a person who looks at the picture. It is never evidence, never searched and never raises an alert."
+  "Two 8-bit runs whose pictures differ by a rounding error can differ in words. Falcon is held to a second implementation of the model on the same pixels, not to a right answer."
+  "A name can still be written in lowercase: in a trial the FP32 files read one off a jersey. \"Man\", \"woman\" and \"boy\" are guesses from looks."
+  "While it is on, the models stay loaded. With search on as well, the two workers use up to half a core together."
+  "A processor older than the one measured takes longer for each, and so gets through fewer events a day. The share of the CPU stays the same."
+  "Turning it off keeps the descriptions there are until their thumbnails go, and another model describes only events that have none."
+}
+alternatives {
+  new {
+    option = "A hosted model, or an address of the operator's own model server"
+    rejectedBecause =
+      "The first sends pictures of people to another company. The second is a second service to run and secure, and can be added beside this one when somebody needs a larger model."
+  }
+  new {
+    option = "The FP32 files"
+    rejectedBecause =
+      "On the same pictures they were not clearly better, took twice as long, 2.5 s, and 1.5 GB of memory."
+  }
+  new {
+    option = "The FP16 files"
+    rejectedBecause =
+      "The picture encoder does not load in ONNX Runtime 1.23.2, the version the image ships, and the CPU computes in FP32 all the same."
+  }
+  new {
+    option = "A larger model"
+    rejectedBecause =
+      "The smallest one was tried first and passed the checks of license, runtime and CPU time. A larger one costs more of the CPU that recording needs, and was not tried."
+  }
+  new {
+    option = "Let the model write anything and take names out afterwards"
+    rejectedBecause =
+      "Which word is a name cannot be told reliably. What cannot be written need not be found."
+  }
+  new {
+    option = "Give the model the labels, zones and people Falcon knows"
+    rejectedBecause =
+      "It would repeat them as if it had seen them, and put names from face recognition into free text."
+  }
+  new {
+    option = "Send the description with the event and its alerts"
+    rejectedBecause =
+      "It comes seconds to hours after the event, and the journal and other services would keep it after the footage is gone."
+  }
+}
+issues { 66 }
+tags { "vision"; "database"; "api"; "models" }
