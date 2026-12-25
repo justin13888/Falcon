@@ -194,6 +194,45 @@ fn a_url_with_an_at_sign_after_its_authority_is_redacted_whole() {
     }
 }
 
+/// Without the `@` that closes the userinfo, a password stands where the port
+/// would, so whatever is there and is not a port shows nothing of the URL.
+#[test]
+fn a_url_whose_port_is_not_a_port_is_redacted_whole() {
+    for url in [
+        "postgres://user:s3cret",
+        "postgres://user:s3cret/falcon",
+        "postgres://user:s3cret:5432/falcon",
+        "postgres://user:s3cret?sslmode=require",
+        "postgres://user:s3 cret/falcon",
+        "postgres://user:+5432",
+        "postgres://user:99999",
+        "postgres://[user:s3cret]",
+        "postgres://[user]:s3cret",
+        "postgres://user:s3cret connect_timeout=5",
+        "postgresql://user:s3cret",
+        "mysql://user:s3cret",
+    ] {
+        assert_eq!(sanitize_url(url), "<redacted>", "{url}");
+    }
+}
+
+/// A port, an IPv6 host and a SQLite path hold a `:` that starts no password,
+/// so the URL is still shown.
+#[test]
+fn a_colon_that_starts_no_password_is_shown() {
+    for url in [
+        "postgres://db:5432/falcon",
+        "postgres://db:/falcon",
+        "postgres://[::1]/falcon",
+        "postgres://[::1]:5432/falcon",
+        "postgres://db:5432 application_name=a:b",
+        "sqlite://:memory:",
+        "sqlite://a:b/falcon.sqlite",
+    ] {
+        assert_eq!(sanitize_url(url), url);
+    }
+}
+
 /// A pair written after a URL is not part of its host or path: a password
 /// there is dropped as it is from a keyword/value string.
 #[test]
@@ -246,6 +285,16 @@ proptest! {
         let url = format!("postgres://user:{prefix}S3CRET{suffix}@db/falcon");
         let shown = sanitize_url(&url);
         prop_assert!(!shown.contains("S3CRET"), "{url} -> {shown}");
+    }
+
+    /// A password that is not a port is not shown when the URL has no `@`.
+    #[test]
+    fn no_url_without_an_at_sign_shows_its_password(
+        password in "[a-z:?#= ]{0,6}S3CRET[a-z0-9:/?#= ]{0,6}",
+        path in "(/falcon)?",
+    ) {
+        let url = format!("postgres://user:x{password}{path}");
+        prop_assert_eq!(sanitize_url(&url), "<redacted>", "{}", url);
     }
 
     /// Wherever a password pair sits among the pairs after a URL, and
