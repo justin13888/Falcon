@@ -340,6 +340,25 @@ export class FakeApi {
   identities: Schemas["FaceIdentity"][] = [
     { id: id(40), name: "Carol", created_at: ago(9e5), updated_at: ago(9e5) },
   ];
+  detections: Schemas["Detection"][] = [
+    {
+      id: id(80),
+      camera_id: FRONT,
+      occurred_at: ago(300),
+      label: "person",
+      confidence: 0.9,
+      bbox: [0, 0, 1, 1],
+    },
+    {
+      id: id(81),
+      camera_id: FRONT,
+      occurred_at: ago(400),
+      label: "license_plate",
+      confidence: 0.95,
+      bbox: [0, 0, 1, 1],
+      plate: "AB12CDE",
+    },
+  ];
   matches: Schemas["FaceMatch"][] = [
     {
       id: id(43),
@@ -883,28 +902,7 @@ export class FakeApi {
     ],
     ["DELETE /api/camera-groups/*", ({ ids }) => this.#remove(this.groups, ids[0])],
 
-    [
-      "GET /api/detections",
-      () => [
-        {
-          id: id(80),
-          camera_id: FRONT,
-          occurred_at: ago(300),
-          label: "person",
-          confidence: 0.9,
-          bbox: [0, 0, 1, 1],
-        },
-        {
-          id: id(81),
-          camera_id: FRONT,
-          occurred_at: ago(400),
-          label: "license_plate",
-          confidence: 0.95,
-          bbox: [0, 0, 1, 1],
-          plate: "AB12CDE",
-        },
-      ],
-    ],
+    ["GET /api/detections", () => this.detections],
     ["GET /api/audio-events", () => []],
     ["GET /api/stills", (call) => this.#stills(call)],
     ["GET /api/stills/*/image", () => new Raw("image/jpeg", JPEG)],
