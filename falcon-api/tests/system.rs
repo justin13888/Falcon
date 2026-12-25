@@ -674,9 +674,12 @@ async fn storage_health_reports_disks_and_their_forecast() {
     assert_eq!(health["disk_forecast"]["outcome"], "full");
     h.client.assert_conformance();
 
-    // Footage goes to object storage; the disks hold copies only.
+    // Footage goes to object storage; the disks are fallbacks or replicas,
+    // on which eviction keeps no room free.
     let h = harness(1, None).await;
     let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    assert_eq!(health["disks"].as_array().unwrap().len(), 2);
+    assert!(health["min_free_bytes"].is_null());
     assert!(health["disk_forecast"].is_null());
     h.client.assert_conformance();
 }
