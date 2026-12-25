@@ -220,6 +220,22 @@ test("review: marks outlast news of an item, which says nothing of them", async 
   await expect(page.getByRole("heading", { name: "bird, cat" })).toBeVisible();
 });
 
+test("review: a description is shown as a guess, and stays when its item changes", async ({
+  page,
+  api,
+}) => {
+  const going = reviewItem({ ended_at: null });
+  api.review = [{ item: { ...going, description: "A person holding a parcel." } }];
+  await page.goto("/ui/review");
+  const text = page.getByText("A person holding a parcel. (described by a model, may be wrong)");
+  await expect(text).toBeVisible();
+  await expect.poll(() => api.listening).toBe(true);
+  api.emit({ kind: "review_item", ...going, labels: ["person", "dog"] });
+  await expect(page.getByRole("heading", { name: "person, dog" })).toBeVisible();
+  await expect(text).toBeVisible();
+  await settled(page);
+});
+
 test("review: an item's picture is shown once it is stored", async ({ page, api }) => {
   const going = reviewItem({ ended_at: null });
   api.review = [{ item: going }];
@@ -636,6 +652,8 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   await page.getByLabel("min confidence", { exact: true }).fill("0.8");
   await expect(page.getByRole("heading", { name: "Search in words" })).toBeVisible();
   await page.getByLabel("text model path").fill("models/other-text.onnx");
+  await expect(page.getByRole("heading", { name: /^Descriptions of events/ })).toBeVisible();
+  await page.getByLabel("vision model path").fill("models/other-vision.onnx");
   await settled(page);
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Saved and running.")).toBeVisible();
@@ -644,6 +662,7 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   expect(api.settings.audio.trigger_classes).toEqual(["alarm", "speech"]);
   expect(api.settings.plates.min_confidence).toBe(0.8);
   expect(api.settings.search.text_model_path).toBe("models/other-text.onnx");
+  expect(api.settings.descriptions.vision_model_path).toBe("models/other-vision.onnx");
 
   api.settings.revision++;
   await page.getByRole("button", { name: "Save settings" }).click();

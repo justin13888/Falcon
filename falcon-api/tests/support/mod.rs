@@ -22,7 +22,7 @@ use falcon_api::{
     EventSearcher, JournalFeed, NoCameraCheck, NoDiscovery, NoopCameraLifecycle, SettingsLifecycle,
     SnapshotSource, StorageDisks, Talkback, TokenVerifier, secret_digest,
 };
-use falcon_core::{CameraId, PortError, SessionId, StillRow, StillStore, UserId};
+use falcon_core::{CameraId, PortError, ReviewItemId, SessionId, StillRow, StillStore, UserId};
 use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
 use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
@@ -85,6 +85,20 @@ impl StillStore for MemoryStills {
     }
     async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError> {
         Ok(self.0.lock().get(&still.storage_key).cloned())
+    }
+}
+
+/// Descriptions stored in the clear.
+struct PlainDescriptions(Arc<dyn falcon_db::DescriptionRepo>);
+
+#[async_trait::async_trait]
+impl falcon_core::EventDescriptions for PlainDescriptions {
+    async fn of(&self, items: &[ReviewItemId]) -> Result<HashMap<ReviewItemId, String>, PortError> {
+        let rows = self.0.for_items(items).await.map_err(PortError::new)?;
+        Ok(rows
+            .into_iter()
+            .map(|d| (d.review_item_id, String::from_utf8(d.description).unwrap()))
+            .collect())
     }
 }
 
@@ -176,6 +190,7 @@ impl Harness {
             stills: options.stills,
             snapshots: options.snapshots,
             talkback: options.talkback,
+            descriptions: Arc::new(PlainDescriptions(infra.repos.descriptions.clone())),
             event_search: options.event_search,
             disks: options.disks,
             shutdown: CancellationToken::new(),

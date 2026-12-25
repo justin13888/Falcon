@@ -148,7 +148,7 @@ where
 }
 
 /// Append ` AND column IN (...)` for `values`, which must not be empty.
-pub(super) fn push_any_of<DB>(
+pub(in crate::repositories) fn push_any_of<DB>(
     q: &mut QueryBuilder<DB>,
     column: &'static str,
     values: impl IntoIterator<Item = String>,

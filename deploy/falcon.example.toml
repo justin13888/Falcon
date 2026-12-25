@@ -2,15 +2,15 @@
 # can read its database (adr/0046). Override any field via `FALCON_*` env
 # vars, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 #
-# Cameras and the ingest, detection, face, plates, search and audio settings
-# live in the database: manage them through the API (/api/cameras,
+# Cameras and the ingest, detection, face, plates, search, descriptions and
+# audio settings live in the database: manage them through the API (/api/cameras,
 # /api/settings), or import a file such as deploy/cameras.example.toml with
 # `falcon config import`.
 #
 # ONNX models are files under models/ relative to the working directory
 # (/app/models in the image). The image ships the pinned object detector;
-# `falcon models fetch` installs it and, by name, the face, plate and search
-# models the image leaves out (deploy/models.manifest.toml, adr/0055).
+# `falcon models fetch` installs it and, by name, the face, plate, search
+# and description models the image leaves out (deploy/models.manifest.toml, adr/0055).
 
 [server]
 bind = "0.0.0.0:3000"

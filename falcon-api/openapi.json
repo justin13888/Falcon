@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.15.0"
+    "version": "0.16.0"
   },
   "paths": {
     "/api/cameras": {
@@ -36347,6 +36347,13 @@
             ],
             "format": "uuid"
           },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What its thumbnail shows, in an English sentence a model wrote. It is\na guess that may be wrong. Null until it is written, which may be long\nafter the item ended and happens only while descriptions are on.\nTurning them off keeps those there are. Always null on an event of\nthe stream."
+          },
           "acknowledged_at": {
             "type": [
               "string",
@@ -37365,6 +37372,62 @@
         ],
         "description": "Events searched in words, by a CLIP model that embeds their thumbnails.\nOff by default."
       },
+      "DescriptionSettings": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "vision_model_path": {
+            "type": "string",
+            "description": "The ONNX model that sees the picture. Another one describes only the\nevents that have no description."
+          },
+          "vision_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embeddings_model_path": {
+            "type": "string",
+            "description": "The ONNX model that turns tokens into the decoder's input."
+          },
+          "embeddings_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decoder_model_path": {
+            "type": "string",
+            "description": "The ONNX model that writes the sentence."
+          },
+          "decoder_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_path": {
+            "type": "string",
+            "description": "The vocabulary of the three."
+          },
+          "vocabulary_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "vision_model_path",
+          "embeddings_model_path",
+          "decoder_model_path",
+          "vocabulary_path"
+        ],
+        "description": "Events described in a sentence each, by a small model that runs on this\nserver. Experimental: it is often wrong about details, and about dark or\nsmall pictures. Off by default."
+      },
       "AudioSettings": {
         "properties": {
           "enabled": {
@@ -37456,6 +37519,9 @@
           "search": {
             "$ref": "#/components/schemas/SearchSettings"
           },
+          "descriptions": {
+            "$ref": "#/components/schemas/DescriptionSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -37468,6 +37534,7 @@
           "face",
           "plates",
           "search",
+          "descriptions",
           "audio"
         ],
         "description": "The runtime settings, with the revision a write must name."
@@ -37494,6 +37561,9 @@
           "search": {
             "$ref": "#/components/schemas/SearchSettings"
           },
+          "descriptions": {
+            "$ref": "#/components/schemas/DescriptionSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -37506,6 +37576,7 @@
           "face",
           "plates",
           "search",
+          "descriptions",
           "audio"
         ],
         "description": "A whole new settings document. It replaces the stored one only while\n`revision` is still the stored revision; otherwise the write is a 409."

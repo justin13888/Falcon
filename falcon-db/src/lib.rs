@@ -36,6 +36,7 @@ pub use repositories::{CameraLeaseRepo, ClusterView, SqlxCameraLeaseRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use repositories::{ChunkWriter, OpenChunk};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
+pub use repositories::{DescriptionRepo, SqlxDescriptionRepo, StillDescription};
 pub use repositories::{
     EmbeddingFilter, EmbeddingRepo, SqlxEmbeddingRepo, StillEmbedding, ThumbnailCursor,
 };

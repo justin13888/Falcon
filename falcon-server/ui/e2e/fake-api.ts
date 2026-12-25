@@ -219,6 +219,13 @@ const SETTINGS: Schemas["Settings"] = {
     text_model_path: "models/clip-text.onnx",
     vocabulary_path: "models/clip-vocabulary.txt",
   },
+  descriptions: {
+    enabled: false,
+    vision_model_path: "models/smolvlm-vision.onnx",
+    embeddings_model_path: "models/smolvlm-embeddings.onnx",
+    decoder_model_path: "models/smolvlm-decoder.onnx",
+    vocabulary_path: "models/smolvlm-vocabulary.json",
+  },
   audio: {
     enabled: false,
     model_path: "models/audio.onnx",

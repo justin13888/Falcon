@@ -22,7 +22,7 @@ pub enum ConfigError {
     /// bootstrap file or a `FALCON_*` variable.
     #[error(
         "`{section}` is no longer read from the configuration file or the environment: \
-         cameras and the ingest, detection, face, plates, search and audio settings live in the database \
+         cameras and the ingest, detection, face, plates, search, descriptions and audio settings live in the database \
          (adr/0046). Run `falcon config import <file>` once to move them there, then \
          remove the section and any FALCON_{upper}__* variable",
         upper = section.to_uppercase()

@@ -11,6 +11,7 @@ mod wire_alerts;
 mod wire_analysis;
 mod wire_api;
 mod wire_db;
+mod wire_describe;
 mod wire_models;
 mod wire_motion;
 mod wire_record;

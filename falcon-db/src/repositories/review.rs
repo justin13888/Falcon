@@ -15,7 +15,8 @@ use tracing::instrument;
 use uuid::Uuid;
 
 pub use self::filter::ReviewFilter;
-use self::filter::{day_sql, push_any_of, push_filter, viewer_text};
+pub(super) use self::filter::push_any_of;
+use self::filter::{day_sql, push_filter, viewer_text};
 use self::rows::{parse_uuid, row_to_day_count, row_to_item, row_to_reviewed};
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};

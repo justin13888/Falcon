@@ -60,6 +60,13 @@ pub struct ReviewItem {
     /// The footage being recorded when it opened, if any.
     pub recording_id: Option<Uuid>,
     pub segment_id: Option<Uuid>,
+    /// What its thumbnail shows, in an English sentence a model wrote. It is
+    /// a guess that may be wrong. Null until it is written, which may be long
+    /// after the item ended and happens only while descriptions are on.
+    /// Turning them off keeps those there are. Always null on an event of
+    /// the stream.
+    #[serde(default)]
+    pub description: Option<String>,
     pub acknowledged_at: Option<Timestamp>,
     pub bookmarked_at: Option<Timestamp>,
     /// When a reviewer marked it a false positive.
@@ -79,6 +86,7 @@ impl From<ReviewItemRow> for ReviewItem {
             zones: r.zones,
             recording_id: r.recording_id.map(|id| id.as_uuid()),
             segment_id: r.segment_id.map(|id| id.as_uuid()),
+            description: None,
             acknowledged_at: r.acknowledged_at,
             bookmarked_at: r.bookmarked_at,
             false_positive_at: r.false_positive_at,

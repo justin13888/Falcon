@@ -10,6 +10,7 @@ mod cli;
 mod cluster;
 mod config_import;
 mod discovery_backend;
+mod event_descriptions;
 mod event_search;
 mod face_memory;
 mod keys;
@@ -20,6 +21,7 @@ mod snapshots;
 mod stills;
 mod store;
 mod talk_backend;
+mod thumbnail_worker;
 mod ui;
 mod wiring;
 

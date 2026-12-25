@@ -1,46 +1,46 @@
-//! The task that embeds every thumbnail the image model has not, newest
-//! first, on the server that leads.
+//! A task that makes something of every thumbnail, newest first, on the
+//! server that leads: what [event search](crate::event_search) ranks, and the
+//! [descriptions](crate::event_descriptions) of events.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{GracefulShutdown, PortError, StillId, StillRow, spawn_supervised};
-use falcon_db::DbError;
+use async_trait::async_trait;
+use bytes::Bytes;
+use falcon_core::{GracefulShutdown, PortError, StillId, StillRow, StillStore, spawn_supervised};
+use falcon_db::{DbError, ThumbnailCursor};
 use falcon_storage::Envelope;
-use falcon_vision::CvError;
 use metrics::counter;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::EventSearch;
 use crate::cluster::Cluster;
 
-/// How often new thumbnails are looked for once all others are embedded.
+/// How often new thumbnails are looked for once all others are done.
 const POLL: Duration = Duration::from_secs(15);
-/// Thumbnails embedded before the newest are looked for again.
+/// Thumbnails worked on before the newest are looked for again.
 const PAGE: u32 = 32;
 /// The worker rests this many times as long as it worked, so it uses at most
 /// a quarter of one core (adr/0081).
-pub(super) const REST: u32 = 3;
+pub(crate) const REST: u32 = 3;
 /// How long one that failed waits, doubled at every failure up to the most.
 const RETRY_FIRST: Duration = Duration::from_secs(10);
 const RETRY_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// What became of one thumbnail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
-    Embedded,
-    /// The picture does not decode, and is not tried again.
-    Undecodable,
+pub(crate) enum Outcome {
+    /// It is not tried again. The text says what came of it, for the counter.
+    Stored(&'static str),
     /// It was deleted meanwhile.
     Gone,
 }
 
 /// The thumbnails that failed, and when each is tried again.
 #[derive(Default)]
-pub(super) struct Retries(HashMap<StillId, Retry>);
+pub(crate) struct Retries(HashMap<StillId, Retry>);
 
 struct Retry {
     wait: Duration,
@@ -67,19 +67,40 @@ impl Retries {
     }
 }
 
-impl EventSearch {
-    /// Embed what has no embedding by this model, until shutdown.
-    pub(super) fn spawn_worker(
+/// Something made of every thumbnail, once.
+#[async_trait]
+pub(crate) trait ThumbnailWork: Send + Sync + Sized + 'static {
+    /// Names the task in logs.
+    const TASK: &'static str;
+    /// Counts thumbnails by `outcome`.
+    const COUNTER: &'static str;
+
+    fn stills(&self) -> &dyn StillStore;
+
+    /// Thumbnails nothing was made of yet, newest first, from `after` on.
+    async fn list_missing(
+        &self,
+        after: Option<ThumbnailCursor>,
+        limit: u32,
+    ) -> Result<Vec<StillRow>, DbError>;
+
+    /// Make it of `still`, whose picture is `jpeg`, and store what came of
+    /// it. An error is tried again later.
+    async fn make(&self, still: &StillRow, jpeg: Bytes) -> Result<Outcome, PortError>;
+
+    /// Work on what is missing, until shutdown, while `cluster` has this
+    /// server lead.
+    fn spawn_worker(
         self: &Arc<Self>,
         cluster: &Arc<Cluster>,
         shutdown: &GracefulShutdown,
     ) -> JoinHandle<()> {
-        let (search, cluster) = (Arc::clone(self), Arc::clone(cluster));
+        let (work, cluster) = (Arc::clone(self), Arc::clone(cluster));
         let cancel = shutdown.child_token();
-        spawn_supervised("event-search-embedder", shutdown.clone(), move || {
-            let (search, cluster, cancel) = (search.clone(), cluster.clone(), cancel.clone());
+        spawn_supervised(Self::TASK, shutdown.clone(), move || {
+            let (work, cluster, cancel) = (work.clone(), cluster.clone(), cancel.clone());
             async move {
-                cancel.run_until_cancelled(search.keep_up(&cluster)).await;
+                cancel.run_until_cancelled(work.keep_up(&cluster)).await;
             }
         })
     }
@@ -87,35 +108,31 @@ impl EventSearch {
     async fn keep_up(&self, cluster: &Cluster) {
         let mut retries = Retries::default();
         loop {
-            // Every server can search, and one embeds for them all.
+            // Every server can read the results, and one makes them for all.
             let leads = cluster.share().leads;
             let started = Instant::now();
             let worked = if leads {
-                self.embed_page(&mut retries).await.unwrap_or_else(|e| {
-                    warn!(error = %e, "thumbnails not read for embedding; retrying");
+                self.work_page(&mut retries).await.unwrap_or_else(|e| {
+                    warn!(task = Self::TASK, error = %e, "thumbnails not listed; retrying");
                     0
                 })
             } else {
                 0
             };
             if worked == 0 {
-                // Looking through many embedded thumbnails is work too.
+                // Looking through many finished thumbnails is work too.
                 tokio::time::sleep(POLL.max(started.elapsed() * REST)).await;
             }
         }
     }
 
-    /// Embed the newest thumbnails that lack an embedding and are not
-    /// waiting to be retried, one page of them at most. Returns how many
-    /// were tried.
-    pub(super) async fn embed_page(&self, retries: &mut Retries) -> Result<usize, DbError> {
+    /// Work on the newest missing thumbnails that are not waiting to be
+    /// retried, one page of them at most. Returns how many were tried.
+    async fn work_page(&self, retries: &mut Retries) -> Result<usize, DbError> {
         retries.prune(Instant::now());
         let mut after = None;
         let due = loop {
-            let page = self
-                .embeddings
-                .list_missing(self.clip.model_id(), after, PAGE)
-                .await?;
+            let page = self.list_missing(after, PAGE).await?;
             let Some(last) = page.last() else {
                 return Ok(0);
             };
@@ -129,18 +146,17 @@ impl EventSearch {
                 break due;
             }
         };
-        let (mut embedded, mut failed, mut last_error) = (0_u32, 0_u32, None);
+        let (mut stored, mut failed, mut last_error) = (0_u32, 0_u32, None);
         for still in &due {
             let started = Instant::now();
-            let outcome = match self.embed(still).await {
+            let outcome = match self.work(still).await {
                 Ok(outcome) => {
                     retries.0.remove(&still.id);
                     match outcome {
-                        Outcome::Embedded => {
-                            embedded += 1;
-                            Some("embedded")
+                        Outcome::Stored(what) => {
+                            stored += 1;
+                            Some(what)
                         }
-                        Outcome::Undecodable => Some("undecodable"),
                         Outcome::Gone => None,
                     }
                 }
@@ -152,22 +168,22 @@ impl EventSearch {
                 }
             };
             if let Some(outcome) = outcome {
-                counter!("falcon_search_thumbnails_total", "outcome" => outcome).increment(1);
+                counter!(Self::COUNTER, "outcome" => outcome).increment(1);
             }
             tokio::time::sleep(started.elapsed() * REST).await;
         }
         if let Some(e) = last_error {
-            warn!(failed, error = %e, "thumbnails not embedded; they are retried later");
+            warn!(task = Self::TASK, failed, error = %e, "thumbnails failed; they are retried later");
         }
-        if embedded > 0 {
-            info!(embedded, "thumbnails embedded for search");
+        if stored > 0 {
+            info!(task = Self::TASK, stored, "thumbnails worked on");
         }
         Ok(due.len())
     }
 
-    /// Embed one thumbnail and store what came of it.
-    pub(super) async fn embed(&self, still: &StillRow) -> Result<Outcome, PortError> {
-        let Some(jpeg) = self.stills.open(still).await? else {
+    /// Work on one thumbnail.
+    async fn work(&self, still: &StillRow) -> Result<Outcome, PortError> {
+        let Some(jpeg) = self.stills().open(still).await? else {
             // Its row comes before its object, and goes after it.
             return Err(PortError::new(std::io::Error::other(
                 "the thumbnail's picture is not stored",
@@ -180,27 +196,7 @@ impl EventSearch {
                 "the thumbnail is sealed, and storage encryption is off",
             )));
         }
-        let (outcome, embedding) = match self.clip.embed_image(jpeg).await {
-            Ok(values) => {
-                let bytes = self
-                    .close(still.id, still.camera_id, &values)
-                    .await
-                    .map_err(PortError::new)?;
-                (Outcome::Embedded, Some(bytes))
-            }
-            Err(e @ CvError::Image(_)) => {
-                warn!(still = %still.id, error = %e,
-                    "a thumbnail does not decode, so no search will find it");
-                (Outcome::Undecodable, None)
-            }
-            Err(e) => return Err(PortError::new(e)),
-        };
-        let stored = self
-            .embeddings
-            .put(still.id, self.clip.model_id(), embedding)
-            .await
-            .map_err(PortError::new)?;
-        Ok(if stored { outcome } else { Outcome::Gone })
+        self.make(still, jpeg).await
     }
 }
 

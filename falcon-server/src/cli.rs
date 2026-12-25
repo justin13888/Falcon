@@ -118,7 +118,8 @@ pub(crate) enum Command {
 /// `falcon config ...`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommand {
-    /// Move cameras and the ingest, detection, face, plates, search and audio settings from
+    /// Move cameras and the ingest, detection, face, plates, search,
+    /// descriptions and audio settings from
     /// a TOML file into the database the configuration names. The file has
     /// the shape the single configuration file used to have, so an old
     /// `falcon.toml` imports as it is; each camera's password is read from

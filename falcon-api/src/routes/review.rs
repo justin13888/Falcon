@@ -56,19 +56,43 @@ pub(crate) struct ReviewPath {
     pub review_item_id: Uuid,
 }
 
+/// Fill in the descriptions `items` have.
+pub(super) async fn describe(
+    api: &ApiContext,
+    items: impl IntoIterator<Item = &mut ReviewItem>,
+) -> Result<(), ApiError> {
+    let items: Vec<&mut ReviewItem> = items.into_iter().collect();
+    let ids: Vec<ReviewItemId> = items
+        .iter()
+        .map(|item| ReviewItemId::from_uuid(item.id))
+        .collect();
+    let mut texts = api
+        .descriptions
+        .of(&ids)
+        .await
+        .map_err(|e| ApiError::internal("read descriptions", &e))?;
+    for (item, id) in items.into_iter().zip(ids) {
+        item.description = texts.remove(&id);
+    }
+    Ok(())
+}
+
 /// A review item of a camera the caller may see; any other is a 404.
 pub(super) async fn load(
     api: &ApiContext,
     caller: &Principal,
     id: ReviewItemId,
 ) -> Result<ReviewItem, ApiError> {
-    api.repositories
+    let mut item = api
+        .repositories
         .reviews
         .get(id)
         .await?
         .filter(|row| caller.cameras.allows(row.camera_id))
         .map(ReviewItem::from)
-        .ok_or_else(|| ApiError::NotFound("review item not found".into()))
+        .ok_or_else(|| ApiError::NotFound("review item not found".into()))?;
+    describe(api, [&mut item]).await?;
+    Ok(item)
 }
 
 /// Set or clear one mark, then answer the item as it now stands.
@@ -118,7 +142,9 @@ pub(crate) async fn list_review_items(
         .reviews
         .list(&filter, page.limit(), page.offset())
         .await?;
-    Ok(Json(rows.into_iter().map(ReviewItem::from).collect()))
+    let mut items: Vec<ReviewItem> = rows.into_iter().map(ReviewItem::from).collect();
+    describe(&api, &mut items).await?;
+    Ok(Json(items))
 }
 
 /// One review item.

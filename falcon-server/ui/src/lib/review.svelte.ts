@@ -92,9 +92,13 @@ export class ReviewList {
   }
 }
 
-/** `item` as the event stream brought it, which never has marks, with those `known` has. */
+/**
+ * `item` as the event stream brought it, which never has marks or a
+ * description, with those `known` has.
+ */
 const withMarks = (item: Item, known: Item): Item => ({
   ...item,
+  description: item.description ?? known.description ?? null,
   acknowledged_at: item.acknowledged_at ?? known.acknowledged_at ?? null,
   bookmarked_at: item.bookmarked_at ?? known.bookmarked_at ?? null,
   false_positive_at: item.false_positive_at ?? known.false_positive_at ?? null,

@@ -601,6 +601,13 @@ SHA-256 of the image model, and `embedding` its little-endian f32s, sealed
 under the camera's data key whenever the thumbnail is, or `NULL` for a picture
 that does not decode. A partial index walks the thumbnails newest first.
 
+### Migration 0033 — thumbnail descriptions
+
+`0033_still_descriptions.sql` (adr/0083, [cv/descriptions](../cv/descriptions.md))
+adds `still_descriptions`, one row per thumbnail the model was asked about:
+`description` is its sentence in UTF-8, sealed under the camera's data key
+whenever the thumbnail is, or `NULL` for a picture there is nothing to say of.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -615,6 +622,7 @@ that does not decode. A partial index walks the thumbnails newest first.
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
 | `still_embeddings.still_id` → `stills` | `ON DELETE CASCADE` | (still delete) its embedding goes |
+| `still_descriptions.still_id` → `stills` | `ON DELETE CASCADE` | (still delete) its description goes |
 | `review_item_labels`, `review_item_zones`, `user_reviews` → `review_items` | `ON DELETE CASCADE` | (nothing deletes review items) |
 | `user_reviews.user_id` → `users` | `ON DELETE CASCADE` | (user delete) that user's reviewed marks go |
 | `face_matches.review_item_id` | **no FK** (0025, plain TEXT) | (nothing deletes review items) |

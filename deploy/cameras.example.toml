@@ -81,6 +81,19 @@ image_model_path = "/app/models/clip-image.onnx"
 text_model_path = "/app/models/clip-text.onnx"
 vocabulary_path = "/app/models/clip-vocabulary.txt"
 
+# EXPERIMENTAL: a sentence about each event, "A person holding a parcel.",
+# written by a small model on this server (adr/0083). OFF BY DEFAULT: the
+# models stay in memory, up to 680 MB, and are often wrong.
+[descriptions]
+enabled = false
+# Not in the image: `falcon models fetch --dir /app/models --model
+# smolvlm-vision --model smolvlm-embeddings --model smolvlm-decoder --model
+# smolvlm-vocabulary` installs them, 261 MB together.
+vision_model_path = "/app/models/smolvlm-vision.onnx"
+embeddings_model_path = "/app/models/smolvlm-embeddings.onnx"
+decoder_model_path = "/app/models/smolvlm-decoder.onnx"
+vocabulary_path = "/app/models/smolvlm-vocabulary.json"
+
 # Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
 # cameras have no microphone, and audio recording is legally restricted in
 # many jurisdictions in ways video is not — opting in is a deliberate act.

@@ -59,6 +59,10 @@ Each model has a path key and an optional SHA-256 key (all under
 | Event search, pictures | `search.image_model_path` (`models/clip-image.onnx`) | `search.image_model_sha256` | `config/search.rs` `SearchConfig` |
 | Event search, text | `search.text_model_path` (`models/clip-text.onnx`) | `search.text_model_sha256` | `config/search.rs` `SearchConfig` |
 | Event search, vocabulary | `search.vocabulary_path` (`models/clip-vocabulary.txt`) | `search.vocabulary_sha256` | `config/search.rs` `SearchConfig` |
+| Event descriptions, pictures | `descriptions.vision_model_path` (`models/smolvlm-vision.onnx`) | `descriptions.vision_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, tokens | `descriptions.embeddings_model_path` (`models/smolvlm-embeddings.onnx`) | `descriptions.embeddings_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, sentence | `descriptions.decoder_model_path` (`models/smolvlm-decoder.onnx`) | `descriptions.decoder_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, vocabulary | `descriptions.vocabulary_path` (`models/smolvlm-vocabulary.json`) | `descriptions.vocabulary_sha256` | `config/descriptions.rs` `DescriptionConfig` |
 
 All SHA-256 keys default to `None` (verification skipped — see D1).
 
@@ -79,6 +83,10 @@ zip member and the zip's size when the source is an archive).
 | `clip-image` | `clip-image.onnx` | Xenova `clip-vit-base-patch32` `vision_model_fp16.onnx` | MIT | no: search is off by default |
 | `clip-text` | `clip-text.onnx` | the same export's `text_model_fp16.onnx` | MIT | no: search is off by default |
 | `clip-vocabulary` | `clip-vocabulary.txt` | the same export's `merges.txt` | MIT | no: search is off by default |
+| `smolvlm-vision` | `smolvlm-vision.onnx` | Hugging Face `SmolVLM-256M-Instruct` `vision_encoder_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-embeddings` | `smolvlm-embeddings.onnx` | the same export's `embed_tokens_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-decoder` | `smolvlm-decoder.onnx` | the same export's `decoder_model_merged_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-vocabulary` | `smolvlm-vocabulary.json` | the same export's `vocab.json` | Apache-2.0 | no: descriptions are off by default |
 
 How often the plate models are right, and on what they were measured, is in
 [ADR 0080](/developer/decisions/0080-read-licence-plates-on-tracked-vehicles-stored/).

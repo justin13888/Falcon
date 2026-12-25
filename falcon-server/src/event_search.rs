@@ -4,24 +4,25 @@
 
 #[cfg(test)]
 mod tests;
-mod worker;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use falcon_api::{EventMatch, EventQuery, EventSearcher};
-use falcon_core::{CameraId, GracefulShutdown, PortError, StillId, StillStore};
+use falcon_core::{CameraId, GracefulShutdown, PortError, StillId, StillRow, StillStore};
 use falcon_db::{
-    EmbeddingFilter, EmbeddingRepo, Repositories, StillEmbedding, StillRepo, decode_embedding,
-    encode_embedding,
+    DbError, EmbeddingFilter, EmbeddingRepo, Repositories, StillEmbedding, StillRepo,
+    ThumbnailCursor, decode_embedding, encode_embedding,
 };
 use falcon_storage::{EncryptionError, Envelope, KeyScope};
-use falcon_vision::ClipEmbedder;
+use falcon_vision::{ClipEmbedder, CvError};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::cluster::Cluster;
+use crate::thumbnail_worker::{Outcome, ThumbnailWork};
 
 /// Embeddings a search reads at a time.
 const PAGE: u32 = 512;
@@ -123,6 +124,55 @@ impl EventSearch {
             ))));
         }
         Ok(values)
+    }
+}
+
+/// Embeds what has no embedding by this model.
+#[async_trait]
+impl ThumbnailWork for EventSearch {
+    const TASK: &'static str = "event-search-embedder";
+    const COUNTER: &'static str = "falcon_search_thumbnails_total";
+
+    fn stills(&self) -> &dyn StillStore {
+        self.stills.as_ref()
+    }
+
+    async fn list_missing(
+        &self,
+        after: Option<ThumbnailCursor>,
+        limit: u32,
+    ) -> Result<Vec<StillRow>, DbError> {
+        self.embeddings
+            .list_missing(self.clip.model_id(), after, limit)
+            .await
+    }
+
+    async fn make(&self, still: &StillRow, jpeg: Bytes) -> Result<Outcome, PortError> {
+        let (outcome, embedding) = match self.clip.embed_image(jpeg).await {
+            Ok(values) => {
+                let bytes = self
+                    .close(still.id, still.camera_id, &values)
+                    .await
+                    .map_err(PortError::new)?;
+                ("embedded", Some(bytes))
+            }
+            Err(e @ CvError::Image(_)) => {
+                warn!(still = %still.id, error = %e,
+                    "a thumbnail does not decode, so no search will find it");
+                ("undecodable", None)
+            }
+            Err(e) => return Err(PortError::new(e)),
+        };
+        let stored = self
+            .embeddings
+            .put(still.id, self.clip.model_id(), embedding)
+            .await
+            .map_err(PortError::new)?;
+        Ok(if stored {
+            Outcome::Stored(outcome)
+        } else {
+            Outcome::Gone
+        })
     }
 }
 

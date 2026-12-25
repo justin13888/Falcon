@@ -25,6 +25,7 @@ tokio-stream = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 bytes = { workspace = true }
 jiff = { workspace = true }
 uuid = { workspace = true }
@@ -48,7 +49,6 @@ openh264 = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
-serde_json = { workspace = true }
 proptest = { workspace = true }
 mockall = { workspace = true }
 assert_matches = { workspace = true }

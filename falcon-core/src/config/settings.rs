@@ -7,8 +7,8 @@ use url::Url;
 use validator::{Validate, ValidationError, ValidationErrors};
 
 use super::{
-    AudioConfig, CameraConfig, DetectionConfig, FaceConfig, IngestConfig, MaskConfig, MotionSource,
-    PlateConfig, RtspTransport, SearchConfig, ZoneConfig,
+    AudioConfig, CameraConfig, DescriptionConfig, DetectionConfig, FaceConfig, IngestConfig,
+    MaskConfig, MotionSource, PlateConfig, RtspTransport, SearchConfig, ZoneConfig,
 };
 use crate::ids::CameraId;
 
@@ -28,6 +28,8 @@ pub struct RuntimeSettings {
     pub plates: PlateConfig,
     #[validate(nested)]
     pub search: SearchConfig,
+    #[validate(nested)]
+    pub descriptions: DescriptionConfig,
     #[validate(nested)]
     pub audio: AudioConfig,
 }
