@@ -41,8 +41,8 @@ pub struct DeviceInformation {
 pub struct Capabilities {
     /// `Capabilities/Media/XAddr`.
     pub media_xaddr: Option<Url>,
-    /// `Capabilities/Events/XAddr` (pull-point events are future scope; the
-    /// XAddr is surfaced so that they need not fetch capabilities again).
+    /// `Capabilities/Events/XAddr`: where a pull-point subscription is
+    /// created.
     pub events_xaddr: Option<Url>,
 }
 

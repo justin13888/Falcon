@@ -51,7 +51,7 @@ pub struct PcmChunk {
 }
 
 // ---------------------------------------------------------------------------
-// Step 1 — decode
+// Decode
 // ---------------------------------------------------------------------------
 
 /// AAC-LC decoder over raw access units (AU-header section already stripped
@@ -189,7 +189,7 @@ fn alaw_to_linear(byte: u8) -> i16 {
 }
 
 // ---------------------------------------------------------------------------
-// Step 2 — downmix
+// Downmix
 // ---------------------------------------------------------------------------
 
 /// Downmix interleaved PCM to mono by unweighted channel average. Mono input
@@ -207,7 +207,7 @@ pub fn downmix_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
 }
 
 // ---------------------------------------------------------------------------
-// Step 3 — resample
+// Resample
 // ---------------------------------------------------------------------------
 
 /// Input chunk size (frames) fed to the sinc resampler per process call.
@@ -285,7 +285,7 @@ impl MonoResampler {
 }
 
 // ---------------------------------------------------------------------------
-// Step 5 — accumulate
+// Accumulate
 // ---------------------------------------------------------------------------
 
 /// Accumulates 16 kHz mono samples into 4.8 s analysis buffers. A camera whose

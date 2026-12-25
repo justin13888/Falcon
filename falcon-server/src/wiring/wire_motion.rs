@@ -8,6 +8,19 @@ use falcon_core::CameraConfig;
 use falcon_media::{AlwaysRecord, MotionGate, VideoCodec};
 use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 
+/// What [`select_motion_gate`] built for one camera: the gate the recorder
+/// consults, plus the pieces the composition root has to keep wiring.
+pub(crate) struct SelectedMotion {
+    /// The gate handed to the `Recorder`.
+    pub(crate) gate: Arc<dyn MotionGate>,
+    /// Present when a visual gate exists, for registration in
+    /// [`MotionGateDirectory`]'s decoded-keyframe feed.
+    pub(crate) luma: Option<Arc<LumaDeltaGate>>,
+    /// Present when `cameras.*.onvif_events` is on, for the pull-point
+    /// driver to deliver into.
+    pub(crate) onvif: Option<Arc<falcon_vision::OnvifMotionGate>>,
+}
+
 /// Select a camera's motion gate from its recording settings (adr/0044): a
 /// camera whose mode, or any schedule window's mode, is `motion` gets the
 /// production `LumaDeltaGate` built from its `motion_*` thresholds; any other
@@ -24,20 +37,7 @@ use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 /// ([`analysis_capability_from_decoder`]): the gate uses it to fail open on
 /// the first frame of a stream whose codec the backend cannot decode at all —
 /// the camera's codec is only known post-connect, so the check lives in the
-/// gate, not here. What [`select_motion_gate`] built for one camera: the gate
-/// the recorder consults, plus the pieces the composition root has to keep
-/// wiring.
-pub(crate) struct SelectedMotion {
-    /// The gate handed to the `Recorder`.
-    pub(crate) gate: Arc<dyn MotionGate>,
-    /// Present when a visual gate exists, for registration in
-    /// [`MotionGateDirectory`]'s decoded-keyframe feed.
-    pub(crate) luma: Option<Arc<LumaDeltaGate>>,
-    /// Present when `cameras.*.onvif_events` is on, for the pull-point
-    /// driver to deliver into.
-    pub(crate) onvif: Option<Arc<falcon_vision::OnvifMotionGate>>,
-}
-
+/// gate, not here.
 pub(crate) fn select_motion_gate(
     cfg: &CameraConfig,
     analysis: &AnalysisCapability,

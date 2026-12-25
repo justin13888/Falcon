@@ -144,7 +144,7 @@ async fn debounce_is_per_camera_class() {
     assert_eq!(glass, 1, "a different class is not suppressed");
 }
 
-/// Step 3: events below `audio.confidence_threshold` never persist.
+/// Events below `audio.confidence_threshold` never persist.
 #[tokio::test]
 async fn threshold_drops_low_confidence() {
     let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::new(vec![sound(

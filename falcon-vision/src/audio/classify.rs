@@ -31,8 +31,9 @@ impl AudioAnalyzer {
         }
     }
 
-    /// Steps 3–7 of the per-camera flow: threshold, debounce,
-    /// persist-then-publish, then the optional gate trigger.
+    /// Report each classified sound: drop it below the threshold or inside the
+    /// debounce, persist it, publish it, then open the motion gate if its class
+    /// asks for that.
     async fn emit_events(
         &self,
         camera_id: CameraId,
@@ -76,7 +77,7 @@ impl AudioAnalyzer {
                 confidence: event.confidence,
                 acknowledged_at: None,
             };
-            // Persist BEFORE publish (steps 5-6): the row is the durable
+            // Persist BEFORE publish: the row is the durable
             // record, the bus is lossy fan-out. A failed insert defers the row
             // (the event still publishes — alert timeliness beats row/event
             // consistency); with no queue, nothing was persisted or published,
@@ -109,7 +110,7 @@ impl AudioAnalyzer {
             counter!("falcon_cv_audio_events_total",
                 "class" => event.class.as_str())
             .increment(1);
-            // Step 7: the one-way, fire-and-forget gate trigger — after the
+            // Last, the one-way, fire-and-forget gate trigger: after the
             // durable effects, and never able to fail them.
             if let Some(trigger) = &self.trigger
                 && self.config.trigger_classes.contains(&event.class)
