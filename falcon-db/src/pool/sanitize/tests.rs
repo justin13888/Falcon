@@ -112,10 +112,10 @@ fn a_scheme_separator_in_a_value_does_not_expose_the_password() {
     }
 }
 
-/// After its first letter a scheme may hold digits, `+`, `-` and `.`
-/// (RFC 3986, section 3.1), so such a URL still shows all but its password.
+/// A scheme may hold digits, `+`, `-` and `.` (RFC 3986, section 3.1), so a
+/// PostgreSQL URL with such a suffix still shows all but its password.
 #[test]
-fn a_scheme_may_hold_digits_and_punctuation_after_its_first_letter() {
+fn a_postgresql_scheme_may_have_a_suffix() {
     for (url, shown) in [
         (
             "postgres+ssl://user:s3cret@db/falcon",
@@ -129,11 +129,14 @@ fn a_scheme_may_hold_digits_and_punctuation_after_its_first_letter() {
     }
 }
 
-/// A scheme starts with a letter, so what follows any other first character
-/// is not trusted to be a URL's userinfo and nothing is shown.
+/// Only a database server's scheme is trusted to start a URL: the text before
+/// any other `://` may be a user, and what follows it a password.
 #[test]
-fn a_scheme_that_does_not_start_with_a_letter_is_redacted_whole() {
+fn a_scheme_of_no_database_server_is_redacted_whole() {
     for text in [
+        "falcon://s3cret",
+        "s3cret://db",
+        "https://user:s3cret@db",
         "1a://user:s3cret@db",
         "+a://user:s3cret@db",
         "-a://user:s3cret@db",
