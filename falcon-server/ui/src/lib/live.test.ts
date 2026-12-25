@@ -3,7 +3,14 @@
 // API that numbers its tokens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_RESTARTS, playLive, playRecorded, renewalDelay, withToken } from "./live";
+import {
+  MAX_RESTARTS,
+  playLive,
+  playRecorded,
+  type RecordedPlayer,
+  renewalDelay,
+  withToken,
+} from "./live";
 
 const ORIGIN = "https://nvr.example";
 const TOKEN_LIFE_MS = 600_000;
@@ -226,9 +233,11 @@ describe("playRecorded", () => {
   const RENEW = "POST /api/cameras/cam/stream-token";
   const VOD = "https://nvr.example/streams/cam/vod.m3u8?start=a&end=b&token=old";
   let gaveUp = 0;
+  let player: RecordedPlayer;
   const start = async () => {
     gaveUp = 0;
-    stop = playRecorded(element(), "cam", VOD, () => gaveUp++);
+    player = playRecorded(element(), "cam", VOD, () => gaveUp++);
+    stop = player.stop;
     await settle();
   };
 

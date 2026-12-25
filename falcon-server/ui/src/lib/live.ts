@@ -51,6 +51,13 @@ interface Source extends StreamToken {
   url: string;
 }
 
+/** The player of a window of recorded footage. */
+export interface RecordedPlayer {
+  /** Go to `offset` seconds into the footage. */
+  seek(offset: number): void;
+  stop(): void;
+}
+
 /** The path and query of `url`: the page's own origin serves the streams. */
 function sameOrigin(url: string): string {
   const { pathname, search } = new URL(url, location.origin);
@@ -58,7 +65,7 @@ function sameOrigin(url: string): string {
 }
 
 /**
- * Keep `video` playing what `open` names, until the returned function is called.
+ * Keep `video` playing what `open` names, until the returned player is stopped.
  *
  * A live player that failed starts again for as long as it takes. With `onGiveUp` the footage is
  * recorded: its player starts again where it stopped, waits longer each time, and calls `onGiveUp`
@@ -71,7 +78,7 @@ function play(
   open: () => Promise<Source>,
   config: HlsConfig,
   onGiveUp?: () => void,
-): () => void {
+): RecordedPlayer {
   let stopped = false;
   let hls: HlsPlayer | null = null;
   /** The browser is playing by itself, without hls.js. */
@@ -187,11 +194,16 @@ function play(
   };
   video.addEventListener("error", onError);
   void start();
-  return () => {
-    stopped = true;
-    video.removeEventListener("error", onError);
-    clearTimeout(restart);
-    close();
+  return {
+    seek(offset) {
+      video.currentTime = offset;
+    },
+    stop() {
+      stopped = true;
+      video.removeEventListener("error", onError);
+      clearTimeout(restart);
+      close();
+    },
   };
 }
 
@@ -213,7 +225,7 @@ export function playLive(
       };
     },
     { liveDurationInfinity: true, lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.1 },
-  );
+  ).stop;
 }
 
 /** Play recorded footage from a VOD playlist's URL. `onGiveUp` hears of footage that cannot be. */
@@ -222,7 +234,7 @@ export function playRecorded(
   cameraId: string,
   vodUrl: string,
   onGiveUp: () => void,
-): () => void {
+): RecordedPlayer {
   // A seek of the footage shown before is not one of this footage.
   video.currentTime = 0;
   return play(
