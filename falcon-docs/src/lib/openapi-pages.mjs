@@ -26,13 +26,14 @@ const TITLES = {
   setup: "First-run setup",
 };
 
-/** Schema keywords `typeOf` renders, or that say nothing a reader needs. */
+/** Schema keywords the pages render, then those that tell a reader nothing
+ * the rest does not. */
 const KNOWN = new Set(
   (
     "$ref type format properties required additionalProperties items enum const oneOf anyOf allOf " +
-    "discriminator minimum maximum exclusiveMinimum exclusiveMaximum minLength maxLength minItems " +
-    "maxItems uniqueItems pattern description title default example examples deprecated readOnly " +
-    "writeOnly contentSchema contentMediaType contentEncoding"
+    "minimum maximum exclusiveMinimum exclusiveMaximum minLength maxLength minItems maxItems " +
+    "uniqueItems pattern description default deprecated readOnly writeOnly " +
+    "discriminator title example examples"
   ).split(" "),
 );
 
@@ -103,11 +104,11 @@ export function typeOf(schema) {
     if (schema[key] !== undefined) parts.push([...new Set(schema[key].map(typeOf))].join(word));
   }
   // What stands beside a reference or a combinator applies as well.
-  if (parts.length === 0 || schema.properties) parts.push(ownType(withoutFormatBounds(schema)));
-  return parts.join(" and ");
+  if (parts.length === 0 || schema.properties) parts.push(ownType(schema));
+  return parts.join(" and ") + notes(schema);
 }
 
-/** The type a schema states itself, with its limits. */
+/** The type a schema states itself, without its limits. */
 function ownType(schema) {
   const types = [schema.type ?? (schema.properties ? "object" : "any")].flat();
   const words = types.map((type) => {
@@ -115,10 +116,23 @@ function ownType(schema) {
     if (type !== "object") return type;
     if (schema.properties) {
       const fields = Object.entries(schema.properties).map(([k, v]) => `${code(k)}: ${typeOf(v)}`);
-      return `object with ${fields.join(", ")}`;
+      return `object with ${[...fields, ...otherFields(schema)].join(", ")}`;
     }
     return schema.additionalProperties ? `map of ${typeOf(schema.additionalProperties)}` : type;
   });
+  return words.join(" or ");
+}
+
+/** What an object with named fields says of any others, if it allows them. */
+function otherFields({ additionalProperties: other }) {
+  if (!other) return [];
+  return [other === true ? "any other fields" : `other fields: ${typeOf(other)}`];
+}
+
+/** The limits a schema states and how it may be used, in parentheses, or
+ * nothing. */
+function notes(stated) {
+  const schema = withoutFormatBounds(stated);
   const limits = [
     schema.format,
     range(schema.minimum, schema.maximum),
@@ -126,10 +140,14 @@ function ownType(schema) {
     schema.exclusiveMaximum === undefined ? undefined : `below ${schema.exclusiveMaximum}`,
     range(schema.minLength, schema.maxLength, " characters"),
     range(schema.minItems, schema.maxItems, " items"),
+    schema.uniqueItems ? "no duplicates" : undefined,
     schema.pattern === undefined ? undefined : code(schema.pattern),
     schema.default === undefined ? undefined : `default ${code(schema.default)}`,
+    schema.readOnly ? "read-only" : undefined,
+    schema.writeOnly ? "write-only" : undefined,
+    schema.deprecated ? "deprecated" : undefined,
   ].filter((l) => l !== undefined);
-  return words.join(" or ") + (limits.length ? ` (${limits.join(", ")})` : "");
+  return limits.length ? ` (${limits.join(", ")})` : "";
 }
 
 /** The fields of an object schema as a table. */
@@ -150,7 +168,9 @@ function shape(schema) {
   const { properties, ...rest } = schema;
   if (!properties) return typeOf(schema);
   const extended = rest.$ref || rest.allOf || rest.oneOf || rest.anyOf;
-  return (extended ? `${typeOf(rest)}, with:\n\n` : "") + fields(schema);
+  const about = extended ? typeOf(rest) : notes(rest) && `object${notes(rest)}`;
+  const others = otherFields(schema).map((other) => `May also hold ${other}.`);
+  return [...(about ? [`${about}, with:`] : []), fields(schema), ...others].join("\n\n");
 }
 
 /** Whether one line says all there is to say about an alternative. */
@@ -162,13 +182,14 @@ export function renderSchema(name, schema) {
   if (schema.description) parts.push(prose(schema.description));
   const line = typeOf(schema); // refuses what the page would leave out
   const variants = schema.properties ? undefined : (schema.oneOf ?? schema.anyOf);
+  const oneOf = `One of${notes(schema)}:`;
   if (variants === undefined) {
     parts.push(schema.properties ? shape(schema) : line);
   } else if (variants.every(isTerse)) {
     const about = (v) => (v.description ? `: ${cell(prose(v.description))}` : "");
-    parts.push("One of:", variants.map((v) => `- ${typeOf(v)}${about(v)}`).join("\n"));
+    parts.push(oneOf, variants.map((v) => `- ${typeOf(v)}${about(v)}`).join("\n"));
   } else {
-    parts.push("One of:");
+    parts.push(oneOf);
     for (const v of variants)
       parts.push(...(v.description ? [prose(v.description)] : []), shape(v));
   }
@@ -204,6 +225,7 @@ const heading = ({ method, path }) => `${method.toUpperCase()} ${path}`;
 export function renderOperation(op) {
   const { operation } = op;
   const parts = [`## ${code(heading(op))}`, prose(operation.summary)];
+  if (operation.deprecated) parts.push("**Deprecated.**");
   if (operation.description) parts.push(prose(operation.description));
   parts.push(access(operation.security));
   if (operation.parameters?.length) {
@@ -211,7 +233,7 @@ export function renderOperation(op) {
       table(
         ["Parameter", "In", "Type", ""],
         operation.parameters.map((p) => [
-          code(p.name) + (p.required ? "" : " (optional)"),
+          code(p.name) + (p.required ? "" : " (optional)") + (p.deprecated ? " (deprecated)" : ""),
           p.in,
           typeOf(p.schema),
           prose(p.description ?? p.schema?.description),

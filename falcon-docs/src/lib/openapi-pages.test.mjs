@@ -46,6 +46,21 @@ describe("typeOf", () => {
       },
       "[FaceMatch](/reference/api/schemas/#facematch) and object with `kind`: `face_match`",
     ],
+    [
+      { type: "array", items: { type: "string" }, uniqueItems: true },
+      "array of string (no duplicates)",
+    ],
+    [{ type: "string", readOnly: true }, "string (read-only)"],
+    [{ type: "string", writeOnly: true, deprecated: true }, "string (write-only, deprecated)"],
+    [
+      { $ref: "#/components/schemas/Mode", default: "home", deprecated: true },
+      "[Mode](/reference/api/schemas/#mode) (default `home`, deprecated)",
+    ],
+    [{ enum: ["a", "b"], default: "a" }, "`a`, `b` (default `a`)"],
+    [
+      { properties: { a: { type: "string" } }, additionalProperties: true },
+      "object with `a`: string, any other fields",
+    ],
     [undefined, "any"],
   ])("%j", (schema, text) => {
     expect(typeOf(schema)).toBe(text);
@@ -54,6 +69,7 @@ describe("typeOf", () => {
   it("refuses what it would otherwise leave out", () => {
     expect(() => typeOf({ type: "object", patternProperties: {} })).toThrow(/patternProperties/);
     expect(() => typeOf({ $ref: "#/components/responses/X" })).toThrow(/unsupported \$ref/);
+    expect(() => typeOf({ type: "string", contentEncoding: "base64" })).toThrow(/contentEncoding/);
   });
 });
 
@@ -143,6 +159,88 @@ describe("sections", () => {
       oneOf: [{ const: "live", description: "Is\nrecording." }, { const: "off" }],
     });
     expect(text).toBe("## Status\n\nOne of:\n\n- `live`: Is recording.\n- `off`");
+  });
+
+  it("gives each alternative with described fields its own table", () => {
+    const text = renderSchema("Source", {
+      deprecated: true,
+      oneOf: [
+        {
+          description: "From a file.",
+          type: "object",
+          required: ["path"],
+          properties: { path: { type: "string", description: "Where it is." } },
+        },
+        { type: "object", properties: { url: { type: "string" } } },
+      ],
+    });
+    expect(text).toBe(
+      [
+        "## Source",
+        "One of (deprecated):",
+        "From a file.",
+        "| Field | Type |  |\n| --- | --- | --- |\n| `path` | string | Where it is. |",
+        "| Field | Type |  |\n| --- | --- | --- |\n| `url` (optional) | string |  |",
+      ].join("\n\n"),
+    );
+  });
+
+  it("names what an object extends before its own fields", () => {
+    const text = renderSchema("Seen", {
+      allOf: [{ $ref: "#/components/schemas/Event" }],
+      type: "object",
+      required: ["kind"],
+      properties: { kind: { const: "seen" } },
+    });
+    expect(text).toBe(
+      [
+        "## Seen",
+        "[Event](/reference/api/schemas/#event), with:",
+        "| Field | Type |  |\n| --- | --- | --- |\n| `kind` | `seen` |  |",
+      ].join("\n\n"),
+    );
+  });
+
+  it("keeps what an object says besides its fields", () => {
+    const text = renderSchema("Old", {
+      type: "object",
+      deprecated: true,
+      additionalProperties: { type: "integer" },
+      properties: { a: { type: "string" } },
+    });
+    expect(text).toContain("\n\nobject (deprecated), with:\n\n| Field");
+    expect(text).toMatch(/\n\nMay also hold other fields: integer\.$/);
+  });
+
+  it("renders an event stream as what its events carry", () => {
+    const stream = (itemSchema) =>
+      renderOperation({
+        method: "get",
+        path: "/api/events/stream",
+        operation: {
+          summary: "Follows events.",
+          deprecated: true,
+          parameters: [{ name: "kind", in: "query", deprecated: true, schema: { type: "string" } }],
+          responses: {
+            200: { description: "OK", content: { "text/event-stream": { itemSchema } } },
+          },
+        },
+      });
+    const data = {
+      type: "string",
+      contentMediaType: "application/json",
+      contentSchema: { $ref: "#/components/schemas/StreamEvent" },
+    };
+    const text = stream({ type: "object", required: ["data"], properties: { data } });
+    expect(text).toContain(
+      "**Answers:** `200` `text/event-stream`, a stream of " +
+        "[StreamEvent](/reference/api/schemas/#streamevent)",
+    );
+    expect(text).toContain("\n\n**Deprecated.**\n\n");
+    expect(text).toContain("| `kind` (optional) (deprecated) | query | string |  |");
+    expect(stream({ type: "object", properties: { data: { type: "string" } } })).toContain(
+      "a stream of object with `data`: string",
+    );
   });
 });
 
