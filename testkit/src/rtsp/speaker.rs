@@ -76,7 +76,7 @@ impl SpeakerCamera {
     /// # Panics
     /// Panics when no loopback port can be bound.
     pub async fn start(backchannel: Backchannel) -> Self {
-        Self::serve(backchannel, None, usize::MAX).await
+        Self::serve(backchannel, Manners::default()).await
     }
 
     /// One that answers only this user name and password.
@@ -87,8 +87,11 @@ impl SpeakerCamera {
         use base64::Engine as _;
         let credentials =
             base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
-        let expected = format!("Basic {credentials}");
-        Self::serve(Backchannel::Pcmu, Some(expected), usize::MAX).await
+        let manners = Manners {
+            password: Some(format!("Basic {credentials}")),
+            ..Manners::default()
+        };
+        Self::serve(Backchannel::Pcmu, manners).await
     }
 
     /// One that hangs up on its talker after `packets` packets.
@@ -96,18 +99,33 @@ impl SpeakerCamera {
     /// # Panics
     /// Panics when no loopback port can be bound.
     pub async fn hanging_up_after(packets: usize) -> Self {
-        Self::serve(Backchannel::Pcmu, None, packets).await
+        let manners = Manners {
+            hangs_up_after: Some(packets),
+            ..Manners::default()
+        };
+        Self::serve(Backchannel::Pcmu, manners).await
     }
 
-    async fn serve(backchannel: Backchannel, password: Option<String>, packets: usize) -> Self {
+    /// One that never answers a `TEARDOWN`.
+    ///
+    /// # Panics
+    /// Panics when no loopback port can be bound.
+    pub async fn ignoring_teardown() -> Self {
+        let manners = Manners {
+            ignores_teardown: true,
+            ..Manners::default()
+        };
+        Self::serve(Backchannel::Pcmu, manners).await
+    }
+
+    async fn serve(backchannel: Backchannel, manners: Manners) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let ear = Arc::new(Ear::default());
         let camera = Arc::new(Camera {
             port,
             backchannel,
-            password,
-            packets,
+            manners,
             ear: ear.clone(),
         });
         let task = tokio::spawn(async move {
@@ -141,13 +159,20 @@ impl SpeakerCamera {
     }
 }
 
-struct Camera {
-    port: u16,
-    backchannel: Backchannel,
+/// How a camera treats its talker.
+#[derive(Default)]
+struct Manners {
     /// The `Authorization` it wants.
     password: Option<String>,
     /// How many packets it takes before it hangs up.
-    packets: usize,
+    hangs_up_after: Option<usize>,
+    ignores_teardown: bool,
+}
+
+struct Camera {
+    port: u16,
+    backchannel: Backchannel,
+    manners: Manners,
     ear: Arc<Ear>,
 }
 
@@ -169,6 +194,10 @@ impl Camera {
             let Some(request) = request else {
                 return Ok(());
             };
+            if self.manners.ignores_teardown && request.method == "TEARDOWN" {
+                self.ear.hear(|heard| heard.requests.push(request.method));
+                continue;
+            }
             let (status, rest) = self.answer(&request);
             let answer = format!(
                 "RTSP/1.0 {status}\r\nCSeq: {}\r\n{rest}",
@@ -185,10 +214,13 @@ impl Camera {
     }
 
     async fn had_enough(&self) {
+        let Some(packets) = self.manners.hangs_up_after else {
+            return std::future::pending().await;
+        };
         loop {
             let mut changed = std::pin::pin!(self.ear.changed.notified());
             changed.as_mut().enable();
-            if self.ear.heard.lock().packets.len() >= self.packets {
+            if self.ear.heard.lock().packets.len() >= packets {
                 return;
             }
             changed.await;
@@ -197,7 +229,7 @@ impl Camera {
 
     /// The status and what follows the sequence number.
     fn answer(&self, request: &Request) -> (&'static str, String) {
-        if let Some(password) = &self.password
+        if let Some(password) = &self.manners.password
             && request.header("authorization") != password
         {
             let challenge = "WWW-Authenticate: Basic realm=\"camera\"\r\n\r\n";
@@ -370,6 +402,27 @@ mod tests {
         let speaker = open(&rude.url()).await.unwrap();
         assert!(speaker.play(&[0; 80_000]).await.is_err());
         assert!(rude.heard(|_| true).await.packets.len() < 100);
+    }
+
+    /// The audio was played, so a camera that never answers `TEARDOWN` only
+    /// costs its talker the two seconds they wait for it.
+    #[tokio::test]
+    async fn a_camera_that_ignores_teardown_is_waited_for_briefly() {
+        let camera = SpeakerCamera::ignoring_teardown().await;
+        let speaker = open(&camera.url()).await.unwrap();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        speaker.play(&[0; 160]).await.unwrap();
+        // 13 packets, the first at once, and the wait.
+        let expected = Duration::from_millis(12 * 20 + 2_000);
+        let took = started.elapsed();
+        assert!(
+            took >= expected && took < expected + Duration::from_millis(100),
+            "{took:?}"
+        );
+        camera
+            .heard(|h| h.requests.iter().any(|r| r == "TEARDOWN"))
+            .await;
     }
 
     /// A talker who goes away stops the audio and frees the camera.

@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use falcon_core::{CameraConfig, IngestConfig};
 use falcon_media::{PcmLaw, StreamError};
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{Sink, SinkExt as _, StreamExt as _};
 use retina::client::{
     PlayOptions, Playing, Session, SessionGroup, SessionOptions, SetupOptions, Stream,
     StreamDirection, Transport,
@@ -156,23 +156,7 @@ impl Speaker {
             stall,
         } = self;
         let (mut speaker, mut incoming) = session.split();
-        let send = async {
-            let mut pace = tokio::time::interval(PACKET_TIME);
-            let mut timestamp = 0u32;
-            for payload in packets(samples, law) {
-                pace.tick().await;
-                let packet = SendingPacket::new(stream, timestamp, payload).mark(timestamp == 0);
-                tokio::time::timeout(stall, speaker.send(packet))
-                    .await
-                    .map_err(|_| StreamError::Timeout {
-                        phase: "talk-back",
-                        after: stall,
-                    })?
-                    .map_err(|e| map_stream_error(&e))?;
-                timestamp = timestamp.wrapping_add(PACKET_SAMPLES as u32);
-            }
-            Ok(())
-        };
+        let send = send(&mut speaker, stream, packets(samples, law), stall);
         // What the camera sends has to be read for the session to go on.
         let ended = async {
             loop {
@@ -196,6 +180,31 @@ impl Speaker {
         let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, group.await_teardown()).await;
         played
     }
+}
+
+/// Send `payloads` to `stream`, one every [`PACKET_TIME`]. `speaker` may leave
+/// each unread for `stall`.
+async fn send(
+    speaker: &mut (impl Sink<SendingPacket, Error = retina::Error> + Unpin),
+    stream: usize,
+    payloads: impl Iterator<Item = Bytes>,
+    stall: Duration,
+) -> Result<(), StreamError> {
+    let mut pace = tokio::time::interval(PACKET_TIME);
+    let mut timestamp = 0u32;
+    for payload in payloads {
+        pace.tick().await;
+        let packet = SendingPacket::new(stream, timestamp, payload).mark(timestamp == 0);
+        tokio::time::timeout(stall, speaker.send(packet))
+            .await
+            .map_err(|_| StreamError::Timeout {
+                phase: "talk-back",
+                after: stall,
+            })?
+            .map_err(|e| map_stream_error(&e))?;
+        timestamp = timestamp.wrapping_add(PACKET_SAMPLES as u32);
+    }
+    Ok(())
 }
 
 /// The G.711 law of a backchannel, or `None` when it takes something else.
@@ -258,6 +267,7 @@ fn compand(sample: i16, law: PcmLaw) -> u8 {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -339,5 +349,45 @@ mod tests {
                 .all(|code| *code == compand(1_000, PcmLaw::Ulaw))
         );
         assert!(silence.iter().all(|code| *code == 0xff));
+    }
+
+    /// A camera that stops reading is given up on after `stall`, however
+    /// much there is left to say.
+    ///
+    /// A sink stands in for the connection: the buffers of a real one hold
+    /// more than the longest talk.
+    #[tokio::test(start_paused = true)]
+    async fn a_camera_that_stops_reading_is_given_up_on() {
+        const READ: usize = 5;
+        const STALL: Duration = Duration::from_secs(10);
+        let mut read = 0;
+        let connection = futures::sink::unfold((), |(), _packet: SendingPacket| {
+            read += 1;
+            async move {
+                if read > READ {
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, retina::Error>(())
+            }
+        });
+        let started = tokio::time::Instant::now();
+        let sent = send(
+            &mut std::pin::pin!(connection),
+            0,
+            packets(&[0; 80_000], PcmLaw::Ulaw),
+            STALL,
+        )
+        .await;
+        assert!(
+            matches!(&sent, Err(StreamError::Timeout { after, .. }) if *after == STALL),
+            "{sent:?}"
+        );
+        // One packet at once, one every 20 ms, and the wait for the last.
+        let took = started.elapsed();
+        let expected = PACKET_TIME * u32::try_from(READ).unwrap() + STALL;
+        assert!(
+            took >= expected && took < expected + PACKET_TIME,
+            "{took:?}"
+        );
     }
 }
