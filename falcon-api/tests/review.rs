@@ -13,7 +13,7 @@ use falcon_api::{AuthSettings, PROBLEM_BASE};
 use falcon_core::{
     CameraGroupId, CameraId, DetectionEventRow, EventId, FaceEnrollmentId, FaceIdentity,
     FaceIdentityId, FaceLabel, FaceMatchRow, FaceSightingId, FaceSightingRow, ReviewItemId,
-    ReviewItemRow, ReviewSeverity,
+    ReviewItemRow, ReviewSeverity, StillId, StillKind, StillRow,
 };
 use falcon_db::{CameraGroup, Role};
 use jiff::{SignedDuration, Timestamp};
@@ -625,5 +625,74 @@ async fn a_caller_without_an_account_has_no_reviewed_mark() {
     let all = [row.id.to_string()];
     assert_eq!(search(&h, "anything", "reviewed=false").await, all);
     assert!(search(&h, "anything", "reviewed=true").await.is_empty());
+    h.client.assert_conformance();
+}
+
+/// adr/0083: an item carries its description wherever the API answers it,
+/// for those who may see its camera, and none before it has one.
+#[tokio::test]
+async fn an_item_carries_its_description() {
+    let h = Harness::new().await;
+    let camera = h.camera("porch").await;
+    let at = Timestamp::now() - SignedDuration::from_mins(10);
+    let (told, untold) = (
+        item(camera, at, ReviewSeverity::Alert),
+        item(
+            camera,
+            at - SignedDuration::from_mins(1),
+            ReviewSeverity::Alert,
+        ),
+    );
+    for row in [&told, &untold] {
+        h.infra.repos.reviews.upsert(row).await.unwrap();
+    }
+    let id = StillId::new();
+    let still = StillRow {
+        id,
+        camera_id: camera,
+        kind: StillKind::Thumbnail,
+        review_item_id: Some(told.id),
+        label: Some("person".into()),
+        started_at: at,
+        ended_at: at,
+        width: 320,
+        height: 180,
+        tiles: None,
+        storage_key: StillRow::key(camera, id),
+        size_bytes: 9,
+    };
+    h.infra.repos.stills.insert(&still).await.unwrap();
+    let text = "A person holding a parcel.";
+    let put = h.infra.repos.descriptions.put(id, Some(text.into()));
+    assert!(put.await.unwrap());
+
+    let listed = get(&h, "/api/review").await;
+    assert_eq!(listed[0]["description"], text);
+    assert!(listed[1]["description"].is_null());
+    let found = get(&h, "/api/review/search").await;
+    assert_eq!(found["items"][0]["item"]["description"], text);
+    assert!(found["items"][1]["item"]["description"].is_null());
+    let one = format!("/api/review/{}", told.id);
+    assert_eq!(get(&h, &one).await["description"], text);
+    let marked = h
+        .client
+        .put(&format!("{one}/bookmarked"))
+        .bearer(OPERATOR)
+        .send()
+        .await;
+    marked.assert_status(200);
+    assert_eq!(marked.json::<Value>()["description"], text);
+    let reviewed = h
+        .client
+        .put(&format!("{one}/reviewed"))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    reviewed.assert_status(200);
+    assert_eq!(reviewed.json::<Value>()["item"]["description"], text);
+
+    let (_, guest) = h.account("guest", Role::Viewer).await;
+    let res = h.client.get(&one).bearer(&guest).send().await;
+    res.assert_status(404);
     h.client.assert_conformance();
 }

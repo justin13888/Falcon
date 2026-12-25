@@ -2229,6 +2229,13 @@ export interface components {
             recording_id?: string | null;
             /** Format: uuid */
             segment_id?: string | null;
+            /**
+             * @description What its thumbnail shows, in an English sentence a model wrote. It is
+             *     a guess that may be wrong. Absent unless descriptions are on, until
+             *     it is written, which may be long after the item ended, and always on
+             *     an event of the stream.
+             */
+            description?: string | null;
             /** Format: date-time */
             acknowledged_at?: string | null;
             /** Format: date-time */
@@ -2710,6 +2717,29 @@ export interface components {
             vocabulary_path: string;
             vocabulary_sha256?: string | null;
         };
+        /**
+         * @description Events described in a sentence each, by a small model that runs on this
+         *     server. Experimental: it is often wrong about details, and about dark or
+         *     small pictures. Off by default.
+         */
+        DescriptionSettings: {
+            enabled: boolean;
+            /**
+             * @description The ONNX model that sees the picture. Another one describes only the
+             *     events that have no description.
+             */
+            vision_model_path: string;
+            vision_model_sha256?: string | null;
+            /** @description The ONNX model that turns tokens into the decoder's input. */
+            embeddings_model_path: string;
+            embeddings_model_sha256?: string | null;
+            /** @description The ONNX model that writes the sentence. */
+            decoder_model_path: string;
+            decoder_model_sha256?: string | null;
+            /** @description The vocabulary of the three. */
+            vocabulary_path: string;
+            vocabulary_sha256?: string | null;
+        };
         /** @description Sound-event classification. Off by default. */
         AudioSettings: {
             enabled: boolean;
@@ -2761,6 +2791,7 @@ export interface components {
             face: components["schemas"]["FaceSettings"];
             plates: components["schemas"]["PlateSettings"];
             search: components["schemas"]["SearchSettings"];
+            descriptions: components["schemas"]["DescriptionSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**
@@ -2778,6 +2809,7 @@ export interface components {
             face: components["schemas"]["FaceSettings"];
             plates: components["schemas"]["PlateSettings"];
             search: components["schemas"]["SearchSettings"];
+            descriptions: components["schemas"]["DescriptionSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**

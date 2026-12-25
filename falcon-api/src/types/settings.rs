@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use falcon_core::{
-    AudioConfig, DetectionConfig, FaceConfig, IngestConfig, PlateConfig, RuntimeSettings,
-    SearchConfig,
+    AudioConfig, DescriptionConfig, DetectionConfig, FaceConfig, IngestConfig, PlateConfig,
+    RuntimeSettings, SearchConfig,
 };
 use jiff::Timestamp;
 use kynos::prelude::*;
@@ -30,6 +30,7 @@ pub struct Settings {
     pub face: FaceSettings,
     pub plates: PlateSettings,
     pub search: SearchSettings,
+    pub descriptions: DescriptionSettings,
     pub audio: AudioSettings,
 }
 
@@ -44,6 +45,7 @@ pub struct UpdateSettings {
     pub face: FaceSettings,
     pub plates: PlateSettings,
     pub search: SearchSettings,
+    pub descriptions: DescriptionSettings,
     pub audio: AudioSettings,
 }
 
@@ -199,6 +201,27 @@ pub struct SearchSettings {
     pub text_model_path: String,
     pub text_model_sha256: Option<String>,
     /// The text model's byte-pair vocabulary.
+    pub vocabulary_path: String,
+    pub vocabulary_sha256: Option<String>,
+}
+
+/// Events described in a sentence each, by a small model that runs on this
+/// server. Experimental: it is often wrong about details, and about dark or
+/// small pictures. Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct DescriptionSettings {
+    pub enabled: bool,
+    /// The ONNX model that sees the picture. Another one describes only the
+    /// events that have no description.
+    pub vision_model_path: String,
+    pub vision_model_sha256: Option<String>,
+    /// The ONNX model that turns tokens into the decoder's input.
+    pub embeddings_model_path: String,
+    pub embeddings_model_sha256: Option<String>,
+    /// The ONNX model that writes the sentence.
+    pub decoder_model_path: String,
+    pub decoder_model_sha256: Option<String>,
+    /// The vocabulary of the three.
     pub vocabulary_path: String,
     pub vocabulary_sha256: Option<String>,
 }
@@ -485,6 +508,38 @@ impl From<SearchSettings> for SearchConfig {
     }
 }
 
+impl From<&DescriptionConfig> for DescriptionSettings {
+    fn from(c: &DescriptionConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            vision_model_path: path(&c.vision_model_path),
+            vision_model_sha256: c.vision_model_sha256.clone(),
+            embeddings_model_path: path(&c.embeddings_model_path),
+            embeddings_model_sha256: c.embeddings_model_sha256.clone(),
+            decoder_model_path: path(&c.decoder_model_path),
+            decoder_model_sha256: c.decoder_model_sha256.clone(),
+            vocabulary_path: path(&c.vocabulary_path),
+            vocabulary_sha256: c.vocabulary_sha256.clone(),
+        }
+    }
+}
+
+impl From<DescriptionSettings> for DescriptionConfig {
+    fn from(s: DescriptionSettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            vision_model_path: PathBuf::from(s.vision_model_path),
+            vision_model_sha256: s.vision_model_sha256,
+            embeddings_model_path: PathBuf::from(s.embeddings_model_path),
+            embeddings_model_sha256: s.embeddings_model_sha256,
+            decoder_model_path: PathBuf::from(s.decoder_model_path),
+            decoder_model_sha256: s.decoder_model_sha256,
+            vocabulary_path: PathBuf::from(s.vocabulary_path),
+            vocabulary_sha256: s.vocabulary_sha256,
+        }
+    }
+}
+
 impl From<&AudioConfig> for AudioSettings {
     fn from(c: &AudioConfig) -> Self {
         Self {
@@ -533,6 +588,7 @@ impl Settings {
             face: (&s.face).into(),
             plates: (&s.plates).into(),
             search: (&s.search).into(),
+            descriptions: (&s.descriptions).into(),
             audio: (&s.audio).into(),
         }
     }
@@ -553,6 +609,7 @@ impl UpdateSettings {
             face: self.face.into_config()?,
             plates: self.plates.into(),
             search: self.search.into(),
+            descriptions: self.descriptions.into(),
             audio: self.audio.into_config()?,
         })
     }
@@ -591,6 +648,17 @@ mod tests {
             vocabulary_path: "words.txt".into(),
             vocabulary_sha256: Some("e5".into()),
         };
+        settings.descriptions = DescriptionConfig {
+            enabled: true,
+            vision_model_path: "look.onnx".into(),
+            vision_model_sha256: Some("f6".into()),
+            embeddings_model_path: "tokens.onnx".into(),
+            embeddings_model_sha256: Some("a7".into()),
+            decoder_model_path: "write.onnx".into(),
+            decoder_model_sha256: Some("b8".into()),
+            vocabulary_path: "words.json".into(),
+            vocabulary_sha256: Some("c9".into()),
+        };
         settings.detection.motion_frame_height = 180;
         settings.detection.motion_contrast_normalization = false;
         settings.detection.motion_calibration = Duration::from_millis(2_500);
@@ -611,6 +679,7 @@ mod tests {
             face: shown.face,
             plates: shown.plates,
             search: shown.search,
+            descriptions: shown.descriptions,
             audio: shown.audio,
         }
         .into_settings()

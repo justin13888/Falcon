@@ -136,6 +136,12 @@ deleted [with the footage](../stream/retention.md#motion-activity).
 With `search.enabled`, off by default, the thumbnails of events are searched
 in words: see [search.md](search.md).
 
+## Event descriptions
+
+With `descriptions.enabled`, off by default and experimental, a small model
+writes a sentence about each event's thumbnail: see
+[descriptions.md](descriptions.md).
+
 ## Licence plates
 
 With `plates.enabled`, off by default, analysis reads the plates of tracked

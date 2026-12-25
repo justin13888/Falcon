@@ -14,7 +14,7 @@ use kynos::schema::registry::Registry;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ReviewPath, load};
+use super::{ReviewPath, describe, load};
 use crate::auth::Principal;
 use crate::context::ApiContext;
 use crate::error::ApiError;
@@ -277,10 +277,9 @@ pub(crate) async fn search_review_items(
             id: last.item.id,
         })
     });
-    Ok(Json(ReviewPage {
-        items: rows.into_iter().map(ReviewedItem::from).collect(),
-        next_cursor,
-    }))
+    let mut items: Vec<ReviewedItem> = rows.into_iter().map(ReviewedItem::from).collect();
+    describe(&api, items.iter_mut().map(|entry| &mut entry.item)).await?;
+    Ok(Json(ReviewPage { items, next_cursor }))
 }
 
 /// Counts the review items a search would return by the day they started on

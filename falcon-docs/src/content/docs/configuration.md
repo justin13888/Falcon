@@ -74,9 +74,9 @@ the same default an API-added camera gets.
 file shaped like the single configuration file used to be
 (`ConfigImport`), so an old `falcon.toml` imports as it is and its
 bootstrap sections are ignored. Each of `[ingest]`, `[detection]`,
-`[face]`, `[plates]`, `[search]`, `[audio]` present replaces that section of the stored
-settings; one absent is left alone. Each `[cameras.<label>]` is created or updated by
-its `id` (the label only names it in errors). A camera's password is read
+`[face]`, `[plates]`, `[search]`, `[descriptions]`, `[audio]` present replaces
+that section of the stored settings; one absent is left alone. Each
+`[cameras.<label>]` is created or updated by its `id` (the label only names it in errors). A camera's password is read
 once, from the variable `password_env` names, and sealed under the master
 key; a URL carrying credentials is refused. Everything is checked before
 anything is written, and a running server applies the result within its
@@ -333,6 +333,26 @@ clip-vocabulary`).
 | `text_model_path` | `"models/clip-text.onnx"` | embeds what is searched for; of the same CLIP |
 | `text_model_sha256` | unset | |
 | `vocabulary_path` | `"models/clip-vocabulary.txt"` | the text model's byte-pair vocabulary |
+| `vocabulary_sha256` | unset | |
+
+### `[descriptions]`
+
+[Events described in a sentence](cv/descriptions.md) (adr/0083).
+**Experimental and off by default**: nothing is loaded or stored until
+`enabled` is set and all four files are installed (`falcon models fetch --model
+smolvlm-vision --model smolvlm-embeddings --model smolvlm-decoder --model
+smolvlm-vocabulary`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | write a `description` for each review item |
+| `vision_model_path` | `"models/smolvlm-vision.onnx"` | sees the picture |
+| `vision_model_sha256` | unset | |
+| `embeddings_model_path` | `"models/smolvlm-embeddings.onnx"` | turns tokens into the decoder's input |
+| `embeddings_model_sha256` | unset | |
+| `decoder_model_path` | `"models/smolvlm-decoder.onnx"` | writes the sentence |
+| `decoder_model_sha256` | unset | |
+| `vocabulary_path` | `"models/smolvlm-vocabulary.json"` | the three models' vocabulary |
 | `vocabulary_sha256` | unset | |
 
 ### `[audio]`

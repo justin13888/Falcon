@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use falcon_core::{DetectionConfig, FaceConfig, PlateConfig, SearchConfig};
+use falcon_core::{DescriptionConfig, DetectionConfig, FaceConfig, PlateConfig, SearchConfig};
 use proptest::prelude::*;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -152,6 +152,20 @@ fn the_default_model_paths_are_pinned_files() {
     assert_eq!(search.image_model_path, installed("clip-image"));
     assert_eq!(search.text_model_path, installed("clip-text"));
     assert_eq!(search.vocabulary_path, installed("clip-vocabulary"));
+    let descriptions = DescriptionConfig::default();
+    assert_eq!(descriptions.vision_model_path, installed("smolvlm-vision"));
+    assert_eq!(
+        descriptions.embeddings_model_path,
+        installed("smolvlm-embeddings")
+    );
+    assert_eq!(
+        descriptions.decoder_model_path,
+        installed("smolvlm-decoder")
+    );
+    assert_eq!(
+        descriptions.vocabulary_path,
+        installed("smolvlm-vocabulary")
+    );
 }
 
 /// Only models whose license lets Falcon redistribute them are bundled, and

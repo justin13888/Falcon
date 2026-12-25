@@ -266,6 +266,13 @@ received.
 
 A keyframe is decoded once; requests before the next one share its JPEG.
 
+### Event descriptions (adr/0083)
+
+`description` on a review item is a sentence a model wrote about its thumbnail
+([cv/descriptions](../cv/descriptions.md)), a guess that may be wrong. The
+list, the search and every answer about one item carry it. It is `null` until
+written, and always in the event stream: read the item again to get it.
+
 ### Event search (adr/0081)
 
 **`/api/search?query=`** ranks events by how well their thumbnails match an

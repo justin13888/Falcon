@@ -703,6 +703,67 @@ impl falcon_vision::ClipEmbedder for NoClip {
     }
 }
 
+struct Speechless;
+
+#[async_trait::async_trait]
+impl falcon_vision::Describer for Speechless {
+    async fn describe(&self, _: bytes::Bytes) -> Result<Option<String>, falcon_vision::CvError> {
+        Ok(None)
+    }
+}
+
+/// adr/0083: events are described only when turned on with all four files
+/// installed, and never on one whose digest differs.
+#[tokio::test]
+async fn descriptions_need_the_switch_and_all_four_files() {
+    use falcon_core::DescriptionConfig;
+    type Part = fn(&mut DescriptionConfig) -> (&mut std::path::PathBuf, &mut Option<String>);
+    let parts: [Part; 4] = [
+        |c| (&mut c.vision_model_path, &mut c.vision_model_sha256),
+        |c| (&mut c.embeddings_model_path, &mut c.embeddings_model_sha256),
+        |c| (&mut c.decoder_model_path, &mut c.decoder_model_sha256),
+        |c| (&mut c.vocabulary_path, &mut c.vocabulary_sha256),
+    ];
+    let files = parts.map(|_| tempfile::NamedTempFile::new().unwrap());
+    let mut all = DescriptionConfig {
+        enabled: true,
+        ..DescriptionConfig::default()
+    };
+    for (part, file) in parts.iter().zip(&files) {
+        *part(&mut all).0 = file.path().to_path_buf();
+    }
+    let select = async |config: &DescriptionConfig| {
+        super::wire_describe::select_with(config, |models| {
+            assert_eq!(models.vision.path, all.vision_model_path);
+            assert_eq!(models.embeddings.path, all.embeddings_model_path);
+            assert_eq!(models.decoder.path, all.decoder_model_path);
+            assert_eq!(models.vocabulary.path, all.vocabulary_path);
+            Ok(Arc::new(Speechless))
+        })
+        .await
+        .map(|model| model.is_some())
+    };
+    assert!(select(&all).await.unwrap());
+    let off = DescriptionConfig {
+        enabled: false,
+        ..all.clone()
+    };
+    assert!(!select(&off).await.unwrap());
+    for (i, part) in parts.iter().enumerate() {
+        let (mut absent, mut changed) = (all.clone(), all.clone());
+        *part(&mut absent).0 = "/nonexistent/smolvlm".into();
+        *part(&mut changed).1 = Some("0".repeat(64));
+        assert!(!select(&absent).await.unwrap(), "file {i} absent");
+        assert!(
+            matches!(
+                select(&changed).await,
+                Err(falcon_vision::CvError::IntegrityFailed { .. })
+            ),
+            "file {i} changed"
+        );
+    }
+}
+
 /// adr/0081: search runs only when turned on with all three files
 /// installed, and never on one whose digest differs.
 #[tokio::test]

@@ -258,6 +258,9 @@ pinned ones from `deploy/models.manifest.toml` (adr/0055):
   because plates are off by default; install them the same way.
 - So are the [event search](../cv/search.md) models (`clip-image`, `clip-text`,
   `clip-vocabulary`). While search is on they take up to 800 MB of memory.
+- So are the [event description](../cv/descriptions.md) models
+  (`smolvlm-vision`, `smolvlm-embeddings`, `smolvlm-decoder`,
+  `smolvlm-vocabulary`). While descriptions are on they take up to 680 MB.
 - `--manifest PATH` reads a manifest that points at a local mirror, for
   air-gapped sites.
 

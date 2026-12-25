@@ -111,6 +111,9 @@
     <h3>{names}</h3>
     <span class="dim spread">{$cameraName(item.camera_id)}</span>
   </div>
+  {#if item.description}
+    <p>{item.description} <span class="dim">(described by a model, may be wrong)</span></p>
+  {/if}
   <p class="dim">
     <a href={`/ui/playback/${item.camera_id}?at=${at}`} onclick={link}>
       {dateTime(item.started_at)}

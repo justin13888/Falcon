@@ -16,8 +16,8 @@ use falcon_api::{
     with_api,
 };
 use falcon_core::{
-    AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, FaceMemory, FalconConfig,
-    GracefulShutdown, MetricsHandle, ServerConfig, StillStore, spawn_supervised,
+    AlertNotifier, AuthConfig, CameraStats, ClipExporter, EventBus, EventDescriptions, FaceMemory,
+    FalconConfig, GracefulShutdown, MetricsHandle, ServerConfig, StillStore, spawn_supervised,
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
@@ -228,6 +228,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) camera_stats: CameraStats,
     pub(super) stills: Arc<dyn StillStore>,
     pub(super) snapshots: Arc<dyn SnapshotSource>,
+    pub(super) descriptions: Arc<dyn EventDescriptions>,
     pub(super) event_search: Option<Arc<dyn EventSearcher>>,
     pub(super) disks: Option<StorageDisks>,
     /// The generation's scope: open event streams end when it does.
@@ -297,6 +298,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         camera_stats,
         stills,
         snapshots,
+        descriptions,
         event_search,
         disks,
         shutdown,
@@ -338,6 +340,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         camera_stats,
         stills,
         snapshots,
+        descriptions,
         event_search,
         disks,
         // Ends open event streams when the generation ends, so neither a

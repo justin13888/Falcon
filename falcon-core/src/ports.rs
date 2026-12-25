@@ -8,6 +8,7 @@
 //! reads enrolled faces through [`FaceGallery`] without a `falcon-db`
 //! dependency, and `falcon-db` implements both.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 
 use async_trait::async_trait;
@@ -91,6 +92,14 @@ pub trait StillStore: Send + Sync + 'static {
     async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError>;
     /// The JPEG of a stored still, or `None` when its object is gone.
     async fn open(&self, still: &StillRow) -> Result<Option<Bytes>, PortError>;
+}
+
+/// What events show, in a sentence each (adr/0083).
+#[async_trait]
+pub trait EventDescriptions: Send + Sync + 'static {
+    /// The descriptions that `items` have. One without is left out, and so
+    /// is one whose text cannot be read.
+    async fn of(&self, items: &[ReviewItemId]) -> Result<HashMap<ReviewItemId, String>, PortError>;
 }
 
 /// Where the faces of people not recognised are kept for a while (adr/0074):

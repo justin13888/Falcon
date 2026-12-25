@@ -206,6 +206,17 @@ text_model_sha256 = "00000000000000000000000000000000000000000000000000000000000
 vocabulary_path = "models/clip-vocabulary.txt"
 vocabulary_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
+[descriptions]
+enabled = true
+vision_model_path = "models/smolvlm-vision.onnx"
+vision_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+embeddings_model_path = "models/smolvlm-embeddings.onnx"
+embeddings_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+decoder_model_path = "models/smolvlm-decoder.onnx"
+decoder_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+vocabulary_path = "models/smolvlm-vocabulary.json"
+vocabulary_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
 [audio]
 enabled = true
 model_path = "models/yamnet.onnx"

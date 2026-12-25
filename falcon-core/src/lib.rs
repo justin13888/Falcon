@@ -40,11 +40,11 @@ pub use camera_stats::{
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,
-    ClusterConfig, ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig,
-    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE,
-    MaskConfig, MotionSource, ObservabilityConfig, PlateConfig, RtspTransport, RuntimeSettings,
-    SearchConfig, ServerConfig, SnapshotConfig, StorageBackendConfig, StorageConfig, ZoneConfig,
-    parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
+    ClusterConfig, ConfigImport, DatabaseConfig, DescriptionConfig, DetectionConfig,
+    EncryptionConfig, ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig,
+    MOVED_TO_DATABASE, MaskConfig, MotionSource, ObservabilityConfig, PlateConfig, RtspTransport,
+    RuntimeSettings, SearchConfig, ServerConfig, SnapshotConfig, StorageBackendConfig,
+    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
@@ -66,7 +66,9 @@ pub use ids::{
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, FaceMemory, PortError, ReviewSink, StillStore};
+pub use ports::{
+    DetectionSink, EventDescriptions, FaceGallery, FaceMemory, PortError, ReviewSink, StillStore,
+};
 pub use recording::{
     ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
     validate_recording_settings,

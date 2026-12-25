@@ -18,14 +18,18 @@ use falcon_storage::{ChunkStore, CredentialSealer, DiskMonitor, Storage};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
+use super::{
+    wire_analysis, wire_api, wire_describe, wire_models, wire_motion, wire_storage, wire_vision,
+};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::cluster::Cluster;
+use crate::event_descriptions::{EventDescriber, SealedDescriptions};
 use crate::event_search::EventSearch;
 use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
 use crate::stills::MediaStills;
+use crate::thumbnail_worker::ThumbnailWork as _;
 
 /// What every generation is built over and what outlives each one.
 pub(super) struct Lasting<'a> {
@@ -169,6 +173,7 @@ impl Generation {
         let plates =
             wire_models::select_plates(&settings.plates, object_detector.is_some()).await?;
         let clip = wire_models::select_search(&settings.search).await?;
+        let describer = wire_describe::select(&settings.descriptions).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
         let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
@@ -265,8 +270,18 @@ impl Generation {
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
         handles.push(face_memory.spawn_sweep(scope));
+        let seal = config.storage.encryption.enabled;
+        let descriptions =
+            SealedDescriptions::new(repos.descriptions.clone(), envelope.clone(), seal);
+        if let Some(model) = describer {
+            let describer = Arc::new(EventDescriber {
+                model,
+                descriptions: descriptions.clone(),
+                stills: stills.clone(),
+            });
+            handles.push(describer.spawn_worker(cluster, scope));
+        }
         let event_search = clip.map(|clip| {
-            let seal = config.storage.encryption.enabled;
             let stills = stills.clone();
             let (search, worker) =
                 EventSearch::start(clip, repos, stills, envelope, seal, cluster, scope);
@@ -312,6 +327,7 @@ impl Generation {
             camera_stats: camera_stats.clone(),
             stills,
             snapshots,
+            descriptions,
             event_search: event_search.map(|search| search as _),
             disks: wire_storage::storage_disks(config, disk_monitor),
             shutdown: scope,

@@ -30,10 +30,12 @@ use crate::ids::CameraId;
 use crate::recording::{RecordingSettings, validate_recording_settings};
 
 mod cluster;
+mod descriptions;
 mod search;
 mod settings;
 
 pub use cluster::ClusterConfig;
+pub use descriptions::DescriptionConfig;
 pub use search::SearchConfig;
 pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
 
@@ -72,6 +74,7 @@ pub const MOVED_TO_DATABASE: &[&str] = &[
     "face",
     "plates",
     "search",
+    "descriptions",
     "audio",
     "cameras",
 ];
@@ -228,6 +231,8 @@ pub struct ConfigImport {
     #[serde(default)]
     pub search: Option<SearchConfig>,
     #[serde(default)]
+    pub descriptions: Option<DescriptionConfig>,
+    #[serde(default)]
     pub audio: Option<AudioConfig>,
     /// Keyed by a label that only names the camera in errors; the camera's
     /// `id` is its identity.
@@ -296,6 +301,9 @@ impl ConfigImport {
         if let Some(search) = &self.search {
             settings.search = search.clone();
         }
+        if let Some(descriptions) = &self.descriptions {
+            settings.descriptions = descriptions.clone();
+        }
         if let Some(audio) = &self.audio {
             settings.audio = audio.clone();
         }
@@ -310,6 +318,7 @@ impl ConfigImport {
             || self.face.is_some()
             || self.plates.is_some()
             || self.search.is_some()
+            || self.descriptions.is_some()
             || self.audio.is_some()
     }
 

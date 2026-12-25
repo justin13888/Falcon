@@ -88,6 +88,15 @@ fn search_is_off_until_turned_on() {
     assert_eq!(stored.search, crate::SearchConfig::default());
 }
 
+/// adr/0083: nothing is described until someone asks for it, and settings
+/// stored before there were descriptions stay off.
+#[test]
+fn descriptions_are_off_until_turned_on() {
+    let stored: RuntimeSettings = serde_json::from_str(r#"{"audio":{"enabled":true}}"#).unwrap();
+    assert!(!stored.descriptions.enabled);
+    assert_eq!(stored.descriptions, crate::DescriptionConfig::default());
+}
+
 /// adr/0046 pins what a camera that names no settings runs with.
 #[test]
 fn camera_settings_defaults_are_pinned() {

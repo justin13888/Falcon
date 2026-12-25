@@ -10,8 +10,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AlertNotifier, CameraId, CameraStats, ClipExporter, FaceMemory, PortError, RuntimeSettings,
-    StillRow, StillStore,
+    AlertNotifier, CameraId, CameraStats, ClipExporter, EventDescriptions, FaceMemory, PortError,
+    RuntimeSettings, StillRow, StillStore,
 };
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CredentialSealer, DiskMonitor};
@@ -245,6 +245,8 @@ pub struct ApiContext {
     pub snapshots: Arc<dyn SnapshotSource>,
     /// Talks through the speakers of cameras.
     pub talkback: Arc<dyn Talkback>,
+    /// What events show, in a sentence each (adr/0083).
+    pub descriptions: Arc<dyn EventDescriptions>,
     /// Searches events in words. `None` while search is off or one of its
     /// models is missing.
     pub event_search: Option<Arc<dyn EventSearcher>>,

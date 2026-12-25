@@ -59,6 +59,10 @@ Each model has a path key and an optional SHA-256 key (all under
 | Event search, pictures | `search.image_model_path` (`models/clip-image.onnx`) | `search.image_model_sha256` | `config/search.rs` `SearchConfig` |
 | Event search, text | `search.text_model_path` (`models/clip-text.onnx`) | `search.text_model_sha256` | `config/search.rs` `SearchConfig` |
 | Event search, vocabulary | `search.vocabulary_path` (`models/clip-vocabulary.txt`) | `search.vocabulary_sha256` | `config/search.rs` `SearchConfig` |
+| Event descriptions, pictures | `descriptions.vision_model_path` (`models/smolvlm-vision.onnx`) | `descriptions.vision_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, tokens | `descriptions.embeddings_model_path` (`models/smolvlm-embeddings.onnx`) | `descriptions.embeddings_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, sentence | `descriptions.decoder_model_path` (`models/smolvlm-decoder.onnx`) | `descriptions.decoder_model_sha256` | `config/descriptions.rs` `DescriptionConfig` |
+| Event descriptions, vocabulary | `descriptions.vocabulary_path` (`models/smolvlm-vocabulary.json`) | `descriptions.vocabulary_sha256` | `config/descriptions.rs` `DescriptionConfig` |
 
 All SHA-256 keys default to `None` (verification skipped — see D1).
 

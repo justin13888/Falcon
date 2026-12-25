@@ -1,5 +1,6 @@
 //! A task that makes something of every thumbnail, newest first, on the
-//! server that leads: what [event search](crate::event_search) ranks.
+//! server that leads: what [event search](crate::event_search) ranks, and the
+//! [descriptions](crate::event_descriptions) of events.
 
 use std::collections::HashMap;
 use std::sync::Arc;

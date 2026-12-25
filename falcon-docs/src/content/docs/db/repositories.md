@@ -216,6 +216,16 @@ the CLIP embeddings of thumbnails, as bytes the caller sealed or did not.
 | `put` | Stores an embedding in place of any the still has, or that the model cannot embed it; `false` when the still is gone. |
 | `list` | One model's embeddings for a set of cameras and a stretch of time, newest first, by keyset. |
 
+**`DescriptionRepo`** (`repositories/description.rs`, migration 0033, adr/0083):
+what thumbnails show, in a sentence each, as bytes the caller sealed or did
+not.
+
+| Method | Contract |
+|---|---|
+| `list_missing` | Review items' thumbnails without a description, newest first, by keyset. |
+| `put` | Stores a description in place of any the still has, or that there is nothing to say of it; `false` when the still is gone. |
+| `for_items` | The descriptions of a set of review items, one at most for each. |
+
 **`HoldRepo`** (`repositories/hold.rs`, migration 0021, adr/0064): the
 predicate that decides what a hold pins (`held_chunk!`) lives here and is
 shared by every `ChunkRepo` query above that mentions held chunks.
