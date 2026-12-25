@@ -13,7 +13,7 @@ use falcon_core::{
     AlertNotifier, CameraId, CameraStats, ClipExporter, FaceMemory, PortError, RuntimeSettings,
     StillRow, StillStore,
 };
-use falcon_db::Repositories;
+use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CredentialSealer, DiskMonitor};
 use falcon_vision::{FaceEnroller, FaceMatcher};
 use jiff::Timestamp;
@@ -126,6 +126,44 @@ impl SnapshotSource for NoopCameraLifecycle {
     }
 }
 
+/// Why a camera could not be talked to. The message reaches the client as
+/// the problem's `detail`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TalkError {
+    #[error("somebody else is talking to this camera; try again when they are done")]
+    Busy,
+    /// Nothing Falcon can send to, and why.
+    #[error("this camera cannot be talked to: {0}")]
+    Unsupported(String),
+    #[error("the camera did not take the call")]
+    Unreachable,
+    #[error("the audio ended before all of it was played")]
+    Interrupted,
+}
+
+/// A camera's speaker, taken until this is dropped.
+#[async_trait]
+pub trait Talker: Send {
+    /// Play `speech`, 16-bit mono at 8 kHz, resolving once the camera was
+    /// sent all of it. Dropping the future stops the audio.
+    async fn say(self: Box<Self>, speech: &[i16]) -> Result<(), TalkError>;
+}
+
+/// Opens cameras' speakers, each to one talker at a time (adr/0082).
+#[async_trait]
+pub trait Talkback: Send + Sync {
+    /// Take the camera's speaker. Whether the camera allows it is the
+    /// caller's to check.
+    async fn open(&self, camera: &CameraRecord) -> Result<Box<dyn Talker>, TalkError>;
+}
+
+#[async_trait]
+impl Talkback for NoopCameraLifecycle {
+    async fn open(&self, _camera: &CameraRecord) -> Result<Box<dyn Talker>, TalkError> {
+        Err(TalkError::Unsupported("no camera is running".to_owned()))
+    }
+}
+
 /// What to look for in the thumbnails of events (adr/0081).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventQuery {
@@ -201,6 +239,8 @@ pub struct ApiContext {
     pub stills: Arc<dyn StillStore>,
     /// Makes snapshots of the main streams of running cameras.
     pub snapshots: Arc<dyn SnapshotSource>,
+    /// Talks through the speakers of cameras.
+    pub talkback: Arc<dyn Talkback>,
     /// Searches events in words. `None` while search is off or one of its
     /// models is missing.
     pub event_search: Option<Arc<dyn EventSearcher>>,

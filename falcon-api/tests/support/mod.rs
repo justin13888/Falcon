@@ -20,7 +20,7 @@ use bytes::Bytes;
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraChecker, CameraLifecycle, DiscoveryBackend,
     EventSearcher, JournalFeed, NoCameraCheck, NoDiscovery, NoopCameraLifecycle, SettingsLifecycle,
-    SnapshotSource, StorageDisks, TokenVerifier, secret_digest,
+    SnapshotSource, StorageDisks, Talkback, TokenVerifier, secret_digest,
 };
 use falcon_core::{CameraId, PortError, SessionId, StillRow, StillStore, UserId};
 use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
@@ -64,6 +64,7 @@ pub struct Options {
     pub cameras: Option<CameraRepoWrapper>,
     pub stills: Arc<dyn StillStore>,
     pub snapshots: Arc<dyn SnapshotSource>,
+    pub talkback: Arc<dyn Talkback>,
     /// Searches events in words; `None` is a server with search off.
     pub event_search: Option<Arc<dyn EventSearcher>>,
     /// Embeds enrolled photos; `None` is a server without face recognition.
@@ -106,6 +107,7 @@ impl Default for Options {
             cameras: None,
             stills: Arc::new(MemoryStills::default()),
             snapshots: Arc::new(NoopCameraLifecycle),
+            talkback: Arc::new(NoopCameraLifecycle),
             event_search: None,
             enroller: Some(photos::enroller(&[])),
             disks: None,
@@ -173,6 +175,7 @@ impl Harness {
             camera_stats: falcon_core::CameraStats::new(),
             stills: options.stills,
             snapshots: options.snapshots,
+            talkback: options.talkback,
             event_search: options.event_search,
             disks: options.disks,
             shutdown: CancellationToken::new(),

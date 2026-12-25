@@ -19,6 +19,7 @@ mod signal;
 mod snapshots;
 mod stills;
 mod store;
+mod talk_backend;
 mod ui;
 mod wiring;
 

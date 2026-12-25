@@ -272,6 +272,26 @@ response's RTP-Info `rtptime` under its default timestamp policy, so
   (`None`). The supervisor treats all of these as "reconnect with
   backoff" — the split is diagnostic only.
 
+### Talk-back (adr/0082)
+
+`Speaker` (`falcon-ingest/src/talkback.rs`) sends audio to a camera, for
+[`POST /api/cameras/{id}/talk`](../api/http.md#talk-back-adr0082). It is not
+part of ingest: every utterance opens an RTSP session of its own, with the
+camera's credentials, and ends it.
+
+- `DESCRIBE` asks for `www.onvif.org/ver20/backchannel`. The first
+  `a=sendonly` audio stream that takes G.711 at 8 kHz is set up, alone and
+  over TCP whatever the camera's `transport`. Opening the session has
+  `ingest.connect_timeout` in all.
+- Samples are companded to µ-law or A-law and sent as 20 ms RTP packets in
+  real time, then a quarter second of silence, so that a camera which
+  buffers finishes the last word.
+- The session's teardown is waited for, up to 2 s, before the next talker
+  may start.
+
+`testkit::SpeakerCamera` is the camera the tests talk to. **No real one has
+been tried.**
+
 ### `SyntheticCameraIngest` — dev/test tooling
 
 An in-memory generator, **not a production ingest**: it exists for tests,

@@ -322,6 +322,10 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         // writes rebuild the generation (adr/0046).
         camera_lifecycle,
         settings_lifecycle,
+        talkback: Arc::new(crate::talk_backend::CameraTalkback::new(
+            credentials.clone(),
+            camera_registry.ingest().clone(),
+        )),
         credentials,
         // WS-Discovery behind the admin-gated `POST /api/discovery`
         // (stream/onvif.md).

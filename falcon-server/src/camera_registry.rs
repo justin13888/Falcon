@@ -363,6 +363,11 @@ impl CameraRegistry {
         Ok(())
     }
 
+    /// How sessions with the cameras are opened.
+    pub(crate) fn ingest(&self) -> &IngestConfig {
+        &self.deps.ingest
+    }
+
     fn recorded(&self, id: CameraId) -> RecordedHls {
         RecordedHls::new(
             id,
