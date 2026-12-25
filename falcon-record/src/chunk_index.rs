@@ -173,14 +173,16 @@ mod tests {
     const KEY: &str = "cameras/c/segments/recording-r/chunk-00000000.chunk";
 
     /// A sealed chunk whose fragments have these lengths, in milliseconds
-    /// and bytes, as the server that recorded it has it.
-    fn recorded(fragments: &[(u32, u64)]) -> ChunkFootage {
+    /// and bytes, each after that many bytes no row names, as the server
+    /// that recorded it has it.
+    fn recorded(fragments: &[(u32, u64, u64)]) -> ChunkFootage {
         let (camera_id, recording_id) = (CameraId::new(), RecordingId::new());
         let start = Timestamp::from_second(1_800_000_000).unwrap();
         let (mut at, mut offset) = (start, 0);
         let mut segments = Vec::new();
-        for (sequence, &(millis, size)) in (7..).zip(fragments) {
+        for (sequence, &(millis, size, unnamed)) in (7..).zip(fragments) {
             let duration_seconds = f64::from(millis) / 1000.0;
+            offset += unnamed;
             segments.push(Segment {
                 id: SegmentId::new(),
                 recording_id,
@@ -229,9 +231,15 @@ mod tests {
 
     proptest! {
         /// A chunk's index gives back every row of it, to the nanosecond.
+        /// Bytes between fragments that no row names are no fault: a
+        /// fragment whose row could not be written leaves them, and the
+        /// others play.
         #[test]
         fn an_index_gives_its_rows_back(
-            fragments in prop::collection::vec((1_u32..10_000, 1_u64..1 << 40), 1..40),
+            fragments in prop::collection::vec(
+                (1_u32..10_000, 1_u64..1 << 40, prop_oneof![Just(0), 1_u64..1 << 40]),
+                1..40,
+            ),
         ) {
             let footage = recorded(&fragments);
             let back = read_back(&footage, footage.chunk.size_bytes).unwrap();
@@ -243,11 +251,13 @@ mod tests {
     /// made of it: a store without encryption authenticates nothing.
     #[test]
     fn an_index_that_contradicts_its_chunk_is_refused() {
-        let footage = recorded(&[(2000, 10), (2000, 20)]);
+        let footage = recorded(&[(2000, 10, 0), (2000, 20, 0)]);
         assert_matches!(read_back(&footage, 29), Err(IndexError::Contradicts(_)));
-        let mut gap = footage.clone();
-        gap.segments[1].byte_offset += 1;
-        assert_matches!(read_back(&gap, 100), Err(IndexError::Contradicts(_)));
+        let gap = recorded(&[(2000, 10, 0), (2000, 20, 5)]);
+        assert_matches!(read_back(&gap, 34), Err(IndexError::Contradicts(_)));
+        let mut overlap = footage.clone();
+        overlap.segments[1].byte_offset -= 1;
+        assert_matches!(read_back(&overlap, 100), Err(IndexError::Contradicts(_)));
         let index = encode(&footage).unwrap().unwrap();
         let key = StorageKey::new(KEY).unwrap();
         assert_matches!(

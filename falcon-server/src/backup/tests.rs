@@ -1007,6 +1007,93 @@ async fn an_altered_index_is_reported() {
     assert!(!dir.path().join("server/segments").join(&late).exists());
 }
 
+/// A fragment whose row could not be written leaves bytes in its chunk that
+/// no row names, and the recorder goes on in the same chunk. The rest plays,
+/// so verification accepts the chunk and a restore brings it back.
+#[tokio::test]
+async fn a_chunk_with_an_unindexed_fragment_in_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    // The day's data key is made with its first footage.
+    server.record().await;
+    server.snapshot().await;
+    let late = server.begin().await;
+    let unnamed = Bytes::from_static(b"its row was not written");
+    let key = StorageKey::new(&*late).unwrap();
+    let camera = server.camera;
+    server.media.append(&key, camera, unnamed).await.unwrap();
+    server.fragment(&late, 3).await;
+    server.seal(&late).await;
+    let played = server.play(&late).await;
+    assert_eq!(played, ["init", "fragment 1", "fragment 3"]);
+    server.replicate_and_stop().await;
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&late).await, played);
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+}
+
+/// Put `to` in the place of `from`, of the same length, throughout the
+/// replica's copy of `chunk`, which is not encrypted.
+fn alter(dir: &Path, chunk: &str, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len(), "the size gives nothing away");
+    let path = dir.join("replica").join(chunk);
+    let mut body = std::fs::read(&path).unwrap();
+    let mut found = false;
+    for at in 0..=body.len() - from.len() {
+        if body[at..].starts_with(from.as_bytes()) {
+            body[at..at + from.len()].copy_from_slice(to.as_bytes());
+            found = true;
+        }
+    }
+    assert!(found, "{from} is in {chunk}");
+    std::fs::write(&path, body).unwrap();
+}
+
+/// Without encryption an altered index opens. Verification judges what it
+/// says as a restore does, while the server still has the footage.
+#[tokio::test]
+async fn verification_refuses_the_indexes_a_restore_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.storage.encryption.enabled = false;
+    let server = Server::start(&cfg).await;
+    let sound = server.record().await;
+    server.snapshot().await;
+    let overlapping = server.record().await;
+    let malformed = server.record().await;
+    let foreign = server.record().await;
+    let segments = &server.repos.segments;
+    let first = segments.list_for_chunk(&sound).await.unwrap();
+    let own = segments.list_for_chunk(&foreign).await.unwrap();
+    server.replicate_and_stop().await;
+    alter(dir.path(), &overlapping, r#""size":10"#, r#""size":99"#);
+    alter(dir.path(), &malformed, r#""fragments""#, r#""fragmentz""#);
+    let [other, id] = [&first, &own].map(|rows| rows[0].id.to_string());
+    // This one names a fragment of the sound chunk.
+    alter(dir.path(), &foreign, &id, &other);
+
+    let named = |report: &Report, key: &str| report.lines.iter().any(|l| l.contains(key));
+    let judged = |report: &Report| {
+        [&overlapping, &malformed, &foreign].map(|key| named(report, key)) == [true; 3]
+            && !named(report, &sound)
+    };
+    let verified = verify(&cfg, true).await;
+    assert!(!verified.complete);
+    assert!(judged(&verified), "{:#?}", verified.lines);
+    lose_the_server(dir.path());
+    let restored = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!restored.complete);
+    assert!(judged(&restored), "{:#?}", restored.lines);
+}
+
 /// What was read from one replica is owed to the others, which may never
 /// have got it.
 #[tokio::test]
