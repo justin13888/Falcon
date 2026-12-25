@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{BuildInfo, CameraId, RecordingSettings};
+use falcon_core::{BuildInfo, CameraId, RecordingMode, RecordingSettings};
 use falcon_db::{ChunkTier, DbError, TierUsage};
 use jiff::{SignedDuration, Timestamp};
 use kynos::prelude::*;
@@ -218,7 +218,7 @@ async fn every_camera(api: &ApiContext) -> Result<Vec<falcon_db::Camera>, ApiErr
 enum Policy {
     Swept(RecordingSettings),
     /// Retention skips a camera whose settings it cannot read: its new
-    /// chunks are never tiered, and none of its footage is deleted.
+    /// chunks are never tiered, and only eviction deletes its footage.
     Unreadable,
 }
 
@@ -243,11 +243,12 @@ async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<P
 /// from `start` to `until`: `None` where that is too short to tell, or where
 /// retention may have deleted some of what was recorded in it.
 ///
-/// Both the quota and disk pressure delete oldest first, the quota taking
-/// events only once no continuous footage is left. So continuous footage
-/// that reaches back to `start` shows neither tier was cut short, and event
-/// footage that does speaks for itself alone. Held chunks show nothing:
-/// they stay whatever is deleted around them (adr/0066).
+/// Both the quota and eviction delete oldest first, and events only once no
+/// other footage is left. So continuous footage that reaches back to `start`
+/// shows neither tier was cut short, and event footage that does speaks for
+/// itself alone: with no continuous footage beside it, that may all have
+/// been deleted (adr/0086). Held chunks show nothing: they stay whatever is
+/// deleted around them (adr/0066).
 ///
 /// The quota counts held footage tiered `discard`, which only its hold
 /// keeps, so it is added to the continuous bytes; it is no growth, since
@@ -269,9 +270,10 @@ fn kept_bytes(
     let growth = |added: u64, whole: bool| {
         (whole && observed >= GROWTH_MIN).then(|| per_day(added, observed))
     };
-    if matches!(policy, Policy::Unreadable) {
+    let Policy::Swept(settings) = policy else {
         let sum = |of: fn(&TierUsage) -> u64| tiers.iter().map(of).fold(0, u64::saturating_add);
-        let whole = tiers.iter().all(idle) || tiers.iter().any(reaches_back);
+        let mut others = tiers.iter().filter(|t| t.tier != ChunkTier::Event);
+        let whole = tiers.iter().all(idle) || others.any(reaches_back);
         let all = TierBytes {
             bytes: sum(|t| t.bytes),
             held: sum(|t| t.held_bytes),
@@ -282,7 +284,7 @@ fn kept_bytes(
             ..TierBytes::default()
         };
         return (all, none);
-    }
+    };
     let find = |tier| tiers.iter().find(|t| t.tier == tier);
     let bytes = |usage: Option<&TierUsage>, untouched: bool| {
         usage.map_or_else(
@@ -298,14 +300,25 @@ fn kept_bytes(
         )
     };
     let continuous = find(ChunkTier::Continuous);
+    let event = find(ChunkTier::Event);
     let discarded = find(ChunkTier::Discard).map_or(0, |t| t.held_bytes);
     let mut kept = bytes(continuous, false);
+    let only_events = continuous.is_none_or(idle) && !event.is_none_or(idle);
+    if only_events && keeps_continuous(settings) {
+        kept.per_day = None;
+    }
     kept.bytes = kept.bytes.saturating_add(discarded);
     kept.held = kept.held.saturating_add(discarded);
-    (
-        kept,
-        bytes(find(ChunkTier::Event), continuous.is_some_and(reaches_back)),
-    )
+    (kept, bytes(event, continuous.is_some_and(reaches_back)))
+}
+
+/// Whether the camera's mode, or that of any schedule window, keeps footage
+/// no event overlaps.
+fn keeps_continuous(settings: &RecordingSettings) -> bool {
+    let windows = settings.schedule.windows.iter().map(|w| w.mode);
+    std::iter::once(settings.mode)
+        .chain(windows)
+        .any(|mode| mode != RecordingMode::Events)
 }
 
 #[allow(clippy::cast_precision_loss)]

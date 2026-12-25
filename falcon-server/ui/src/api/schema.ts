@@ -3456,7 +3456,9 @@ export interface components {
              * @description Footage kept a day, measured over the last one. Null until the
              *     camera has about two hours of history, and where the footage still
              *     held does not reach back over that day: deleting it, for the quota
-             *     or for disk space, may have taken part of what was recorded.
+             *     or for disk space, may have taken part of what was recorded. Null
+             *     too where only event footage is left of a camera that also keeps
+             *     other footage, which is deleted first.
              */
             bytes_per_day?: number | null;
             /** @description When `kept_bytes` reaches `quota_bytes`; null without a quota. */

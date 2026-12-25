@@ -1,0 +1,42 @@
+amends "Adr.pkl"
+
+id = 86
+title = "Growth is unknown where only event footage is left"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Record 67 has the health API measure growth from the footage still kept, and report null where deletion may have taken part of the measured day. It does not say how to read a tier with no footage left."
+  "The quota and eviction delete a camera's other footage before its event footage (record 66). Where events fill the space, no continuous footage is left, and its growth read as a known 0: the camera's forecast became `stable` once its quota was raised (#123)."
+  "Deleting leaves no trace, so a tier that was emptied looks like one that never held anything."
+}
+decision {
+  "This record adds to record 67, whose rules stand. They apply to each tier: a camera's growth is known only where that of its continuous and of its event footage both are."
+  "Continuous growth is null where event footage is left and no continuous footage is, if the camera's mode or that of any schedule window is `continuous` or `motion`."
+  "Where every mode is `events`, no continuous footage is ever kept, so its growth is a known 0."
+  "Footage of a tier that is all held and from before the measured day counts as none, on either side: a hold outlasts what is deleted around it. A camera left with only that grows by nothing, as one with no footage does."
+  "For a camera whose recording settings cannot be read, only footage not tiered `event` that reaches back to the start of the measured day shows that day is whole. Retention skips such a camera, but eviction does not."
+}
+consequences {
+  "A camera whose continuous footage expired while it was off, or that saw no motion within `continuous_days` in motion mode, reads as unknown until its events expire or it keeps continuous footage from the start of a measured day again."
+  "Such a camera leaves the disk forecast unknown too, unless it holds nine tenths of its quota (record 67)."
+  "A mode counts even where the schedule never lets it apply, as a `continuous` camera with `events` windows over the whole week."
+}
+alternatives {
+  new {
+    option = "Read a missing tier as no growth"
+    rejectedBecause =
+      "It forecasts `stable` for a camera whose footage is being deleted as fast as it is recorded."
+  }
+  new {
+    option = "Record what the quota and eviction delete"
+    rejectedBecause =
+      "It would tell the two apart exactly, but needs a table written on every deletion, for a forecast that corrects itself within a day of the space being enough."
+  }
+  new {
+    option = "Count old held events as event footage left"
+    rejectedBecause =
+      "A hold never expires, so one held clip of a retired camera would leave the disk forecast unknown for good."
+  }
+}
+issues { 49; 123 }
+tags { "api"; "storage" }
