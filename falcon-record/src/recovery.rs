@@ -1,4 +1,4 @@
-//! Chunk recovery, at boot and at runtime (adr/0008, adr/0036).
+//! Chunk recovery, at boot and at runtime (adr/0036).
 //!
 //! A chunk is `open` while its recorder appends to it. One still open at
 //! boot was left by a crash, and its spool entry, its uploaded object (if
@@ -249,7 +249,7 @@ async fn recover_one(
     };
     let ended_at = fragment_end(last.started_at, last.duration_seconds);
     // Whether its writer saw motion died with it: count it as motion, so
-    // a motion-mode camera keeps footage it cannot judge (adr/0044).
+    // a motion-mode camera keeps footage it cannot judge (adr/0066).
     chunks.seal(key, ended_at, size, true).await?;
     report.sealed += 1;
     counter!("falcon_recovery_chunks_total", "outcome" => "sealed").increment(1);

@@ -363,7 +363,7 @@ async fn synthetic_pipeline_writes_segments() {
     }
 }
 
-/// adr/0060: the hole a reconnect leaves between two recordings is one
+/// adr/0067: the hole a reconnect leaves between two recordings is one
 /// gap, and consecutive segments of one recording leave none.
 #[tokio::test]
 async fn a_reconnect_is_one_gap_in_the_measured_footage() {
@@ -1254,7 +1254,7 @@ impl MotionGate for WindowGate {
     }
 }
 
-/// adr/0044: the gate's verdict never drops a frame. Every frame is
+/// adr/0066: the gate's verdict never drops a frame. Every frame is
 /// recorded, and only the chunks holding frames with motion are sealed
 /// as having motion, for retention to judge later.
 #[tokio::test]

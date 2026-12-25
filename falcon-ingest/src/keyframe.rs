@@ -1,9 +1,8 @@
 //! Per-camera keyframe broadcaster.
 //!
-//! The recorder consumes the entire frame stream, but the CV pipeline only
-//! wants keyframes. The broadcaster acts as a fan-out so multiple consumers
-//! (CV scheduler, future webhooks, etc.) can subscribe to the same stream
-//! without interfering with the recorder.
+//! The recorder consumes the entire frame stream, but the motion gates, and
+//! the analysis of a camera without a substream, want only its keyframes.
+//! Each subscribes here and never interferes with the recorder.
 //!
 //! Subscribers receive a [`tokio_stream::Stream`] of [`KeyframeNotice`]s;
 //! lagging subscribers drop the oldest messages and resume from the latest
@@ -172,7 +171,6 @@ mod tests {
     use std::time::Duration;
 
     use tokio::time::timeout;
-    use tokio_stream::StreamExt as _;
 
     use super::*;
 

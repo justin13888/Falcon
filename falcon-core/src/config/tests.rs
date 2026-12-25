@@ -349,7 +349,7 @@ fn shedding_knobs_are_bounded() {
 
 /// A review gap below the one-second review tick would close the open
 /// item on every analysed frame, one item per frame rather than per
-/// activity, so it is refused at load (adr/0038).
+/// activity, so it is refused at load (adr/0047).
 #[test]
 fn review_gap_is_at_least_one_second() {
     for (gap, ok) in [
@@ -1318,7 +1318,7 @@ fn unknown_zone_key_is_rejected() {
     });
 }
 
-/// adr/0038: a zone's object filters and a camera's masks parse from the
+/// adr/0047: a zone's object filters and a camera's masks parse from the
 /// documented shape, and absent filters count everything.
 #[test]
 fn zone_filters_and_masks_parse() {
@@ -1360,7 +1360,7 @@ fn zone_filters_and_masks_parse() {
     });
 }
 
-/// adr/0038: out-of-range filters and broken masks are load errors
+/// adr/0047: out-of-range filters and broken masks are load errors
 /// naming the zone or mask.
 #[test]
 fn invalid_zone_filters_and_masks_are_load_errors() {

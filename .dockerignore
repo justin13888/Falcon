@@ -17,7 +17,6 @@ falcon-server/ui/e2e/
 .git/
 .github/
 *.md
-!README.md
 
 # Local state that has no business in an image build.
 *.db

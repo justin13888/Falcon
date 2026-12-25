@@ -37,9 +37,8 @@ enum Service {
 /// header.
 ///
 /// Media and Events requests default to the device-service URL; call
-/// [`resolve_service_endpoints`](Self::resolve_service_endpoints) (or the
-/// `with_*_url` setters) to address the per-service XAddrs a device
-/// advertises via `GetCapabilities`.
+/// [`resolve_service_endpoints`](Self::resolve_service_endpoints) to address
+/// the per-service XAddrs a device advertises via `GetCapabilities`.
 #[derive(Debug, Clone)]
 pub struct OnvifClient {
     http: reqwest::Client,
@@ -118,20 +117,6 @@ impl OnvifClient {
         self.username = Some(username.into());
         self.password_env = None;
         self.password = Some(password);
-        self
-    }
-
-    /// Address Media-service requests to this URL instead of the device URL.
-    #[must_use]
-    pub fn with_media_url(mut self, url: Url) -> Self {
-        self.media_url = url;
-        self
-    }
-
-    /// Address Events-service requests to this URL instead of the device URL.
-    #[must_use]
-    pub fn with_events_url(mut self, url: Url) -> Self {
-        self.events_url = url;
         self
     }
 

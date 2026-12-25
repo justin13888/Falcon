@@ -106,7 +106,7 @@ impl RecordedHls {
     /// sequence)` pair (per-recording sequences restart at 0, so a bare
     /// sequence does not name a segment).
     ///
-    /// A segment is one fragment of a chunk (adr/0008), so its bytes are a
+    /// A segment is one fragment of a chunk (adr/0036), so its bytes are a
     /// byte range of the chunk that only its index row knows, and every
     /// fetch reads that row first: it says whose camera the fragment is and
     /// that retention still keeps it. The bytes then come from the cache of

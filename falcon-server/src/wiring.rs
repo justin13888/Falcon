@@ -2,7 +2,7 @@
 //!
 //! [`run_server`] fixes the order subsystems start and drain in; each
 //! subsystem's construction lives in its own `wire_*` module
-//! (adr/0029-crate-topology.pkl), and what the runtime settings shape is
+//! (adr/0077), and what the runtime settings shape is
 //! one [`generation`] (adr/0046).
 
 mod generation;
@@ -131,7 +131,7 @@ pub(crate) async fn run_server(
     probes.startup().complete(StartupStep::Migrations);
 
     // Storage backends. With encryption on, this reads the master key and
-    // checks it wraps every stored data key (adr/0051).
+    // checks it wraps every stored data key (adr/0052).
     let wire_storage::StorageStack {
         storage,
         media,
@@ -152,7 +152,7 @@ pub(crate) async fn run_server(
     }
     // Review items a crash or a lost write left open, of every camera no
     // other server records, including ones since removed, are closed before
-    // analysis starts (adr/0038, adr/0075). Each analyzer also sweeps its
+    // analysis starts (adr/0047, adr/0075). Each analyzer also sweeps its
     // own camera as it starts.
     match repos.reviews.close_unowned().await {
         Ok(0) => {}

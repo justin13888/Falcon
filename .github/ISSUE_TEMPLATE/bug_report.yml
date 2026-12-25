@@ -83,4 +83,4 @@ body:
     attributes:
       label: Which decision record or page does this contradict?
       description: Optional.
-      placeholder: "adr/0044 decision 3 says …, but Falcon …"
+      placeholder: "adr/0066 decision 3 says …, but Falcon …"

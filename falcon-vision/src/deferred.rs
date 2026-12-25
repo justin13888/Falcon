@@ -1,14 +1,17 @@
-//! Bounded deferred-write queue for detection/face rows.
+//! Bounded deferred-write queue for detection, face and audio rows.
 //!
-//! A DB outage used to drop detection and face-match rows silently: the
-//! insert error was logged and the loop moved on. Rows now enqueue here for
-//! best-effort, bounded-time recovery — the scheduler flushes the queue
-//! every few seconds, FIFO, stopping at the first failure (natural backoff
-//! to the next tick). The bounds are hard: on overflow the *oldest* entry
-//! is dropped, and entries older than `max_age` are dropped at flush time —
-//! both loudly (`error!` with row identity, `falcon_cv_deferred_dropped_total`,
-//! and a `cv:persistence` degradation), never silently. Draining the queue
-//! to empty recovers the component.
+//! Rows a DB outage keeps from being stored wait here for best-effort,
+//! bounded-time recovery: every few seconds a queue is flushed, FIFO,
+//! stopping at the first failure (natural backoff to the next tick). The
+//! audio analyzer and the keyframe scheduler each flush their own queue; the
+//! camera analyzers share one, which a task of its own flushes
+//! ([`DeferredWriteQueue::run_flusher`]).
+//!
+//! The bounds are hard: on overflow the *oldest* entry is dropped, and
+//! entries older than `max_age` are dropped at flush time — both loudly
+//! (`error!` with row identity, `falcon_cv_deferred_dropped_total`, and a
+//! `cv:persistence` degradation), never silently. Draining the queue to
+//! empty recovers the component.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -77,7 +80,7 @@ struct QueuedWrite {
     write: DeferredWrite,
 }
 
-/// Bounded FIFO of failed detection/face writes.
+/// Bounded FIFO of failed detection, face and audio writes.
 pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,

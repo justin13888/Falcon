@@ -2305,7 +2305,7 @@
     },
     "/api/cameras/{camera_id}/masks": {
       "put": {
-        "summary": "Replaces a camera's analysis masks and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0038).",
+        "summary": "Replaces a camera's analysis masks and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0047).",
         "operationId": "set_camera_masks",
         "parameters": [
           {
@@ -34973,7 +34973,7 @@
           "name",
           "polygon"
         ],
-        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left, with the object filters that make a review item an alert\n(adr/0038)."
+        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left, with the object filters that make a review item an alert\n(adr/0047)."
       },
       "CameraMask": {
         "properties": {
@@ -34999,7 +34999,7 @@
           "name",
           "polygon"
         ],
-        "description": "One analysis mask: a polygon in normalized `[0, 1]` frame coordinates\nwhose pixels analysis never sees (adr/0038). Recorded footage is not\nmasked."
+        "description": "One analysis mask: a polygon in normalized `[0, 1]` frame coordinates\nwhose pixels analysis never sees (adr/0047). Recorded footage is not\nmasked."
       },
       "Camera": {
         "properties": {
@@ -36028,7 +36028,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The review item it was reported under (adr/0038), when one grouped\nit."
+            "description": "The review item it was reported under (adr/0047), when one grouped\nit."
           },
           "plate": {
             "type": [
@@ -36765,7 +36765,7 @@
             "required": [
               "kind"
             ],
-            "description": "A review item opened or changed (adr/0038)."
+            "description": "A review item opened or changed (adr/0047)."
           },
           {
             "allOf": [

@@ -3,7 +3,7 @@
 //! queue for long ones.
 //!
 //! `falcon-live` implements [`ClipExporter`]; the API serves what it returns
-//! without depending on it (adr/0029). A [`ClipBody`] knows its length and
+//! without depending on it (adr/0077). A [`ClipBody`] knows its length and
 //! reads any byte range of itself, so a download answers `Range`.
 
 use std::fmt;
@@ -161,7 +161,7 @@ pub trait ClipExporter: Send + Sync + 'static {
 
     /// Queue a scan of `range` for `owner`, into a clip or into `timelapse`.
     /// Nothing deletes its footage until the job finishes or is removed
-    /// (adr/0064). The caller bounds the span.
+    /// (adr/0066). The caller bounds the span.
     ///
     /// # Errors
     ///

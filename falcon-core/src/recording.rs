@@ -1,4 +1,4 @@
-//! A camera's recording settings (adr/0044): its mode, weekly schedule
+//! A camera's recording settings (adr/0066): its mode, weekly schedule
 //! windows and retention tiers. The recorder writes every frame whatever
 //! they say; retention reads them to decide which chunks to keep and for how
 //! long.
@@ -25,17 +25,6 @@ pub enum RecordingMode {
     /// Every chunk is kept.
     #[default]
     Continuous,
-}
-
-impl RecordingMode {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Events => "events",
-            Self::Motion => "motion",
-            Self::Continuous => "continuous",
-        }
-    }
 }
 
 /// A time of day to the minute, written `HH:MM`; `24:00` is the end of the
@@ -92,7 +81,7 @@ impl fmt::Display for ClockTime {
 }
 
 /// A fixed offset from UTC, written `+HH:MM` or `-HH:MM` (`Z` is `+00:00`).
-/// It does not follow daylight saving time (adr/0044).
+/// It does not follow daylight saving time (adr/0066).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct UtcOffset(i32);
@@ -178,7 +167,7 @@ pub struct RecordingSchedule {
     pub windows: Vec<ScheduleWindow>,
 }
 
-/// A camera's recording settings (`cameras.<label>.recording`, adr/0044).
+/// A camera's recording settings (`cameras.<label>.recording`, adr/0066).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordingSettings {
@@ -224,7 +213,7 @@ impl Default for RecordingSettings {
 
 impl RecordingSettings {
     /// Continuous recording kept forever, with no quota: a camera added
-    /// through the API until its settings are changed (adr/0044).
+    /// through the API until its settings are changed (adr/0066).
     #[must_use]
     pub fn keep_forever() -> Self {
         Self {
@@ -265,7 +254,7 @@ const MAX_DAYS: u32 = 3650;
 const MAX_ROLL_SECONDS: u32 = 300;
 
 /// Load-time recording-settings validation, also applied by the REST
-/// recording-settings operation before it persists an override.
+/// recording-settings operation before it stores them.
 pub fn validate_recording_settings(settings: &RecordingSettings) -> Result<(), ValidationError> {
     let invalid = |code: &'static str, what: String| {
         Err(ValidationError::new(code).with_message(format!("recording: {what}").into()))

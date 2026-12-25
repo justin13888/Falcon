@@ -165,7 +165,7 @@ async fn a_still_whose_object_never_arrived_is_forgotten() {
     assert!(!f.has(&still).await);
 }
 
-/// A held event keeps its footage and its pictures (adr/0064).
+/// A held event keeps its footage and its pictures (adr/0066).
 #[tokio::test]
 async fn a_hold_keeps_stills_until_it_is_released() {
     let f = Fixture::new().await;

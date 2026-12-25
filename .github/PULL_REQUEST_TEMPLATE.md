@@ -21,8 +21,7 @@ two years. End with `Closes #N` for the issue it delivers. -->
 
 <!-- The commands you actually ran and what they said. `mise run check` is
 the gate; add `mise run features:check` when you touched a feature flag,
-and the UI's `npm run check && npm test && npm run build` when you touched
-falcon-server/ui. -->
+and `mise run ui:e2e` when you touched falcon-server/ui. -->
 
 ## Checklist
 

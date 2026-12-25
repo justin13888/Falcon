@@ -1,4 +1,4 @@
-//! The per-camera recording and zone columns, stored as JSON.
+//! The per-camera zone, mask and recording columns, stored as JSON.
 
 use falcon_core::CameraId;
 use jiff::Timestamp;
@@ -9,15 +9,15 @@ use crate::pool::on_pool;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 
-/// A camera column holding a JSON list: NULL means none.
+/// A camera column holding a JSON document: NULL means none.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum OverrideColumn {
+pub(super) enum JsonColumn {
     Zones,
     Masks,
     Recording,
 }
 
-impl OverrideColumn {
+impl JsonColumn {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Zones => "zones_json",
@@ -53,10 +53,10 @@ impl OverrideColumn {
 }
 
 impl SqlxCameraRepo {
-    pub(super) async fn get_json_override<T: serde::de::DeserializeOwned>(
+    pub(super) async fn get_json_column<T: serde::de::DeserializeOwned>(
         &self,
         id: CameraId,
-        column: OverrideColumn,
+        column: JsonColumn,
     ) -> Result<Option<T>, DbError> {
         let name = column.name();
         // Outer `None`: no such camera. Inner `None`: the column is NULL.
@@ -81,10 +81,10 @@ impl SqlxCameraRepo {
         .transpose()
     }
 
-    pub(super) async fn set_json_override<T: serde::Serialize>(
+    pub(super) async fn set_json_column<T: serde::Serialize>(
         &self,
         id: CameraId,
-        column: OverrideColumn,
+        column: JsonColumn,
         value: Option<T>,
     ) -> Result<(), DbError> {
         let name = column.name();

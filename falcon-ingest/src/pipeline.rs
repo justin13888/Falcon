@@ -150,7 +150,6 @@ impl CameraIngest for LiveTeeIngest {
 mod tests {
     use std::time::Duration;
 
-    use futures::StreamExt as _;
     use tokio::time::timeout;
 
     use super::*;

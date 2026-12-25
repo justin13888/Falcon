@@ -26,7 +26,7 @@ impl CameraAnalyzer {
     ) {
         counter!("falcon_vision_frames_analysed_total").increment(1);
         // Masked pixels are gone before motion, inference and face crops
-        // read the frame (adr/0038).
+        // read the frame (adr/0047).
         let frame = state.masks.apply(frame);
         state.stills.frame(&frame, received_at);
         // A background left stale while luma was not running would report
@@ -122,7 +122,7 @@ impl CameraAnalyzer {
             .tracker
             .update(pts, &outcome.covered, &outcome.detections);
         // Every confirmed object matched in this frame has its zones
-        // evaluated, active or not: a still one keeps loitering (adr/0038).
+        // evaluated, active or not: a still one keeps loitering (adr/0047).
         // This runs before newly confirmed tracks are reported, so their
         // detections name the item they join.
         let (width, height) = (inflight.frame.width(), inflight.frame.height());

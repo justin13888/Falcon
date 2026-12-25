@@ -6,7 +6,7 @@ use validator::ValidationError;
 /// One named zone: a polygon in normalized `[0, 1]` frame coordinates (origin
 /// top-left, resolution-independent) with an optional per-zone motion
 /// sensitivity override, and the object filters that decide which tracked
-/// objects in it make a review item an alert (adr/0038).
+/// objects in it make a review item an alert (adr/0047).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneConfig {
@@ -41,7 +41,7 @@ impl ZoneConfig {
 }
 
 /// One named analysis mask: a polygon in normalized `[0, 1]` frame
-/// coordinates whose pixels analysis never sees (adr/0038).
+/// coordinates whose pixels analysis never sees (adr/0047).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaskConfig {
@@ -98,7 +98,7 @@ pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError
 /// The longest loitering time a zone may ask for: one day.
 const MAX_LOITERING_SECONDS: f64 = 86_400.0;
 
-/// Load-time analysis-mask validation (adr/0038): the same polygon rules
+/// Load-time analysis-mask validation (adr/0047): the same polygon rules
 /// zones follow, so a mask that covers no pixel at the analysis resolution
 /// is an error, not a silently inert mask.
 ///

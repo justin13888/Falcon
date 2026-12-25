@@ -24,9 +24,9 @@ impl RetentionSweeper {
     /// `quota`, or the budget runs out. A chunk awaiting its tier is
     /// neither counted nor deleted: the review items that decide it may not
     /// be reported yet, so it waits for tiering like any other. A held
-    /// chunk is counted but not deleted (adr/0064). A non-event
+    /// chunk is counted but not deleted (adr/0066). A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
-    /// to `event` instead, as at expiry (adr/0044), and re-ranked with the
+    /// to `event` instead, as at expiry (adr/0066), and re-ranked with the
     /// other events by age within the batch already listed
     /// ([`requeue_promoted`]), so promotions cost no extra listing.
     ///

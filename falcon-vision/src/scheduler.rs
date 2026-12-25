@@ -129,7 +129,7 @@ pub struct DetectionScheduler {
     face_embedder: Option<Arc<dyn FaceEmbedder>>,
     face_matcher: Option<Arc<dyn FaceMatcher>>,
     /// Where detections and face matches are persisted
-    /// (adr/0029-crate-topology.pkl `DetectionSink` port).
+    /// (adr/0077 `DetectionSink` port).
     sink: Arc<dyn DetectionSink>,
     /// Enrolled identities, for naming a face match.
     gallery: Arc<dyn FaceGallery>,
@@ -162,7 +162,7 @@ pub struct DetectionScheduler {
     /// Read-only view of where each camera's recording currently is, used to
     /// stamp `recording_id`/`segment_id` on the events written here. `None`
     /// -- or a camera that is not recording -- leaves an event unlinked,
-    /// which is legal everywhere and was the only behaviour before.
+    /// which is legal everywhere.
     cursors: Option<RecordingCursors>,
     /// When present, detection/face rows whose insert fails are queued here
     /// for bounded best-effort retry instead of being lost. Without a queue,

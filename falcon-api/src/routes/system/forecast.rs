@@ -72,7 +72,7 @@ pub(super) struct Footage {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct TierBytes {
     pub bytes: u64,
-    /// The part of `bytes` under a hold, which never expires (adr/0064).
+    /// The part of `bytes` under a hold, which never expires (adr/0066).
     pub held: u64,
     pub per_day: Option<f64>,
 }
@@ -85,7 +85,7 @@ impl Footage {
         settings: &RecordingSettings,
     ) -> Self {
         // Event footage is kept the longer of the two windows, and 0 is
-        // forever in either (adr/0053).
+        // forever in either (adr/0066).
         let event_days = if settings.continuous_days == 0 || settings.event_days == 0 {
             0
         } else {

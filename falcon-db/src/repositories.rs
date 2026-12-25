@@ -196,7 +196,7 @@ pub struct Repositories {
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
     pub reviews: Arc<dyn ReviewRepo>,
-    /// Footage nothing may delete (adr/0064).
+    /// Footage nothing may delete (adr/0066).
     pub holds: Arc<dyn HoldRepo>,
     pub users: Arc<dyn UserRepo>,
     pub grants: Arc<dyn GrantRepo>,
@@ -209,7 +209,7 @@ pub struct Repositories {
     pub arming: Arc<dyn ArmingRepo>,
     /// The global runtime settings (adr/0046).
     pub settings: Arc<dyn SettingsRepo>,
-    /// Data keys wrapped under the master key (adr/0051).
+    /// Data keys wrapped under the master key (adr/0052).
     pub data_keys: Arc<dyn DataKeyRepo>,
     /// This database's id and the stores it records in (adr/0061).
     pub stores: Arc<dyn StoreIdentityRepo>,
@@ -286,7 +286,7 @@ impl std::fmt::Debug for Repositories {
     }
 }
 
-// The vision subsystem's ports (adr/0029-crate-topology.pkl): the bundle is
+// The vision subsystem's ports (adr/0077): the bundle is
 // the adapter the composition root hands `falcon-vision`, so analysis never
 // depends on this crate. Each method forwards to the one repository that
 // owns the row.

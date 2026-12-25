@@ -12,7 +12,7 @@
 //! sampler's rate itself is stepped down, and back up once they are prompt
 //! (adr/0062); only analysis is shed, never recording. Each result updates the
 //! tracker; every confirmed track matched is offered to the camera's review
-//! item with the zones it counts in (adr/0038), which leaves out a stationary
+//! item with the zones it counts in (adr/0047), which leaves out a stationary
 //! one that was only re-checked (adr/0059), a newly confirmed track becomes
 //! one detection event under that item, and confirmed `person` tracks are
 //! offered to the face stack, which looks at them in a task of its own and
@@ -21,7 +21,7 @@
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference, the face stack nor the plate
-//! reader (adr/0038), nor the still frames cut from what was decoded anyway (adr/0065).
+//! reader (adr/0047), nor the still frames cut from what was decoded anyway (adr/0065).
 //!
 //! How much of each frame moved, and which objects were active in it, is
 //! gathered into the camera's motion-activity series (adr/0070).
@@ -79,12 +79,12 @@ pub struct CameraAnalyzerConfig {
     pub decode_failure_threshold: u32,
     /// What triggers inference (adr/0035).
     pub motion: AnalysisMotion,
-    /// Regions of the frame analysis never sees (adr/0038).
+    /// Regions of the frame analysis never sees (adr/0047).
     pub masks: Vec<MaskConfig>,
     /// The camera's zones, whose object filters decide which review items
-    /// are alerts (adr/0038).
+    /// are alerts (adr/0047).
     pub zones: Vec<ZoneConfig>,
-    /// Quiet time after which a review item closes (adr/0038).
+    /// Quiet time after which a review item closes (adr/0047).
     pub review_gap: Duration,
 }
 
@@ -138,7 +138,7 @@ impl CameraAnalyzer {
     }
 
     /// Report decoder lag, inference latency and the analysis rate to the
-    /// camera's meter (adr/0060, adr/0062).
+    /// camera's meter (adr/0067, adr/0062).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);

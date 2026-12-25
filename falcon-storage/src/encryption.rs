@@ -1,4 +1,4 @@
-//! Envelope encryption (adr/0051).
+//! Envelope encryption (adr/0052).
 //!
 //! The master key (KEK) wraps data keys (DEKs); DEKs seal data. There is
 //! one DEK per [`KeyScope`] (a camera, or the system) and UTC day, made a

@@ -40,7 +40,7 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// registry; the composition root fills it in during boot.
 pub(crate) struct CameraRegistryDeps {
     pub repos: Repositories,
-    /// Where recorders write chunks and HLS reads fragments (adr/0008).
+    /// Where recorders write chunks and HLS reads fragments (adr/0036).
     pub media: Arc<ChunkStore>,
     /// `storage.chunk_duration`, for every recorder.
     pub chunk_duration: std::time::Duration,
@@ -79,7 +79,7 @@ pub(crate) struct CameraRegistryDeps {
     /// `recording_id`/`segment_id` on their events. One map for the whole
     /// process, cloned to both sides.
     pub recording_cursors: RecordingCursors,
-    /// Per-camera measurements behind the health API (adr/0060): `start`
+    /// Per-camera measurements behind the health API (adr/0067): `start`
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
     /// The `storage:writes` health component every recorder reports to

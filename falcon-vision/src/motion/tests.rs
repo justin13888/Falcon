@@ -26,15 +26,6 @@ async fn always_record_returns_record() {
     assert_eq!(g.decide(&frame(10)).await.unwrap(), MotionDecision::Record);
 }
 
-#[tokio::test]
-async fn payload_delta_skips_steady_state() {
-    let g = PayloadDeltaGate::new(50);
-    // first frame seeds; second is the same size -> skip
-    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Record); // first vs 0 -> 100 delta
-    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Skip);
-    assert_eq!(g.decide(&frame(200)).await.unwrap(), MotionDecision::Record); // 100 delta
-}
-
 // ---------------------------------------------------------------------------
 // LumaDeltaGate
 // ---------------------------------------------------------------------------
@@ -252,7 +243,7 @@ async fn weak_motion_holds_the_gate_but_cannot_arm_it() {
     }
 }
 
-/// adr/0053: decide() never waits for analysis. A keyframe decided before
+/// adr/0066: decide() never waits for analysis. A keyframe decided before
 /// its analysis gets the held verdict, and the trigger analysis confirms for
 /// it afterwards is reported once as late motion from that keyframe.
 #[tokio::test]

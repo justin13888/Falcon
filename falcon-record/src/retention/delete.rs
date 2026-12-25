@@ -14,7 +14,7 @@ use crate::schedule::{ChunkFacts, mode_over, tier_for};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Deletion {
     Deleted,
-    /// A retention hold pins it (adr/0064): kept, and no failure.
+    /// A retention hold pins it (adr/0066): kept, and no failure.
     Held,
     /// Logged; the next sweep retries it.
     Failed,
@@ -77,7 +77,7 @@ impl RetentionSweeper {
     ///
     /// Every deletion comes through here. The feeds leave held chunks out,
     /// but a slow store can put minutes between listing a chunk and reaching
-    /// it, so the hold is looked for again now (adr/0064).
+    /// it, so the hold is looked for again now (adr/0066).
     async fn delete_one(&self, chunk: &Chunk) -> Result<bool, RecordError> {
         let key = StorageKey::new(chunk.storage_key.clone())?;
         if self.chunks.is_held(&chunk.storage_key).await? {

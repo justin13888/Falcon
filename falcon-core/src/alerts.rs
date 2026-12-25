@@ -5,7 +5,7 @@
 //! `falcon-alerts` evaluates rules and drains the delivery outbox through
 //! the [`AlertStore`] and [`AlertOutbox`] ports, which `falcon-db`
 //! implements; the API sends a test notification through [`AlertNotifier`],
-//! which `falcon-alerts` implements (adr/0029). Times of day are minutes
+//! which `falcon-alerts` implements (adr/0077). Times of day are minutes
 //! after local midnight at a fixed UTC offset: no time zone database is
 //! compiled in (adr/0023).
 

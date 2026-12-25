@@ -24,11 +24,9 @@ tokio-util = { workspace = true }
 tokio-stream = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
 jiff = { workspace = true }
-uuid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
@@ -59,7 +57,7 @@ url = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
 # Tests drive the vision ports through the real database adapter
 # (`falcon_db::Repositories`); production code never depends on falcon-db
-# (adr/0029-crate-topology.pkl).
+# (adr/0077).
 falcon-db = { workspace = true }
 
 [lints]

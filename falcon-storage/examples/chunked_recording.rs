@@ -5,7 +5,7 @@
 //! ```
 //!
 //! Footage is stored as chunks of about a minute, each the concatenation of
-//! two-second fMP4 fragments (adr/0008). A chunk grows in a local spool and
+//! two-second fMP4 fragments (adr/0036). A chunk grows in a local spool and
 //! is uploaded whole when sealed, so the backend sees one write per minute
 //! per camera. The fragment index (here a `Vec`, in Falcon the `segments`
 //! table) names each fragment's byte range, which is all a reader needs.

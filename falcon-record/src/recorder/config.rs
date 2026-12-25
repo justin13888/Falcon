@@ -16,7 +16,7 @@ pub struct RecorderConfig {
     /// Maximum segment length before we cut anyway, even without a keyframe.
     /// Acts as a safety net against bad ingest streams.
     pub max_segment_duration: Duration,
-    /// Media length of one chunk (adr/0008): segments are appended to the
+    /// Media length of one chunk (adr/0036): segments are appended to the
     /// open chunk until it holds at least this much, and the chunk is sealed
     /// after the segment that reaches it (`storage.chunk_duration`).
     pub chunk_duration: Duration,

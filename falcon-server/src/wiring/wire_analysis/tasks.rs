@@ -21,7 +21,7 @@ impl AnalysisRig {
     /// main stream's `keyframes` otherwise. Empty when the camera opted out
     /// of detection. `device` is the camera's
     /// [`device_motion`](super::device_motion), which its ONVIF event driver
-    /// delivers into; `meter` is told of its analysis (adr/0060).
+    /// delivers into; `meter` is told of its analysis (adr/0067).
     pub(crate) fn camera_tasks(
         &self,
         cfg: &CameraConfig,

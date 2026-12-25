@@ -90,7 +90,7 @@ impl Recorder {
     }
 
     /// Mark the footage from `late`, a PTS analysis confirmed motion at
-    /// after the gate had answered without it (adr/0053): the part and
+    /// after the gate had answered without it (adr/0066): the part and
     /// segment being cut, the open chunk, and the sealed chunks awaiting
     /// their tier that end after it. The PTS maps to wall time through
     /// `frame`, the frame being recorded. A failed database mark is logged

@@ -1,4 +1,4 @@
-//! Chunked recording storage (adr/0008, adr/0036).
+//! Chunked recording storage (adr/0036).
 //!
 //! A camera's footage is written as **chunks**: objects of about a minute,
 //! each the concatenation of about thirty fMP4 **fragments** of about two
@@ -8,7 +8,7 @@
 //! inside its chunk, so one fragment is read without reading its chunk.
 //!
 //! With encryption on, every fragment is sealed on its own under its
-//! camera's data key of the day (adr/0051), with the chunk key and the
+//! camera's data key of the day (adr/0052), with the chunk key and the
 //! fragment's offset as associated data: a fragment opens alone, a fragment
 //! moved to another chunk or offset does not open, and a reader names the
 //! camera it reads for, so another camera's fragment is refused. Small

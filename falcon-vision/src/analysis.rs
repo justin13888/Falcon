@@ -6,7 +6,7 @@
 //! sampled frame to look at (adr/0059), and only those regions reach the one
 //! global inference scheduler. A camera's masks blank their
 //! pixels in every frame before any of that, and its tracked objects are
-//! grouped into review items whose severity its zones decide (adr/0038). A
+//! grouped into review items whose severity its zones decide (adr/0047). A
 //! camera whose results stay late is sampled less often until they are
 //! prompt again (adr/0062). The frames decoded for all this also become the
 //! camera's snapshots, thumbnails and timeline previews (adr/0065), and how

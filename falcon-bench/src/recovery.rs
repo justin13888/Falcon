@@ -207,7 +207,7 @@ pub(super) async fn sqlite_connect(db_path: &Path) -> Result<sqlx::SqliteConnect
 }
 
 /// Storage keys of every *chunk* object under the filesystem storage root:
-/// files named `*.chunk` (adr/0008). Init segments are per-recording
+/// files named `*.chunk` (adr/0036). Init segments are per-recording
 /// objects carried by `recordings.init_storage_key`, not `chunks` rows (the
 /// orphan sweeper makes the same distinction), and other files (e.g. the
 /// `_falcon/readiness-probe` object) are not footage, so neither belongs in

@@ -20,7 +20,7 @@ pub struct RetentionConfig {
 }
 
 impl RetentionConfig {
-    /// The production tunables (adr/0053): a sweep every 5 minutes, a
+    /// The production tunables (adr/0066): a sweep every 5 minutes, a
     /// decision delay of 10 minutes or two chunk lengths, whichever is
     /// longer, and a budget of at least 200 chunks a sweep that grows by
     /// four sweep intervals' worth of chunks per camera. A chunk costs the

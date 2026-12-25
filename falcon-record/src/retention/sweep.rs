@@ -109,7 +109,7 @@ impl RetentionSweeper {
             spend(budget, expired.len());
             for chunk in expired {
                 // An event reported since the chunk was tiered keeps it as
-                // event footage instead (adr/0044).
+                // event footage instead (adr/0066).
                 if tier != ChunkTier::Event && self.overlaps_event(&chunk, settings).await? {
                     self.chunks
                         .set_tier(&chunk.storage_key, ChunkTier::Event)

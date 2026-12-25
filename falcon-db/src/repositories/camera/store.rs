@@ -5,7 +5,7 @@ use falcon_core::{CameraId, CameraState, MaskConfig, RecordingSettings, ZoneConf
 use jiff::Timestamp;
 use tracing::instrument;
 
-use super::overrides::OverrideColumn;
+use super::json_columns::JsonColumn;
 use super::rows::{RecordColumns, parse_camera_id, row_to_camera, row_to_record};
 use super::{CameraRecord, CameraRepo, SqlxCameraRepo};
 use crate::error::DbError;
@@ -168,7 +168,7 @@ impl CameraRepo for SqlxCameraRepo {
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
         on_pool!(self.pool, |p| {
             let mut tx = p.begin().await?;
-            // An export's lapsed lease holds nothing (adr/0064).
+            // An export's lapsed lease holds nothing (adr/0066).
             sqlx::query("DELETE FROM retention_holds WHERE camera_id = $1 AND expires_at <= $2")
                 .bind(id.to_string())
                 .bind(SqlTimestamp(Timestamp::now()))
@@ -263,38 +263,36 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError> {
-        self.get_json_override(id, OverrideColumn::Zones).await
+        self.get_json_column(id, JsonColumn::Zones).await
     }
 
-    #[instrument(skip(self, zones), fields(camera_id = %id, override_set = zones.is_some()))]
+    #[instrument(skip(self, zones), fields(camera_id = %id, is_set = zones.is_some()))]
     async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError> {
-        self.set_json_override(id, OverrideColumn::Zones, zones)
-            .await
+        self.set_json_column(id, JsonColumn::Zones, zones).await
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_masks(&self, id: CameraId) -> Result<Option<Vec<MaskConfig>>, DbError> {
-        self.get_json_override(id, OverrideColumn::Masks).await
+        self.get_json_column(id, JsonColumn::Masks).await
     }
 
-    #[instrument(skip(self, masks), fields(camera_id = %id, override_set = masks.is_some()))]
+    #[instrument(skip(self, masks), fields(camera_id = %id, is_set = masks.is_some()))]
     async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError> {
-        self.set_json_override(id, OverrideColumn::Masks, masks)
-            .await
+        self.set_json_column(id, JsonColumn::Masks, masks).await
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_recording(&self, id: CameraId) -> Result<Option<RecordingSettings>, DbError> {
-        self.get_json_override(id, OverrideColumn::Recording).await
+        self.get_json_column(id, JsonColumn::Recording).await
     }
 
-    #[instrument(skip(self, settings), fields(camera_id = %id, override_set = settings.is_some()))]
+    #[instrument(skip(self, settings), fields(camera_id = %id, is_set = settings.is_some()))]
     async fn set_recording(
         &self,
         id: CameraId,
         settings: Option<RecordingSettings>,
     ) -> Result<(), DbError> {
-        self.set_json_override(id, OverrideColumn::Recording, settings)
+        self.set_json_column(id, JsonColumn::Recording, settings)
             .await
     }
 }

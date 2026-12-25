@@ -31,11 +31,9 @@ tokio = { workspace = true, features = ["rt", "macros"] }
 bytes = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
-falcon-core = { workspace = true }
 falcon-storage = { workspace = true }
 falcon-media = { workspace = true }
 falcon-live = { workspace = true }
-testkit = { workspace = true }
 
 [[bench]]
 name = "muxer"

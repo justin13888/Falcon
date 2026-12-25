@@ -33,7 +33,6 @@ pub trait RecordingRepo: Send + Sync + 'static {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Recording>, DbError>;
-    async fn list_active(&self) -> Result<Vec<Recording>, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -155,19 +154,6 @@ impl RecordingRepo for SqlxRecordingRepo {
         .map(row_to_recording)
         .collect())
     }
-
-    #[instrument(skip(self))]
-    async fn list_active(&self) -> Result<Vec<Recording>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
-            "SELECT id, camera_id, started_at, ended_at, status, init_storage_key FROM recordings
-             WHERE status = 'active'",
-        )
-        .fetch_all(p)
-        .await?
-        .iter()
-        .map(row_to_recording)
-        .collect())
-    }
 }
 
 fn row_to_recording(row: &impl DbRow) -> Result<Recording, DbError> {
@@ -210,7 +196,6 @@ mod tests {
         init_key_starts_null_and_round_trips,
         set_init_key_missing_recording_is_not_found,
         list_for_camera_orders_by_started_desc,
-        list_active_filters_status,
     );
     use crate::types::Camera;
     use falcon_core::CameraState;
@@ -293,17 +278,5 @@ mod tests {
         let list = recs.list_for_camera(cid, 10, 0).await.unwrap();
         assert_eq!(list[0].id, r2.id);
         assert_eq!(list[1].id, r1.id);
-    }
-
-    async fn list_active_filters_status(pool: Pool) {
-        let cams = SqlxCameraRepo::new(pool.clone());
-        let cid = make_camera(&cams).await;
-        let recs = SqlxRecordingRepo::new(pool);
-        let r = recs.start(cid, Timestamp::now()).await.unwrap();
-        recs.end(r.id, Timestamp::now(), RecordingStatus::Completed)
-            .await
-            .unwrap();
-        let _r2 = recs.start(cid, Timestamp::now()).await.unwrap();
-        assert_eq!(recs.list_active().await.unwrap().len(), 1);
     }
 }

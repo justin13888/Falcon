@@ -1,5 +1,5 @@
 //! What each running camera is doing right now, for the health dashboard
-//! (adr/0060).
+//! (adr/0067).
 //!
 //! The recording and analysis paths write to their camera's [`CameraMeter`];
 //! the API reads a [`CameraSnapshot`] of it. Like

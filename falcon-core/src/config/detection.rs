@@ -141,7 +141,7 @@ pub struct DetectionConfig {
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
     /// How long a camera's review item stays open with none of its objects
-    /// seen before it closes (adr/0038). Objects seen within it join the
+    /// seen before it closes (adr/0047). Objects seen within it join the
     /// same item. At least one second, the granularity at which an open
     /// item is checked for having gone quiet.
     #[serde(with = "humantime_serde_compat")]
@@ -206,7 +206,7 @@ impl DetectionConfig {
 
 /// Lower bound on `detection.review_gap`: a gap shorter than the
 /// one-second review tick would close the open item on every analysed frame,
-/// one review item per frame instead of per activity (adr/0038).
+/// one review item per frame instead of per activity (adr/0047).
 fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
     if *gap >= Duration::from_secs(1) {
         Ok(())

@@ -1,6 +1,6 @@
 //! The motion-gate port: how the recorder asks whether a frame is worth
 //! keeping. The recorder depends only on this trait; the gates that
-//! implement it live in `falcon-vision` (adr/0029-crate-topology.pkl).
+//! implement it live in `falcon-vision` (adr/0077).
 
 use async_trait::async_trait;
 
@@ -19,7 +19,7 @@ pub enum MotionDecision {
 /// Per-camera motion decision maker.
 ///
 /// The recorder asks it about every frame and marks the chunk holding a
-/// `Record` frame as having motion (adr/0053). A gate never waits for
+/// `Record` frame as having motion (adr/0066). A gate never waits for
 /// analysis to answer: it answers with the verdict it holds, and reports
 /// motion analysis confirms afterwards through [`Self::take_late_motion`].
 #[async_trait]

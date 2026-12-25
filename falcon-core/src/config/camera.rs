@@ -100,15 +100,15 @@ pub struct CameraConfig {
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Recording mode, schedule and retention tiers (adr/0044). The recorder
+    /// Recording mode, schedule and retention tiers (adr/0066). The recorder
     /// writes every frame; retention keeps what these settings say. A
     /// motion gate marking chunks runs whenever the mode, or any schedule
     /// window's mode, is `motion`.
     #[serde(default)]
     pub recording: RecordingSettings,
     /// Fraction of the analysis pixels that must change before the gate fires.
-    /// Per-zone overrides arrive with motion zones; today this is the
-    /// whole-frame sensitivity.
+    /// A zone may set its own; this applies to the rest, and to the whole
+    /// frame when the camera has no zones.
     #[serde(default = "default_motion_sensitivity")]
     #[validate(range(exclusive_min = 0.0, max = 1.0))]
     pub motion_sensitivity: f32,
@@ -128,7 +128,7 @@ pub struct CameraConfig {
     /// refinement.
     #[serde(default)]
     pub zones: Vec<ZoneConfig>,
-    /// Named polygons analysis never sees (adr/0038): their pixels are
+    /// Named polygons analysis never sees (adr/0047): their pixels are
     /// blanked in every decoded analysis frame before motion detection and
     /// inference. Recorded footage is passthrough and is not masked.
     #[serde(default)]

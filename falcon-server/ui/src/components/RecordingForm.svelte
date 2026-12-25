@@ -1,5 +1,5 @@
 <script lang="ts">
-  // What of a camera's footage is kept, when, and for how long (adr/0044).
+  // What of a camera's footage is kept, when, and for how long (adr/0066).
   import { onMount } from "svelte";
 
   import { api, ok, type Schemas } from "../lib/api";

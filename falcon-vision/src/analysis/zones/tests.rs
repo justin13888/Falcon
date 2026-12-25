@@ -48,7 +48,6 @@ const REACHING_IN: [f32; 4] = [100.0, 20.0, 120.0, 85.0];
 #[test]
 fn a_camera_without_zones_counts_nothing_by_zone() {
     let mut zones = ZoneEvaluator::new(&[]);
-    assert!(!zones.has_zones());
     assert!(
         zones
             .evaluate(&track(1, "person", STANDING_IN), W, H, secs(0))
@@ -60,7 +59,6 @@ fn a_camera_without_zones_counts_nothing_by_zone() {
 #[test]
 fn membership_is_the_bottom_centre_of_the_box() {
     let mut zones = ZoneEvaluator::new(&[lower_half("yard")]);
-    assert!(zones.has_zones());
     assert_eq!(
         zones.evaluate(&track(1, "person", STANDING_IN), W, H, secs(0)),
         vec!["yard".to_string()]

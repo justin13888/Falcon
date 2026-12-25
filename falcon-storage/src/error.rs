@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use falcon_core::ConfigError;
-
 use crate::identity::StoreMismatch;
 
 /// Errors returned by [`crate::Storage`] implementations.
@@ -65,9 +63,6 @@ pub enum StorageError {
 
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
-
-    #[error("configuration error: {0}")]
-    Config(#[from] ConfigError),
 }
 
 /// Errors raised by encryption / decryption.
@@ -84,7 +79,7 @@ pub enum EncryptionError {
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
     /// A sealed payload in a format this build does not read, such as
-    /// footage or credentials sealed before envelope encryption (adr/0051).
+    /// footage or credentials sealed before envelope encryption (adr/0052).
     #[error("sealed payload has unknown format version {0}")]
     UnknownFormat(u8),
     /// A rotation from a master key to itself.

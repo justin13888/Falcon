@@ -477,7 +477,7 @@ async fn invalid_zones_are_refused_with_the_config_messages() {
     h.client.assert_conformance();
 }
 
-/// adr/0038: a zone's object filters round-trip; absent filters read back
+/// adr/0047: a zone's object filters round-trip; absent filters read back
 /// as their defaults; an out-of-range filter is refused with the config
 /// loader's message.
 #[tokio::test]
@@ -529,7 +529,7 @@ async fn zone_object_filters_round_trip_and_are_validated() {
     h.client.assert_conformance();
 }
 
-/// adr/0038: masks persist, rebuild the chain, are audited, clear to none,
+/// adr/0047: masks persist, rebuild the chain, are audited, clear to none,
 /// need admin, and are validated with the loader's messages.
 #[tokio::test]
 async fn masks_persist_rebuild_audit_and_clear() {
@@ -594,7 +594,7 @@ async fn masks_persist_rebuild_audit_and_clear() {
     h.client.assert_conformance();
 }
 
-/// adr/0044, adr/0046: a camera's recording settings live on its row; a
+/// adr/0066, adr/0046: a camera's recording settings live on its row; a
 /// camera without any records continuously and keeps footage forever. A
 /// write is validated like the import's, bumps the camera's revision,
 /// drives the reconciler, is audited, and clearing it returns the default.

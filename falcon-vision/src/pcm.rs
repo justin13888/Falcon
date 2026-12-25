@@ -109,12 +109,6 @@ impl AacPcmDecoder {
         self.sample_rate
     }
 
-    /// Channel count the decoder emits (from the AudioSpecificConfig).
-    #[must_use]
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
-
     /// Decode one raw AAC access unit to interleaved normalized `f32` PCM
     /// (symphonia's `f32` output
     /// is already full-scale-normalized).

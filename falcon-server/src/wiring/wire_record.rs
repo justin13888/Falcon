@@ -48,7 +48,7 @@ pub(super) fn retention_sweeper(
     disk_monitor: &Option<Arc<DiskMonitor>>,
     event_bus: &Arc<dyn EventBus>,
 ) -> RetentionSweeper {
-    // Retention sweeper (adr/0044): one supervised task sweeping every
+    // Retention sweeper (adr/0066): one supervised task sweeping every
     // camera row each tick by its stored recording settings, read afresh
     // every sweep, or keep-forever for a camera with none (adr/0046). The
     // same task evicts footage, ignoring every setting but no hold, for each

@@ -1,6 +1,6 @@
 <script lang="ts">
   // The zones motion and objects count in, and the masks analysis never looks
-  // behind (adr/0038), drawn over the live picture.
+  // behind (adr/0047), drawn over the live picture.
   import { untrack } from "svelte";
 
   import LiveVideo from "../components/LiveVideo.svelte";

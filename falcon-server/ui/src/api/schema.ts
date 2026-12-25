@@ -79,7 +79,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replaces a camera's analysis masks and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0038). */
+        /** Replaces a camera's analysis masks and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0047). */
         put: operations["set_camera_masks"];
         post?: never;
         /** Removes a camera's masks: analysis sees the whole frame. */
@@ -1629,7 +1629,7 @@ export interface components {
         /**
          * @description One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
          *     top-left, with the object filters that make a review item an alert
-         *     (adr/0038).
+         *     (adr/0047).
          */
         CameraZone: {
             name: string;
@@ -1658,7 +1658,7 @@ export interface components {
         };
         /**
          * @description One analysis mask: a polygon in normalized `[0, 1]` frame coordinates
-         *     whose pixels analysis never sees (adr/0038). Recorded footage is not
+         *     whose pixels analysis never sees (adr/0047). Recorded footage is not
          *     masked.
          */
         CameraMask: {
@@ -2088,7 +2088,7 @@ export interface components {
             acknowledged_at?: string | null;
             /**
              * Format: uuid
-             * @description The review item it was reported under (adr/0038), when one grouped
+             * @description The review item it was reported under (adr/0047), when one grouped
              *     it.
              */
             review_item_id?: string | null;

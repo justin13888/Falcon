@@ -6,6 +6,7 @@ mod stills;
 
 use std::collections::HashMap;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     CameraId, ClipRange, ClockTime, ExportId, HoldId, RecordingId, RecordingMode,
@@ -13,7 +14,7 @@ use falcon_core::{
     UtcOffset, Weekday,
 };
 use falcon_db::{
-    CameraRepo, ChunkState, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
+    CameraRepo, ChunkState, DbError, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
     SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxReviewRepo,
     SqlxSegmentRepo,
 };
@@ -42,6 +43,16 @@ fn mins(m: i64) -> SignedDuration {
 
 fn days(d: i64) -> SignedDuration {
     SignedDuration::from_hours(24 * d)
+}
+
+/// A fixed list of cameras and the settings each is swept by.
+struct StaticPolicies(Vec<(CameraId, RecordingSettings)>);
+
+#[async_trait]
+impl RecordingPolicies for StaticPolicies {
+    async fn current(&self) -> Result<Vec<(CameraId, RecordingSettings)>, DbError> {
+        Ok(self.0.clone())
+    }
 }
 
 /// The repositories and backend one test seeds into.
@@ -638,7 +649,7 @@ async fn the_quota_promotes_a_late_event_rather_than_evict_it() {
 
 /// A chunk the quota promotes ranks with the other events by age: when the
 /// quota still needs room, the older promoted chunk goes before a newer
-/// event listed in the same batch (adr/0044).
+/// event listed in the same batch (adr/0066).
 #[tokio::test]
 async fn the_quota_ranks_a_promoted_chunk_with_the_events_by_age() {
     let f = Fixture::new().await;
@@ -1462,7 +1473,7 @@ async fn nothing_is_deleted_from_a_store_that_does_not_match() {
     assert!(sweeper.evict_if_pressured().await.unwrap() > 0);
 }
 
-/// Retention holds (adr/0064).
+/// Retention holds (adr/0066).
 mod holds {
     use proptest::prelude::*;
 

@@ -15,7 +15,7 @@
 //! range reuse the first scan.
 //!
 //! A job holds its footage against deletion from its submission until it
-//! finishes, fails or is removed (adr/0064). The hold is a lease in the
+//! finishes, fails or is removed (adr/0066). The hold is a lease in the
 //! database that [`ExportQueue::run`] renews, so it lapses by itself when
 //! the process dies.
 //!

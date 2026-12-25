@@ -60,7 +60,6 @@ tempfile = { workspace = true }
 assert_matches = { workspace = true }
 mockall = { workspace = true }
 proptest = { workspace = true }
-serde_json = { workspace = true }
 falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
 falcon-record = { workspace = true }

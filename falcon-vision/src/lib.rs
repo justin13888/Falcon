@@ -1,9 +1,10 @@
 //! Falcon vision: the motion gates (luma delta, ONVIF events), the
 //! `ObjectDetector`, `FaceDetector`, `FaceEmbedder` and `FaceMatcher` traits
-//! with their ONNX Runtime implementations, audio classification, and the
-//! `DetectionScheduler` that runs the CV pipeline against a keyframe stream.
+//! with their ONNX Runtime implementations, audio classification, the
+//! `CameraAnalyzer` that runs them over one camera's stream (adr/0011), and
+//! the `DetectionScheduler` that decodes keyframes for the motion gates.
 //! Findings leave through the `falcon-core` ports, never the database
-//! (adr/0029-crate-topology.pkl).
+//! (adr/0077).
 
 mod analysis;
 mod audio;
@@ -48,7 +49,7 @@ pub use audio::{
     ClassScores, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
 pub use clip::ClipEmbedder;
-pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
+pub use coco::{COCO_CLASSES, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use describe::{Describer, OrtSmolVlm};
@@ -67,7 +68,7 @@ pub use motion::onvif::{
 };
 pub use motion::{
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AnalysisCapability, LumaDeltaConfig, LumaDeltaGate,
-    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
+    MotionZone, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_clip::OrtClip;

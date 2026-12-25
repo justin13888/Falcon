@@ -237,7 +237,7 @@ pub struct ApiContext {
     pub exports: Arc<dyn ClipExporter>,
     /// Sends test notifications through the alert engine (adr/0072).
     pub alerts: Arc<dyn AlertNotifier>,
-    /// What each running camera is doing (adr/0060).
+    /// What each running camera is doing (adr/0067).
     pub camera_stats: CameraStats,
     /// Reads the still frames analysis stored (adr/0065).
     pub stills: Arc<dyn StillStore>,

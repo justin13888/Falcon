@@ -8,12 +8,6 @@ pub enum StreamError {
     #[error("camera ingest failed: {0}")]
     Ingest(String),
 
-    #[error("muxer failed: {0}")]
-    Muxer(String),
-
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
-
     #[error("camera disconnected: {0}")]
     Disconnected(String),
 

@@ -339,7 +339,7 @@ async fn motion_between_sees_only_sealed_chunks_with_motion(pool: Pool) {
     );
 }
 
-/// Late motion (adr/0053) marks the camera's sealed chunks still
+/// Late motion (adr/0066) marks the camera's sealed chunks still
 /// awaiting their tier that end after it, and nothing else: not a chunk
 /// ending at it, not an open one (the recorder marks that in memory),
 /// not a tiered one, not another camera's.
