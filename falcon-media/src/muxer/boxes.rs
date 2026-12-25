@@ -1,9 +1,5 @@
 //! ISO BMFF box framing shared by the init and media segments.
 
-// ---------------------------------------------------------------------------
-// Box-writing helpers
-// ---------------------------------------------------------------------------
-
 /// Open a box: writes a placeholder size and the 4-byte type, returning the
 /// index of the size field for [`close_box`] to patch.
 pub(super) fn open_box(buf: &mut Vec<u8>, box_type: &[u8; 4]) -> usize {

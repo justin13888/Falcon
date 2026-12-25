@@ -8,10 +8,6 @@ use super::{AUDIO_TRACK_ID, MOVIE_TIMESCALE, TRACK_ID, VIDEO_TIMESCALE, hevc};
 use crate::error::StreamError;
 use crate::frame::{AudioParameters, StreamParameters, VideoCodec};
 
-// ---------------------------------------------------------------------------
-// Init segment: ftyp + moov
-// ---------------------------------------------------------------------------
-
 /// Video sample description for the init segment's `stsd`: which sample
 /// entry (`avc1`/`hvc1`) is written and from which parameter sets
 /// (stream/recording.md "fMP4 muxing"). Parameter-set slices are bare NALs

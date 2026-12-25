@@ -1,12 +1,9 @@
-//! The audio track's boxes in the init segment.
+//! The audio track's boxes in the init segment (stream/recording.md "Audio
+//! track"): passthrough only, D6.
 
 use super::AUDIO_TRACK_ID;
 use super::boxes::{close_box, open_box, write_full_box_with, write_unity_matrix};
 use crate::frame::{AudioCodec, AudioParameters, PcmLaw};
-
-// ---------------------------------------------------------------------------
-// Audio track (stream/recording.md "Audio track") — passthrough only, D6.
-// ---------------------------------------------------------------------------
 
 /// Second `trak` for the camera's audio stream. Timescale is the stream's
 /// own sample rate (48000 for Opus, the AAC stream's rate for `mp4a`, 8000

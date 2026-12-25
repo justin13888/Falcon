@@ -2,10 +2,6 @@
 
 use super::hevc;
 
-// ---------------------------------------------------------------------------
-// Annex-B <-> length-prefixed (AVCC/HVCC) repackaging
-// ---------------------------------------------------------------------------
-
 /// Repackage one Annex-B access unit into AVCC (4-byte big-endian
 /// length-prefixed) form. Every NAL is kept — the H.264 path never filters
 /// (stream/recording.md Design).

@@ -41,10 +41,6 @@ pub trait CameraIngest: Send + Sync + 'static {
     async fn start(&self) -> Result<(StreamParameters, FrameStream), StreamError>;
 }
 
-// ---------------------------------------------------------------------------
-// Retina RTSP camera ingest (production ingest for `rtsp://` cameras).
-// ---------------------------------------------------------------------------
-
 /// User-Agent sent on every RTSP request.
 pub(crate) const USER_AGENT: &str = "falcon";
 

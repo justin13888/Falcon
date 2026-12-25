@@ -9,10 +9,6 @@ use testkit::ConfigBuilder;
 use super::Args;
 use super::cv::YOLO_MODEL_ENV;
 
-// ---------------------------------------------------------------------------
-// Child-process plumbing
-// ---------------------------------------------------------------------------
-
 pub(super) struct Server {
     child: Child,
     base: String,

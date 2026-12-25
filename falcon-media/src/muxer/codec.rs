@@ -1,14 +1,11 @@
-//! The codec, size and bandwidth a playlist states for a stream.
+//! The codec, size and bandwidth a playlist states for a stream
+//! (stream/hls.md).
 
 use super::annexb::strip_start_code;
 use super::dimensions::parse_sps_dimensions;
 use super::hevc::hevc_codec_string;
 use super::{FALLBACK_HEIGHT, FALLBACK_WIDTH};
 use crate::frame::{StreamParameters, VideoCodec};
-
-// ---------------------------------------------------------------------------
-// SPS-derived codec info (CODECS string + resolution) — stream/hls.md
-// ---------------------------------------------------------------------------
 
 /// Codec + resolution derived from a stream's SPS, used to render the HLS
 /// master playlist's `CODECS` and `BANDWIDTH` attributes.

@@ -12,10 +12,6 @@ use super::{
 };
 use crate::frame::{AudioCodec, AudioParameters, FrameKind, MediaFrame, VideoCodec};
 
-// ---------------------------------------------------------------------------
-// Media segment: styp + moof + mdat
-// ---------------------------------------------------------------------------
-
 /// A single access unit repackaged for `mdat`, with its timing.
 struct Sample {
     data: Vec<u8>,

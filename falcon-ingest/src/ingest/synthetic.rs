@@ -13,10 +13,6 @@ use tracing::{debug, instrument};
 
 use super::{CameraIngest, FrameStream};
 
-// ---------------------------------------------------------------------------
-// Synthetic camera ingest (used for tests + dev-noauth runs).
-// ---------------------------------------------------------------------------
-
 /// In-memory ingest that emits a configurable cadence of synthetic NALs.
 ///
 /// Each emitted "frame" is 11 bytes: the 4-byte Annex-B start code
