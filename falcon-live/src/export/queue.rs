@@ -22,7 +22,10 @@
 //! Expiry is applied on every call rather than by a timer, so an idle queue
 //! costs nothing.
 
-use std::collections::{BTreeMap, VecDeque};
+mod execute;
+mod state;
+
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,23 +39,18 @@ use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 use parking_lot::Mutex;
 use tokio::sync::{Notify, Semaphore};
-use tracing::{debug, error, warn};
+use tracing::warn;
 
 use super::{Clip, ClipFile, Exporter};
 use crate::error::LiveError;
+
+use state::{Entry, Recent, State, lease_end};
 
 /// How long a job's hold on its footage lasts unless renewed.
 const HOLD_LEASE: SignedDuration = SignedDuration::from_mins(10);
 /// How often the holds of unfinished jobs are renewed: a lease survives two
 /// failed renewals.
 const HOLD_RENEWAL: std::time::Duration = std::time::Duration::from_secs(180);
-
-/// When a hold taken or renewed now lapses.
-fn lease_end() -> Timestamp {
-    Timestamp::now()
-        .checked_add(HOLD_LEASE)
-        .unwrap_or(Timestamp::MAX)
-}
 
 /// How many jobs may wait, how many finished jobs are kept, and for how
 /// long; how many inline clips may be scanned at once, and how many are
@@ -82,60 +80,6 @@ impl Default for QueueLimits {
             inline: 2,
             recent: 4,
             recent_ttl: SignedDuration::from_mins(10),
-        }
-    }
-}
-
-/// An inline clip's layout, kept for reuse.
-#[derive(Debug)]
-struct Recent {
-    range: ClipRange,
-    scanned_at: Timestamp,
-    file: Arc<ClipFile>,
-}
-
-#[derive(Debug)]
-struct Entry {
-    job: ExportJob,
-    clip: Option<Arc<ClipFile>>,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Entry {
-    /// Record that the job ended as `state`, to be kept for `ttl`, and
-    /// count it under `outcome`.
-    fn close(&mut self, state: ExportState, outcome: &'static str, ttl: SignedDuration) {
-        let now = Timestamp::now();
-        counter!("falcon_export_jobs_total", "outcome" => outcome).increment(1);
-        self.job.state = state;
-        self.job.finished_at = Some(now);
-        self.job.expires_at = now.checked_add(ttl).ok();
-    }
-}
-
-#[derive(Debug, Default)]
-struct State {
-    /// Every known job; ids are UUIDv7, so this is submission order.
-    jobs: BTreeMap<ExportId, Entry>,
-    waiting: VecDeque<ExportId>,
-}
-
-impl State {
-    /// Forget finished jobs past their expiry, then the oldest finished
-    /// ones beyond `retained`.
-    fn prune(&mut self, now: Timestamp, retained: usize) {
-        self.jobs
-            .retain(|_, e| e.job.expires_at.is_none_or(|at| at > now));
-        let mut finished: Vec<(Timestamp, ExportId)> = self
-            .jobs
-            .iter()
-            .filter_map(|(id, e)| e.job.finished_at.map(|at| (at, *id)))
-            .collect();
-        if finished.len() > retained {
-            finished.sort_unstable();
-            for (_, id) in finished.iter().take(finished.len() - retained) {
-                self.jobs.remove(id);
-            }
         }
     }
 }
@@ -274,96 +218,6 @@ impl ExportQueue {
             // submitted between the pop and this await is not missed.
             self.wake.notified().await;
         }
-    }
-
-    async fn execute(&self, id: ExportId) {
-        let (range, timelapse, cancelled) = {
-            let mut state = self.state.lock();
-            let Some(entry) = state.jobs.get_mut(&id) else {
-                return;
-            };
-            entry.job.state = ExportState::Running {
-                scanned: 0,
-                total: 0,
-            };
-            (
-                entry.job.range,
-                entry.job.timelapse,
-                Arc::clone(&entry.cancelled),
-            )
-        };
-        debug!(export_id = %id, camera_id = %range.camera_id, "export job started");
-        let progress = |scanned: u64, total: u64| {
-            if let Some(entry) = self.state.lock().jobs.get_mut(&id) {
-                entry.job.state = ExportState::Running { scanned, total };
-            }
-        };
-        let outcome = self
-            .exporter
-            .scan(range, timelapse, &progress, &cancelled)
-            .await;
-        self.finish(id, outcome);
-        self.release_hold(id).await;
-    }
-
-    /// Fail every job an earlier [`Self::run`] left running, and let its
-    /// footage go. Not tried again: the scan that ended the worker once may
-    /// do so each time.
-    async fn fail_interrupted(&self) {
-        let interrupted: Vec<ExportId> = self
-            .state
-            .lock()
-            .jobs
-            .iter_mut()
-            .filter(|(_, e)| matches!(e.job.state, ExportState::Running { .. }))
-            .map(|(id, e)| {
-                error!(export_id = %id, "export job was interrupted");
-                let reason = "the export was interrupted".into();
-                e.close(ExportState::Failed { reason }, "failed", self.limits.ttl);
-                *id
-            })
-            .collect();
-        for id in interrupted {
-            self.release_hold(id).await;
-        }
-    }
-
-    /// Record how job `id`'s scan ended.
-    fn finish(&self, id: ExportId, outcome: Result<Option<Clip>, LiveError>) {
-        let mut state = self.state.lock();
-        // Removed while it ran: its owner no longer wants it.
-        let Some(entry) = state.jobs.get_mut(&id) else {
-            return;
-        };
-        let (job_state, label) = match outcome {
-            Ok(Some(clip)) => {
-                let size_bytes = clip.len();
-                entry.clip = Some(Arc::clone(clip.file()));
-                (ExportState::Ready { size_bytes }, "ready")
-            }
-            Ok(None) => (
-                ExportState::Failed {
-                    reason: ExportError::NoFootage.to_string(),
-                },
-                "no_footage",
-            ),
-            Err(LiveError::StillRecording) => (
-                ExportState::Failed {
-                    reason: ExportError::StillRecording.to_string(),
-                },
-                "still_recording",
-            ),
-            Err(e) => {
-                error!(export_id = %id, error = %e, "export job failed");
-                (
-                    ExportState::Failed {
-                        reason: "reading the footage failed".into(),
-                    },
-                    "failed",
-                )
-            }
-        };
-        entry.close(job_state, label, self.limits.ttl);
     }
 
     /// Queue job `id` and wake the worker; `None` when the queue filled up

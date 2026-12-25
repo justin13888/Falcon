@@ -8,6 +8,8 @@ use testkit::{TestInfra, camera_record, credential_sealer, synthetic_camera_conf
 
 use super::*;
 use crate::camera_registry::test_registry;
+use falcon_core::CameraConfig;
+use url::Url;
 
 const KEY: [u8; 32] = [9; 32];
 

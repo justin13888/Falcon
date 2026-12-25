@@ -9,11 +9,16 @@ use proptest::strategy::ValueTree as _;
 use proptest::test_runner::TestRunner;
 
 use super::*;
+use crate::pool::{Pool, on_pool};
 use crate::repositories::face::{FaceRepo, SqlxFaceRepo};
 use crate::repositories::face_sighting::{FaceSightingRepo, SqlxFaceSightingRepo};
 use crate::repositories::user::{SqlxUserRepo, UserRepo, tests::user};
+use crate::row::DbRow;
 use crate::testing::contract_tests;
+use crate::time::SqlTimestamp;
 use crate::types::{FaceIdentity, FaceMatchRow};
+use falcon_core::ReviewSeverity;
+use std::collections::BTreeMap;
 
 contract_tests!(
     upsert_inserts_then_updates_what_analysis_owns,

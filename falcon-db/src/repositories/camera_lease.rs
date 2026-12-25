@@ -6,13 +6,15 @@
 //! server that wants to know how long its lease lasts counts from the moment
 //! before it asked, which is never later than the database did.
 
+mod rows;
+mod view;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_core::{CameraId, ReplicaId};
 use tracing::instrument;
-use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::{Inner, Pool, on_pool};
@@ -65,29 +67,12 @@ macro_rules! on_clock {
     };
 }
 pub(crate) use on_clock;
+use rows::{camera, cameras, invalid, millis, unsigned};
+pub use view::ClusterView;
 
 /// How long a server's row outlives its last heartbeat. Long gone is long
 /// gone: the row only has to outlive every reader that may still look.
 const FORGET_REPLICA_MS: i64 = 3_600_000;
-
-/// Who shares the database, as one replica sees it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ClusterView {
-    /// Cameras stored.
-    pub cameras: u32,
-    /// Replicas running, this one included once it has beaten.
-    pub replicas: u32,
-    /// The running replica that does what only one of them should: the one
-    /// whose id sorts first.
-    pub leader: Option<ReplicaId>,
-    /// Cameras no replica holds.
-    pub unowned: u32,
-    /// How soon the first lease another replica holds ends, unless renewed.
-    pub next_expiry: Option<Duration>,
-    /// The cameras other replicas hold, and where each such replica says it
-    /// is reached.
-    pub elsewhere: HashMap<CameraId, Option<String>>,
-}
 
 /// Leases on cameras. No two replicas ever hold one camera's at once: every
 /// method that takes or extends one does so in a statement that locks its
@@ -162,32 +147,6 @@ impl SqlxCameraLeaseRepo {
 
 /// Queue a signal; within a transaction, PostgreSQL sends it on commit.
 pub(crate) const NOTIFY_SQL: &str = "SELECT pg_notify($1, '')";
-
-fn millis(ttl: Duration) -> i64 {
-    i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX)
-}
-
-fn invalid(entity: &'static str, what: &str, raw: &str) -> DbError {
-    DbError::InvalidRow {
-        entity,
-        source: format!("invalid {what} {raw:?}").into(),
-    }
-}
-
-fn camera(raw: &str) -> Result<CameraId, DbError> {
-    Uuid::parse_str(raw)
-        .map(CameraId::from_uuid)
-        .map_err(|_| invalid("camera_lease", "camera_id", raw))
-}
-
-fn cameras(raw: Vec<String>) -> Result<Vec<CameraId>, DbError> {
-    raw.iter().map(|id| camera(id)).collect()
-}
-
-/// A count or a span the database computed; never negative.
-fn unsigned<T: TryFrom<i64> + Default>(raw: i64) -> T {
-    T::try_from(raw.max(0)).unwrap_or_default()
-}
 
 #[async_trait]
 impl CameraLeaseRepo for SqlxCameraLeaseRepo {

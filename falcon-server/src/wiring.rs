@@ -7,6 +7,7 @@
 
 mod generation;
 mod reload;
+mod shutdown;
 mod wire_alerts;
 mod wire_analysis;
 mod wire_api;
@@ -44,6 +45,8 @@ pub(crate) use wire_motion::{CameraCleanupHooks, MotionGateDirectory, camera_mot
 pub(crate) use wire_storage::{build_storage, spawn_replicators};
 
 use crate::signal;
+
+use shutdown::{DRAIN_TIMEOUT, drain};
 
 /// Decrypted recorded footage held in memory for its next viewer, for all
 /// cameras together: a minute of one 8 Mbit/s camera, several of a substream.
@@ -391,16 +394,4 @@ pub(crate) async fn run_server(
     drop(instance_lock);
     drop(guard);
     Ok(())
-}
-
-/// How long a drain waits for tasks to finish.
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Wait a bounded time for a stopped generation's tasks. One that does
-/// not finish is reported and left running out its cancellation.
-async fn drain(handles: Vec<tokio::task::JoinHandle<()>>) {
-    let left = await_with_timeout(handles, DRAIN_TIMEOUT).await;
-    if left > 0 {
-        warn!(left, "some tasks of the previous generation did not drain");
-    }
 }

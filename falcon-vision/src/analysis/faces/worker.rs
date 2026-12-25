@@ -5,8 +5,9 @@
 //! and drops the ones that come while that task is busy, so however slow the
 //! face models are, detections, review items and alerts are not held up.
 
+mod watch;
+
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::{
@@ -15,17 +16,18 @@ use falcon_core::{
 };
 use jiff::Timestamp;
 use metrics::counter;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use tokio::task::JoinHandle;
+use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::tally::{Finding, Tally};
 use super::{FaceStack, SeenFace};
 use crate::analysis::emit::{AnalysisOutputs, face_matched, face_seen, record_sighting};
-use crate::analysis::frame::YuvFrame;
 use crate::analysis::stills::encode_jpeg;
 use crate::detector::BoundingBox;
 use crate::face::{FaceEmbedding, FaceMatch};
+
+pub(in crate::analysis) use watch::FaceWatch;
+use watch::{Look, Message};
 
 /// Looks in a row that show no usable face before a person is looked at only
 /// every [`RETRY_EVERY`]: most of them have their back turned.
@@ -44,140 +46,6 @@ pub(in crate::analysis) struct Moment {
     pub(in crate::analysis) recording_id: Option<RecordingId>,
     pub(in crate::analysis) segment_id: Option<SegmentId>,
     pub(in crate::analysis) review_item_id: Option<ReviewItemId>,
-}
-
-/// The people tracked in one frame, by track.
-struct Look {
-    frame: YuvFrame,
-    moment: Moment,
-    people: Vec<(u64, BoundingBox)>,
-    /// Held until the look is over.
-    _turn: OwnedSemaphorePermit,
-}
-
-enum Message {
-    Look(Look),
-    /// The person is in view during this review item.
-    During(u64, ReviewItemId),
-    /// The track is over.
-    Lost(u64),
-}
-
-struct Running {
-    /// Unbounded, but it holds at most one look, and two ids per person who
-    /// left or whose review item changed during it.
-    queue: mpsc::UnboundedSender<Message>,
-    task: JoinHandle<()>,
-}
-
-/// One camera's faces, as the analyzer sees them.
-pub(in crate::analysis) struct FaceWatch {
-    camera_id: CameraId,
-    outputs: AnalysisOutputs,
-    /// `None` when faces are not looked for.
-    running: Option<(FaceStack, Running)>,
-    /// One permit: a look at a time.
-    idle: Arc<Semaphore>,
-    /// The last review item the task was told each person was in view during.
-    during: HashMap<u64, ReviewItemId>,
-}
-
-impl FaceWatch {
-    /// Start the task that looks at faces through `stack`, or watch nothing
-    /// without one.
-    pub(in crate::analysis) fn start(
-        camera_id: CameraId,
-        stack: Option<FaceStack>,
-        outputs: &AnalysisOutputs,
-    ) -> Self {
-        Self {
-            camera_id,
-            outputs: outputs.clone(),
-            running: stack.map(|stack| {
-                let running = spawn(camera_id, &stack, outputs);
-                (stack, running)
-            }),
-            idle: Arc::new(Semaphore::new(1)),
-            during: HashMap::new(),
-        }
-    }
-
-    /// Have the faces of `people`, tracked in `frame`, looked at, unless the
-    /// last look is still going on. That they are in view during the
-    /// moment's review item counts either way.
-    pub(in crate::analysis) fn offer(
-        &mut self,
-        frame: &YuvFrame,
-        moment: Moment,
-        people: impl Iterator<Item = (u64, BoundingBox)>,
-    ) {
-        let Some((stack, running)) = &mut self.running else {
-            return;
-        };
-        let people: Vec<_> = people.collect();
-        if people.is_empty() {
-            return;
-        }
-        if let Some(item) = moment.review_item_id {
-            for (track, _) in &people {
-                if self.during.insert(*track, item) != Some(item) {
-                    let _ = running.queue.send(Message::During(*track, item));
-                }
-            }
-        }
-        let Ok(turn) = Arc::clone(&self.idle).try_acquire_owned() else {
-            return;
-        };
-        if running.queue.is_closed() {
-            warn!(camera_id = %self.camera_id,
-                "looking at faces panicked; starting over with the people in view");
-            counter!("falcon_vision_face_worker_restarts_total").increment(1);
-            *running = spawn(self.camera_id, stack, &self.outputs);
-        }
-        // Closed again already is a panic the next offer finds.
-        let _ = running.queue.send(Message::Look(Look {
-            frame: frame.clone(),
-            moment,
-            people,
-            _turn: turn,
-        }));
-    }
-
-    /// `track` is over: what was seen of its face is final.
-    pub(in crate::analysis) fn lost(&mut self, track: u64) {
-        self.during.remove(&track);
-        if let Some((_, running)) = &self.running {
-            let _ = running.queue.send(Message::Lost(track));
-        }
-    }
-
-    /// Analysis is stopping: every track is over. Gives up after
-    /// [`STOP_GRACE`].
-    pub(in crate::analysis) async fn finish(self) {
-        let Some((_, Running { queue, mut task })) = self.running else {
-            return;
-        };
-        drop(queue);
-        if tokio::time::timeout(STOP_GRACE, &mut task).await.is_err() {
-            task.abort();
-            warn!(camera_id = %self.camera_id,
-                "faces still being looked at when analysis stopped were lost");
-        }
-    }
-}
-
-fn spawn(camera_id: CameraId, stack: &FaceStack, outputs: &AnalysisOutputs) -> Running {
-    let (queue, inbox) = mpsc::unbounded_channel();
-    let worker = Worker {
-        camera_id,
-        stack: stack.clone(),
-        outputs: outputs.clone(),
-        people: HashMap::new(),
-    };
-    Running {
-        queue,
-        task: tokio::spawn(worker.run(inbox)),
-    }
 }
 
 /// The best usable view of somebody's face so far.

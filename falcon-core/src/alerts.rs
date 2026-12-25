@@ -9,6 +9,8 @@
 //! after local midnight at a fixed UTC offset: no time zone database is
 //! compiled in (adr/0023).
 
+mod arming;
+mod delivery;
 mod schedule;
 mod trigger;
 
@@ -24,150 +26,15 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, CameraGroupId, CameraId,
-    PortError, ReviewItemId, ReviewSeverity, UserId,
+    AlertChannelId, AlertDeliveryId, AlertRuleId, CameraGroupId, CameraId, PortError,
+    ReviewSeverity, UserId,
 };
 
-/// Minutes in a day: every minute-of-day field is below this.
-pub const MINUTES_PER_DAY: u16 = 1440;
-
-/// The most a UTC offset may be, in minutes either way.
-pub const MAX_UTC_OFFSET_MINUTES: i32 = 18 * 60;
-
-/// Who is at home, which decides the rules that fire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArmingMode {
-    /// Someone is home: only rules armed for `home` fire.
-    Home,
-    /// Nobody is home: only rules armed for `away` fire.
-    Away,
-    /// Disarmed: no rule fires for a review item. Faults still raise
-    /// alerts, except under a rule with
-    /// [`faults_follow_arming`](AlertRule::faults_follow_arming).
-    Off,
-}
-
-impl ArmingMode {
-    /// The stored and wire name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Home => "home",
-            Self::Away => "away",
-            Self::Off => "off",
-        }
-    }
-
-    /// The inverse of [`Self::as_str`].
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "home" => Some(Self::Home),
-            "away" => Some(Self::Away),
-            "off" => Some(Self::Off),
-            _ => None,
-        }
-    }
-}
-
-/// A day of the week, Monday first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Weekday {
-    Monday,
-    Tuesday,
-    Wednesday,
-    Thursday,
-    Friday,
-    Saturday,
-    Sunday,
-}
-
-impl Weekday {
-    /// Every day, Monday first.
-    pub const ALL: [Self; 7] = [
-        Self::Monday,
-        Self::Tuesday,
-        Self::Wednesday,
-        Self::Thursday,
-        Self::Friday,
-        Self::Saturday,
-        Self::Sunday,
-    ];
-
-    /// The day `days` days after 1970-01-01, a Thursday.
-    #[must_use]
-    pub fn from_days_since_epoch(days: i64) -> Self {
-        // `rem_euclid(7)` is in 0..7, so the index is always in bounds.
-        let index = usize::try_from((days + 3).rem_euclid(7)).unwrap_or(0);
-        Self::ALL.get(index).copied().unwrap_or(Self::Monday)
-    }
-
-    /// The weekday of a civil date.
-    #[must_use]
-    pub fn from_jiff(day: jiff::civil::Weekday) -> Self {
-        match day {
-            jiff::civil::Weekday::Monday => Self::Monday,
-            jiff::civil::Weekday::Tuesday => Self::Tuesday,
-            jiff::civil::Weekday::Wednesday => Self::Wednesday,
-            jiff::civil::Weekday::Thursday => Self::Thursday,
-            jiff::civil::Weekday::Friday => Self::Friday,
-            jiff::civil::Weekday::Saturday => Self::Saturday,
-            jiff::civil::Weekday::Sunday => Self::Sunday,
-        }
-    }
-}
-
-/// A scheduled switch of the arming mode: on each of `days`, at `minute`
-/// after local midnight, the mode becomes `mode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArmingTransition {
-    pub days: BTreeSet<Weekday>,
-    /// Minutes after local midnight, below [`MINUTES_PER_DAY`].
-    pub minute: u16,
-    pub mode: ArmingMode,
-}
-
-/// The household's arming: the mode last set by hand, and a weekly schedule
-/// that switches it. Whichever happened last, the manual set or the latest
-/// scheduled transition, decides the mode in force.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArmingState {
-    /// The mode last set by hand.
-    pub mode: ArmingMode,
-    /// When it was set.
-    pub set_at: Timestamp,
-    /// The offset the schedule's times are local to.
-    pub utc_offset_minutes: i32,
-    pub schedule: Vec<ArmingTransition>,
-}
-
-impl Default for ArmingState {
-    /// Armed away since the epoch, with no schedule: a fresh install
-    /// alerts on every enabled rule.
-    fn default() -> Self {
-        Self {
-            mode: ArmingMode::Away,
-            set_at: Timestamp::UNIX_EPOCH,
-            utc_offset_minutes: 0,
-            schedule: Vec::new(),
-        }
-    }
-}
-
-/// A daily window in which a rule's notifications are quiet: recorded,
-/// streamed and sent to webhooks, but not pushed to phones. A window whose
-/// end precedes its start runs past midnight; one whose ends are equal is
-/// empty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuietHours {
-    /// Minutes after local midnight the window opens.
-    pub start_minute: u16,
-    /// Minutes after local midnight the window closes, exclusive.
-    pub end_minute: u16,
-    pub utc_offset_minutes: i32,
-}
+pub use arming::{
+    ArmingMode, ArmingState, ArmingTransition, MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY, QuietHours,
+    Weekday,
+};
+pub use delivery::{AlertDelivery, AlertNotification, DeliveryState, DueDelivery};
 
 /// One user's rule: which review items and faults to be told about, and
 /// when.
@@ -261,93 +128,6 @@ pub struct AlertChannel {
     /// The webhook's signing key; `None` for UnifiedPush.
     pub secret: Option<String>,
     pub created_at: Timestamp,
-}
-
-/// One thing a user was told: a review item or a fault a rule matched, or a
-/// test.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AlertNotification {
-    pub id: AlertNotificationId,
-    pub user_id: UserId,
-    /// `None` for a test notification.
-    pub rule_id: Option<AlertRuleId>,
-    /// What raised it. `None` for a test notification, and for one
-    /// journaled before triggers existed.
-    #[serde(default)]
-    pub trigger: Option<AlertTrigger>,
-    /// `None` for a test notification and for a fault of a store.
-    pub camera_id: Option<CameraId>,
-    pub review_item_id: Option<ReviewItemId>,
-    /// Which occurrence of a fault it tells of: a user is told of each one
-    /// once. `None` when it tells of no fault.
-    #[serde(default)]
-    pub fault_key: Option<String>,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub zones: Vec<String>,
-    /// Raised inside the rule's quiet hours: not pushed to phones.
-    pub quiet: bool,
-    pub test: bool,
-    pub created_at: Timestamp,
-}
-
-/// Where a delivery stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryState {
-    /// Waiting for its first attempt or a retry.
-    Pending,
-    Delivered,
-    /// Refused for good, or out of attempts.
-    Failed,
-}
-
-impl DeliveryState {
-    /// The stored and wire name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Delivered => "delivered",
-            Self::Failed => "failed",
-        }
-    }
-
-    /// The inverse of [`Self::as_str`].
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "delivered" => Some(Self::Delivered),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-
-/// One notification owed to one channel: a row of the outbox.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AlertDelivery {
-    pub id: AlertDeliveryId,
-    pub notification_id: AlertNotificationId,
-    pub channel_id: AlertChannelId,
-    pub state: DeliveryState,
-    /// Attempts made so far.
-    pub attempts: u32,
-    /// When a pending delivery is next tried.
-    pub next_attempt_at: Timestamp,
-    pub last_error: Option<String>,
-    pub created_at: Timestamp,
-    pub delivered_at: Option<Timestamp>,
-}
-
-/// A pending delivery that is due, with what sending it needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DueDelivery {
-    pub delivery: AlertDelivery,
-    pub channel: AlertChannel,
-    pub notification: AlertNotification,
 }
 
 /// The cameras a user may be told about (adr/0039).

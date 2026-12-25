@@ -7,6 +7,8 @@ use falcon_core::{
 
 use super::*;
 use crate::testing::{FakeStore, TestClock};
+use falcon_core::{AlertAudience, AlertTrigger};
+use jiff::Timestamp;
 
 /// 2026-12-07T12:00:00Z, a Monday noon.
 fn noon() -> Timestamp {

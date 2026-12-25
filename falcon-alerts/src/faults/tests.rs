@@ -9,6 +9,10 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::testing::{FakeCameras, FakeStore, TestClock};
+use falcon_core::{
+    AlertRule, AlertRuleId, FootageEvictedEvent, HealthStatus, ReplicaBacklog, SystemHealthEvent,
+    UserId,
+};
 
 /// 2026-12-07T12:00:00Z.
 fn noon() -> Timestamp {

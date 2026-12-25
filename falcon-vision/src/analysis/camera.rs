@@ -30,36 +30,34 @@
 //! decodes only while that detector reports motion, resuming at a
 //! keyframe, and infers on whole-frame tiles instead of luma regions.
 
+mod decode_health;
+mod frames;
+mod rate;
+mod state;
+mod writes;
+
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use falcon_core::{
-    AnalysisRate, CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow,
-    ZoneConfig,
-};
+use falcon_core::{CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ZoneConfig};
 use jiff::Timestamp;
-use metrics::{counter, gauge, histogram};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
-use super::activity::ActivitySeries;
-use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
-use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
-use super::emit::{AnalysisOutputs, Emitter};
-use super::faces::{FaceStack, FaceWatch, Moment};
+use super::decode::{SubstreamDecoder, decode_blocking};
+use super::device_motion::AnalysisMotion;
+use super::emit::AnalysisOutputs;
+use super::faces::FaceStack;
 use super::feed::AnalysisAccessUnit;
-use super::frame::{PixelRect, YuvFrame};
-use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
-use super::mask::FrameMask;
-use super::plates::{PlateStack, PlateWatch};
-use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
-use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
-use super::shedding::{RateShedder, SheddingConfig};
-use super::stills::{Sighting, StillCapture};
-use super::tracker::{TrackEvent, Tracker, TrackerConfig};
-use super::zones::ZoneEvaluator;
+use super::inference::InferenceScheduler;
+use super::plates::PlateStack;
+use super::regions::MotionRegionConfig;
+use super::shedding::SheddingConfig;
+use super::tracker::TrackerConfig;
 use crate::decoder::KeyframeCodec;
+
+use state::{State, Step};
 
 /// Tuning for one camera's analysis.
 #[derive(Debug, Clone)]
@@ -101,15 +99,6 @@ const MAX_PENDING_REVIEWS: usize = 32;
 const CAUSE_VIDEO_DECODE: &str = "video-decode";
 const CAUSE_CODEC: &str = "codec";
 const CAUSE_ANALYSIS_RATE: &str = "analysis-rate";
-
-/// The frame an inference request was made from.
-struct Inflight {
-    rx: oneshot::Receiver<Result<InferenceOutcome, InferenceError>>,
-    frame: YuvFrame,
-    /// Where the frame had motion.
-    motion: Vec<PixelRect>,
-    received_at: Timestamp,
-}
 
 /// One camera's analysis task.
 pub struct CameraAnalyzer {
@@ -154,12 +143,6 @@ impl CameraAnalyzer {
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
         self
-    }
-
-    /// How long ago ingest received something, by the pipeline's clock.
-    fn lag_since(&self, received_at: Timestamp) -> Duration {
-        let lag = self.outputs.clock.now().duration_since(received_at);
-        Duration::try_from(lag).unwrap_or(Duration::ZERO)
     }
 
     /// Analyse until `cancel` fires or the feed closes. `input` is borrowed
@@ -224,55 +207,6 @@ impl CameraAnalyzer {
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
     }
 
-    /// Lower or restore the analysis rate as this camera's lag asks
-    /// (adr/0062).
-    fn adjust_rate(&self, state: &mut State) {
-        let waiting = state
-            .inflight
-            .as_ref()
-            .map(|inflight| self.lag_since(inflight.received_at));
-        if !state.shedder.tick(Instant::now(), waiting) {
-            return;
-        }
-        let rate = state.shedder.rate();
-        let fps = rate.fps;
-        state.sampler.set_fps(fps);
-        self.report_rate(Some(rate));
-        let configured = self.config.analysis_fps;
-        if rate.shed_steps == 0 {
-            info!(camera_id = %self.camera_id, fps, "analysis rate restored");
-            self.recover_rate("analysis is back at the configured rate");
-        } else {
-            let threshold = self.config.shedding.lag_threshold;
-            warn!(camera_id = %self.camera_id, fps, configured, ?threshold,
-                "analysing fewer frames than configured, as results came later than \
-                 detection.analysis_lag_threshold; recording is unaffected");
-            self.health.degrade_cause(
-                CAUSE_ANALYSIS_RATE,
-                format!(
-                    "analysis lag stayed over {threshold:?} \
-                     (detection.analysis_lag_threshold); analysing below the configured \
-                     {configured} fps until it recovers"
-                ),
-            );
-        }
-    }
-
-    /// `None` once the analyzer stopped, which the gauges read as 0.
-    fn report_rate(&self, rate: Option<AnalysisRate>) {
-        if let Some(meter) = &self.meter {
-            meter.analysis_rate(rate);
-        }
-        let (fps, steps) = rate.map_or((0.0, 0), |r| (r.fps, r.shed_steps));
-        let camera = self.camera_id.to_string();
-        gauge!("falcon_vision_analysis_fps", "camera" => camera.clone()).set(f64::from(fps));
-        gauge!("falcon_vision_analysis_shed_steps", "camera" => camera).set(f64::from(steps));
-    }
-
-    fn recover_rate(&self, detail: &str) {
-        self.health.recover_cause(CAUSE_ANALYSIS_RATE, detail);
-    }
-
     async fn on_unit(&self, state: &mut State, unit: AnalysisAccessUnit) {
         if unit.codec != KeyframeCodec::H264 {
             if !state.codec_excluded {
@@ -324,376 +258,6 @@ impl CameraAnalyzer {
                 }
             }
             Err(_) => self.note_decode_failure(state),
-        }
-    }
-
-    fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
-        counter!("falcon_vision_frames_analysed_total").increment(1);
-        // Masked pixels are gone before motion, inference and face crops
-        // read the frame (adr/0038).
-        let frame = state.masks.apply(frame);
-        state.stills.frame(&frame, received_at);
-        // A background left stale while luma was not running would report
-        // the whole gap as motion, so it is re-learnt.
-        if plan.luma && !state.luma_live {
-            state.regions.reset();
-        }
-        state.luma_live = plan.luma;
-        let (width, height) = (frame.width(), frame.height());
-        let mut motion = if plan.luma {
-            let masked = state.masks.union_for(width, height);
-            let resets = state.regions.lightswitch_resets();
-            let motion = state.regions.detect_masked(&frame, masked.as_deref());
-            if state.regions.lightswitch_resets() > resets {
-                debug!(camera_id = %self.camera_id,
-                    "lighting change; the motion background starts over");
-                counter!("falcon_vision_motion_lightswitch_resets_total",
-                    "camera" => self.camera_id.to_string())
-                .increment(1);
-            }
-            motion
-        } else {
-            Vec::new()
-        };
-        // A device's motion counts as the whole frame's: it does not say
-        // where it was.
-        let motion_area = match (motion.is_empty(), plan.tiles) {
-            (true, true) => 1.0,
-            (true, false) => 0.0,
-            (false, _) => state.regions.motion_area(),
-        };
-        state.activity.frame(received_at, motion_area);
-        let regions = if motion.is_empty() && plan.tiles {
-            motion = vec![PixelRect::new(0, 0, width, height)];
-            full_frame_tiles(
-                width,
-                height,
-                self.scheduler.input_size(),
-                self.config.regions.max_regions,
-            )
-        } else {
-            let looks = state.tracker.looks(&motion);
-            let targets = RegionTargets {
-                tracks: &looks.now,
-                motion: &motion,
-                rechecks: &looks.rechecks,
-            };
-            state.regions.regions(&targets, width, height)
-        };
-        if regions.is_empty() {
-            return;
-        }
-        if state.inflight.is_some() {
-            counter!("falcon_vision_frames_shed_total").increment(1);
-            return;
-        }
-        let crops: Vec<RegionCrop> = regions
-            .into_iter()
-            .map(|rect| RegionCrop::cut(&frame, rect))
-            .collect();
-        let rx = self.scheduler.submit(self.camera_id, crops);
-        state.inflight = Some(Inflight {
-            rx,
-            frame,
-            motion,
-            received_at,
-        });
-    }
-
-    async fn on_inferred(
-        &self,
-        state: &mut State,
-        inflight: Inflight,
-        result: Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>,
-    ) {
-        // A request that failed late was as slow as one that answered late.
-        let lag = self.lag_since(inflight.received_at);
-        state.shedder.observe(lag);
-        let outcome = match result {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(e)) => {
-                debug!(camera_id = %self.camera_id, error = %e, "inference request ended");
-                return;
-            }
-            Err(_) => return,
-        };
-        if let Some(meter) = &self.meter {
-            meter.inferred(outcome.latency);
-        }
-        histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64());
-        let pts = inflight.frame.pts();
-        let events = state
-            .tracker
-            .update(pts, &outcome.covered, &outcome.detections);
-        // Every confirmed object matched in this frame has its zones
-        // evaluated, active or not: a still one keeps loitering (adr/0038).
-        // This runs before newly confirmed tracks are reported, so their
-        // detections name the item they join.
-        let (width, height) = (inflight.frame.width(), inflight.frame.height());
-        let seen: Vec<SeenObject> = state
-            .tracker
-            .sightings(pts, &inflight.motion)
-            .map(|(t, active)| SeenObject {
-                track_id: t.id,
-                label: t.label.clone(),
-                score: t.confidence,
-                zones: state.zones.evaluate(t, width, height, pts),
-                active,
-            })
-            .collect();
-        for object in seen.iter().filter(|o| o.active) {
-            state.activity.object(inflight.received_at, &object.label);
-        }
-        let (recording_id, segment_id) = state.emitter.footage(&self.outputs);
-        let changed = state.review.observe(
-            self.outputs.clock.now(),
-            &seen,
-            ReviewFootage {
-                recording_id,
-                segment_id,
-            },
-        );
-        let review_item_id = state.review.current();
-        state.stills.observe(
-            &changed,
-            review_item_id,
-            (&inflight.frame, inflight.received_at),
-            state
-                .tracker
-                .sightings(pts, &inflight.motion)
-                .map(|(track, active)| Sighting {
-                    track,
-                    active,
-                    score: state.tracker.last_score(track),
-                }),
-        );
-        self.write_reviews(state, changed).await;
-        for event in events {
-            match event {
-                TrackEvent::Confirmed(track) => {
-                    if let Err(e) = state
-                        .emitter
-                        .track_confirmed(&self.outputs, &track, review_item_id)
-                        .await
-                    {
-                        warn!(camera_id = %self.camera_id, error = %e, "detection not recorded");
-                    }
-                }
-                TrackEvent::Lost(track) => {
-                    state.faces.lost(track.id);
-                    state.plates.lost(track.id);
-                    state.zones.forget(track.id);
-                    state.review.forget(track.id);
-                }
-            }
-        }
-        let people = state
-            .tracker
-            .tracks()
-            .iter()
-            .filter(|t| t.confirmed && t.label == "person" && t.last_seen == pts)
-            .map(|t| (t.id, t.bbox));
-        let moment = Moment {
-            at: self.outputs.clock.now(),
-            recording_id,
-            segment_id,
-            review_item_id,
-        };
-        state.faces.offer(&inflight.frame, moment, people);
-        let tracked = state
-            .tracker
-            .tracks()
-            .iter()
-            .filter(|t| t.confirmed && t.last_seen == pts)
-            .map(|t| (t.id, t.label.as_str(), t.bbox));
-        state.plates.offer(&inflight.frame, moment, tracked);
-    }
-
-    /// Write `rows` after any still pending from a failed write, in order.
-    /// A row that fails waits for the next tick; a later row for the same
-    /// item replaces it, since each row carries the item's whole state.
-    async fn write_reviews(&self, state: &mut State, rows: Vec<ReviewItemRow>) {
-        for row in rows {
-            state.review_pending.retain(|p| p.id != row.id);
-            state.review_pending.push(row);
-        }
-        while let Some(row) = state.review_pending.first() {
-            if let Err(e) = self.outputs.reviews.upsert_review_item(row).await {
-                warn!(camera_id = %self.camera_id, review_item_id = %row.id, error = %e,
-                    "review item not recorded; retrying");
-                counter!("falcon_vision_review_write_failures_total").increment(1);
-                state.review_sweep = true;
-                break;
-            }
-            if row.ended_at.is_some() {
-                counter!("falcon_vision_review_items_total",
-                    "severity" => row.severity.as_str())
-                .increment(1);
-            }
-            state.review_pending.remove(0);
-        }
-        if state.review_pending.len() > MAX_PENDING_REVIEWS {
-            let excess = state.review_pending.len() - MAX_PENDING_REVIEWS;
-            warn!(camera_id = %self.camera_id, dropped = excess,
-                "review item writes kept failing; dropping the oldest");
-            state.review_pending.drain(..excess);
-        }
-        // Once nothing is pending, close what an earlier analyzer of this
-        // camera, or a write this one lost, left open: at start, and after
-        // any failed write, since a dropped closing row cannot be retried.
-        if state.review_sweep && state.review_pending.is_empty() {
-            match self
-                .outputs
-                .reviews
-                .close_open_review_items(Some(self.camera_id), state.review.current())
-                .await
-            {
-                Ok(closed) => {
-                    state.review_sweep = false;
-                    if closed > 0 {
-                        warn!(camera_id = %self.camera_id, closed,
-                            "closed review items left open by a lost write");
-                        counter!("falcon_vision_review_items_reclosed_total").increment(closed);
-                    }
-                }
-                Err(e) => {
-                    warn!(camera_id = %self.camera_id, error = %e,
-                        "leftover review items not closed; retrying");
-                    counter!("falcon_vision_review_write_failures_total").increment(1);
-                }
-            }
-        }
-    }
-
-    /// Write the activity buckets that ended by `now`, oldest first (adr/0070).
-    /// One a request still out may add labels to waits for it, and one whose
-    /// write fails waits for the next tick.
-    async fn write_activity(&self, state: &mut State, now: Timestamp) {
-        let before = state
-            .inflight
-            .as_ref()
-            .map_or(now, |inflight| now.min(inflight.received_at));
-        while let Some(row) = state.activity.finished(before) {
-            if let Err(e) = self.outputs.sink.record_activity(&row).await {
-                warn!(camera_id = %self.camera_id, bucket = %row.started_at, error = %e,
-                    "activity bucket not recorded; retrying");
-                counter!("falcon_vision_activity_write_failures_total").increment(1);
-                break;
-            }
-            state.activity.written(&row);
-        }
-        let dropped = state.activity.trim();
-        if dropped > 0 {
-            warn!(camera_id = %self.camera_id, dropped,
-                "activity writes kept failing; dropping the oldest buckets");
-            counter!("falcon_vision_activity_dropped_total").increment(dropped as u64);
-        }
-    }
-
-    fn note_decode_failure(&self, state: &mut State) {
-        counter!("falcon_cv_decode_failures_total", "camera" => self.camera_id.to_string())
-            .increment(1);
-        state.decode_failures = state.decode_failures.saturating_add(1);
-        let threshold = self.config.decode_failure_threshold;
-        if threshold > 0 && state.decode_failures == threshold {
-            self.health.degrade_cause(
-                CAUSE_VIDEO_DECODE,
-                format!("{threshold} consecutive analysis-stream decode failures"),
-            );
-        }
-    }
-
-    fn note_decode_success(&self, state: &mut State) {
-        let failures = std::mem::take(&mut state.decode_failures);
-        let threshold = self.config.decode_failure_threshold;
-        if threshold > 0 && failures >= threshold {
-            self.health.recover_cause(
-                CAUSE_VIDEO_DECODE,
-                format!("analysis stream decoded after {failures} failures"),
-            );
-        }
-    }
-}
-
-enum Step {
-    Inferred(Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>),
-    Unit(AnalysisAccessUnit),
-    Tick,
-}
-
-/// The analyzer's mutable state, owned by its task.
-struct State {
-    decoder: Option<Box<SubstreamDecoder>>,
-    sampler: FrameSampler,
-    shedder: RateShedder,
-    regions: MotionRegionDetector,
-    masks: FrameMask,
-    tracker: Tracker,
-    zones: ZoneEvaluator,
-    review: ReviewGrouper,
-    review_pending: Vec<ReviewItemRow>,
-    /// Whether this camera's leftover open review items are to be closed
-    /// once nothing is pending.
-    review_sweep: bool,
-    emitter: Emitter,
-    stills: StillCapture,
-    activity: ActivitySeries,
-    inflight: Option<Inflight>,
-    faces: FaceWatch,
-    plates: PlateWatch,
-    decode_failures: u32,
-    codec_excluded: bool,
-    resync: Resync,
-    /// Whether the last analysed frame ran luma motion.
-    luma_live: bool,
-}
-
-impl State {
-    fn new(analyzer: &CameraAnalyzer) -> Self {
-        let mut regions = analyzer.config.regions.clone();
-        regions.min_side = analyzer.scheduler.input_size();
-        Self {
-            decoder: match SubstreamDecoder::new() {
-                Ok(d) => Some(Box::new(d)),
-                Err(e) => {
-                    warn!(camera_id = %analyzer.camera_id, error = %e, "substream decoder unavailable");
-                    None
-                }
-            },
-            sampler: FrameSampler::new(analyzer.config.analysis_fps),
-            shedder: RateShedder::new(
-                analyzer.config.analysis_fps,
-                analyzer.config.shedding.clone(),
-            ),
-            regions: MotionRegionDetector::new(regions),
-            masks: FrameMask::new(&analyzer.config.masks),
-            tracker: Tracker::new(analyzer.config.tracker.clone()),
-            zones: ZoneEvaluator::new(&analyzer.config.zones),
-            review: ReviewGrouper::new(
-                analyzer.camera_id,
-                analyzer.config.review_gap,
-                !analyzer.config.zones.is_empty(),
-            ),
-            review_pending: Vec::new(),
-            review_sweep: true,
-            emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
-            stills: StillCapture::start(analyzer.camera_id, analyzer.outputs.stills.clone()),
-            activity: ActivitySeries::new(analyzer.camera_id),
-            inflight: None,
-            faces: FaceWatch::start(
-                analyzer.camera_id,
-                analyzer.config.faces.clone(),
-                &analyzer.outputs,
-            ),
-            plates: PlateWatch::new(
-                analyzer.camera_id,
-                analyzer.config.plates.clone(),
-                &analyzer.outputs,
-            ),
-            decode_failures: 0,
-            codec_excluded: false,
-            resync: Resync::default(),
-            luma_live: true,
         }
     }
 }
