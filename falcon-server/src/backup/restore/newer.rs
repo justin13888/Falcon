@@ -35,7 +35,12 @@ pub(super) struct Newer {
     /// Of cameras the database lacks.
     cameras: BTreeMap<CameraId, usize>,
     /// Keys whose index does not open or makes no sense, and why.
-    pub(super) damaged: Vec<String>,
+    damaged: Vec<String>,
+    /// Those the database has as open and cannot complete. They are copied
+    /// all the same, and boot recovery seals the fragments it lists.
+    unfinished: usize,
+    /// Keys of the unfinished whose index is damaged, and why.
+    unfinished_damaged: Vec<String>,
 }
 
 /// What a listed chunk is.
@@ -57,6 +62,8 @@ impl Newer {
         stored: &[ObjectMetadata],
     ) -> Result<Self> {
         let sealed = sealed(repos).await?;
+        let open = repos.chunks.list_open(u32::MAX).await?;
+        let open: HashSet<&str> = open.iter().map(|o| o.chunk.storage_key.as_str()).collect();
         let media = footage_store(cfg, source, &crate::keys::envelope(cfg, repos));
         let unlisted = stored.iter().filter(|object| {
             let key = object.key.as_str();
@@ -71,34 +78,57 @@ impl Newer {
         let others = others(cfg, repos, from).await?;
         let mut newer = Self::default();
         while let Some((key, found)) = reads.try_next().await? {
-            match found {
+            let open = open.contains(key);
+            let damaged = match found {
                 Found::Stored(Indexed::Footage(footage)) => {
-                    newer.add(repos, &others, &footage).await?;
+                    newer.add(repos, &others, &footage).await?
                 }
-                Found::Stored(Indexed::Damaged(why)) => {
-                    newer.damaged.push(format!("{key}: {why}"));
+                Found::Stored(Indexed::Damaged(why)) => Some(why),
+                Found::Stored(Indexed::Gone) => None,
+                Found::Stored(Indexed::Keyless | Indexed::Absent) | Found::Deleted if open => {
+                    newer.unfinished += 1;
+                    None
                 }
-                Found::Stored(Indexed::Keyless) => newer.keyless += 1,
-                Found::Stored(Indexed::Absent) => newer.unindexed += 1,
-                Found::Stored(Indexed::Gone) => {}
-                Found::Deleted => newer.deleted += 1,
+                Found::Stored(Indexed::Keyless) => {
+                    newer.keyless += 1;
+                    None
+                }
+                Found::Stored(Indexed::Absent) => {
+                    newer.unindexed += 1;
+                    None
+                }
+                Found::Deleted => {
+                    newer.deleted += 1;
+                    None
+                }
+            };
+            if let Some(why) = damaged {
+                let why = format!("{key}: {why}");
+                if open {
+                    newer.unfinished += 1;
+                    newer.unfinished_damaged.push(why);
+                } else {
+                    newer.damaged.push(why);
+                }
             }
         }
         newer.damaged.sort();
+        newer.unfinished_damaged.sort();
         Ok(newer)
     }
 
-    /// Add one chunk, and owe it to the `others`.
+    /// Add one chunk, and owe it to the `others`. Returns why its index is
+    /// refused, if the rows there are refuse it.
     async fn add(
         &mut self,
         repos: &Repositories,
         others: &[String],
         footage: &ChunkFootage,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let chunk = &footage.chunk;
         if repos.cameras.get(chunk.camera_id).await?.is_none() {
             *self.cameras.entry(chunk.camera_id).or_default() += 1;
-            return Ok(());
+            return Ok(None);
         }
         // Owed before the rows are there: a run cut short between the two
         // would find the chunk known and owe nothing.
@@ -116,16 +146,18 @@ impl Newer {
                 self.added += 1;
                 self.until = self.until.max(Some(chunk.ended_at));
             }
-            Err(DbError::Conflict { .. }) => {
-                self.damaged
-                    .push(format!("{}: {ANOTHERS}", chunk.storage_key));
-            }
+            Err(DbError::Conflict { .. }) => return Ok(Some(ANOTHERS.to_string())),
             Err(e) => return Err(e).wrap_err_with(|| format!("adding {}", chunk.storage_key)),
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// How many chunks were left in the replica.
+    /// Whether no index was damaged.
+    pub(super) fn intact(&self) -> bool {
+        self.damaged.is_empty() && self.unfinished_damaged.is_empty()
+    }
+
+    /// How many chunks were left in the replica. The unfinished were not.
     pub(super) fn left(&self) -> usize {
         self.keyless
             + self.unindexed
@@ -173,11 +205,24 @@ impl Newer {
                 self.deleted
             ));
         }
-        let damaged = self.damaged.iter().take(SHOWN);
-        lines.extend(damaged.map(|why| format!("not added from {from}: {why}")));
-        let hidden = self.damaged.len().saturating_sub(SHOWN);
-        if hidden > 0 {
-            lines.push(format!("and {hidden} more"));
+        if self.unfinished > 0 {
+            lines.push(format!(
+                "{} chunk(s) in {from} were still being recorded at the backup and have no index \
+                 that can be used: they were copied, but only the fragments this database lists \
+                 will play, once the server has started",
+                self.unfinished
+            ));
+        }
+        for (outcome, damaged) in [
+            ("not added", &self.damaged),
+            ("not completed", &self.unfinished_damaged),
+        ] {
+            let shown = damaged.iter().take(SHOWN);
+            lines.extend(shown.map(|why| format!("{outcome} from {from}: {why}")));
+            let hidden = damaged.len().saturating_sub(SHOWN);
+            if hidden > 0 {
+                lines.push(format!("and {hidden} more"));
+            }
         }
     }
 }

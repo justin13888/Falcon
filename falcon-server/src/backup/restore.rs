@@ -258,7 +258,7 @@ async fn restore_footage(
         tally.copied, primary.location, tally.present
     ));
     let hidden = tally.missing.len().saturating_sub(SHOWN);
-    report.complete = tally.missing.is_empty() && newer.damaged.is_empty();
+    report.complete = tally.missing.is_empty() && newer.intact();
     let shown = tally.missing.iter().take(SHOWN);
     report
         .lines
