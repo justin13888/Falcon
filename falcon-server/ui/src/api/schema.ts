@@ -2491,7 +2491,8 @@ export interface components {
             max_consecutive_invalid_frames: number;
         };
         /**
-         * @description Which ONNX Runtime execution provider runs the detector.
+         * @description Which ONNX Runtime execution provider runs the object, face and sound
+         *     models.
          * @enum {string}
          */
         ExecutionProvider: "auto" | "openvino" | "cpu";
@@ -2536,12 +2537,13 @@ export interface components {
             inference_threads: number;
             /**
              * Format: uint32
-             * @description Motion regions per inference batch, 1 to 32.
+             * @description Most regions, across cameras, run as one inference batch, 1 to 32.
              */
             max_batch: number;
             /**
              * Format: uint32
-             * @description Motion regions one frame submits, 1 to 16.
+             * @description Most regions, around tracked objects and motion, one frame submits to
+             *     inference, 1 to 16; more are merged until this many remain.
              */
             max_regions_per_frame: number;
             /**
@@ -2570,12 +2572,15 @@ export interface components {
             motion_static_time_seconds: number;
             /**
              * Format: uint32
-             * @description Consecutive frames with motion before inference, 1 to 30.
+             * @description Consecutive frames motion found in the picture must last before
+             *     inference looks at it, 1 to 30. Objects already tracked are looked
+             *     for without it.
              */
             motion_min_frames: number;
             /**
              * Format: double
-             * @description Minimum confidence to report, 0 to 1.
+             * @description Median confidence, over its latest detections, a tracked object needs
+             *     to be reported, 0 to 1.
              */
             confidence_threshold: number;
             /**
@@ -2596,7 +2601,8 @@ export interface components {
             decode_failure_threshold: number;
             /**
              * Format: uint32
-             * @description Detection rows held for retry while the database is down.
+             * @description Detection, face and sound rows each retry queue holds while the
+             *     database is down; past it the oldest is dropped.
              */
             write_retry_capacity: number;
             /**

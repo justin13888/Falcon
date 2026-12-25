@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{duration, narrow, path, seconds, wide};
 
-/// Which ONNX Runtime execution provider runs the detector.
+/// Which ONNX Runtime execution provider runs the object, face and sound
+/// models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecutionProvider {
@@ -45,9 +46,10 @@ pub struct DetectionSettings {
     pub openvino_device: String,
     /// Cores for inference, up to 256; 0 is every core but one.
     pub inference_threads: u32,
-    /// Motion regions per inference batch, 1 to 32.
+    /// Most regions, across cameras, run as one inference batch, 1 to 32.
     pub max_batch: u32,
-    /// Motion regions one frame submits, 1 to 16.
+    /// Most regions, around tracked objects and motion, one frame submits to
+    /// inference, 1 to 16; more are merged until this many remain.
     pub max_regions_per_frame: u32,
     /// Rows a frame is averaged down to for motion, 50 to 720.
     pub motion_frame_height: u32,
@@ -61,9 +63,12 @@ pub struct DetectionSettings {
     pub motion_lightswitch_fraction: f64,
     /// Time after which change that stays put is background; 1 to 3600.
     pub motion_static_time_seconds: f64,
-    /// Consecutive frames with motion before inference, 1 to 30.
+    /// Consecutive frames motion found in the picture must last before
+    /// inference looks at it, 1 to 30. Objects already tracked are looked
+    /// for without it.
     pub motion_min_frames: u32,
-    /// Minimum confidence to report, 0 to 1.
+    /// Median confidence, over its latest detections, a tracked object needs
+    /// to be reported, 0 to 1.
     pub confidence_threshold: f64,
     /// Debounce per camera and label.
     pub event_debounce_seconds: f64,
@@ -72,7 +77,8 @@ pub struct DetectionSettings {
     /// Decode failures in a row before a camera's analysis degrades; 0
     /// never degrades.
     pub decode_failure_threshold: u32,
-    /// Detection rows held for retry while the database is down.
+    /// Detection, face and sound rows each retry queue holds while the
+    /// database is down; past it the oldest is dropped.
     pub write_retry_capacity: u32,
     /// Age after which a held row is dropped.
     pub write_retry_max_age_seconds: f64,
