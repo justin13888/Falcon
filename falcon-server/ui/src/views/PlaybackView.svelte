@@ -9,7 +9,7 @@
   import { api, ok, type Schemas } from "../lib/api";
   import { cameraName } from "../lib/cameras";
   import { clock, toLocalInput } from "../lib/format";
-  import { playRecorded } from "../lib/live";
+  import { playRecorded, type RecordedPlayer } from "../lib/live";
   import { link } from "../lib/router";
   import { Task } from "../lib/task.svelte";
   import {
@@ -55,7 +55,7 @@
   const loading = new Task();
 
   let video: HTMLVideoElement | undefined = $state();
-  let stopPlayer: (() => void) | null = null;
+  let player: RecordedPlayer | null = null;
   /** Counts the windows asked for, so an answer about an earlier one is dropped. */
   let asked = 0;
 
@@ -159,11 +159,11 @@
 
   function attachPlayer() {
     if (!video || vodUrl === null) return;
-    stopPlayer?.();
-    stopPlayer = null;
+    player?.stop();
+    player = null;
     unplayable = false;
     if (segments.length === 0) return;
-    stopPlayer = playRecorded(video, cameraId, vodUrl, () => (unplayable = true));
+    player = playRecorded(video, cameraId, vodUrl, () => (unplayable = true));
   }
 
   function seek(instantMs: number) {
@@ -171,7 +171,7 @@
     if (unplayable) attachPlayer();
     const { offsetSeconds, inGap } = mediaOffsetForInstant(segments, instantMs);
     gapNotice = inGap ? `No footage at ${clock(instantMs)}; this is the nearest.` : null;
-    video.currentTime = offsetSeconds;
+    player?.seek(offsetSeconds);
     void video.play().catch(() => {
       /* autoplay policies may refuse; the operator presses play */
     });
@@ -188,7 +188,7 @@
     void load(fromMs, toMs, seedAtMs === null ? null : seedAtMs - LEAD_MS);
     return () => {
       asked++;
-      stopPlayer?.();
+      player?.stop();
     };
   });
 </script>

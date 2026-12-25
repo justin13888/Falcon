@@ -51,6 +51,13 @@ interface Source extends StreamToken {
   url: string;
 }
 
+/** The player of a window of recorded footage. */
+export interface RecordedPlayer {
+  /** Go to `offset` seconds into the footage. */
+  seek(offset: number): void;
+  stop(): void;
+}
+
 /** The path and query of `url`: the page's own origin serves the streams. */
 function sameOrigin(url: string): string {
   const { pathname, search } = new URL(url, location.origin);
@@ -58,7 +65,7 @@ function sameOrigin(url: string): string {
 }
 
 /**
- * Keep `video` playing what `open` names, until the returned function is called.
+ * Keep `video` playing what `open` names, until the returned player is stopped.
  *
  * A live player that failed starts again for as long as it takes. With `onGiveUp` the footage is
  * recorded: its player starts again where it stopped, waits longer each time, and calls `onGiveUp`
@@ -71,7 +78,7 @@ function play(
   open: () => Promise<Source>,
   config: HlsConfig,
   onGiveUp?: () => void,
-): () => void {
+): RecordedPlayer {
   let stopped = false;
   let hls: HlsPlayer | null = null;
   /** The browser is playing by itself, without hls.js. */
@@ -86,9 +93,12 @@ function play(
   let failedAt = 0;
   let restarts = 0;
 
-  /** Note where `video` is. One without media reads 0, or where a seek asked it to start. */
+  /**
+   * Note where `video` is. One without media reads where it was asked to start, or 0, which says
+   * nothing: `seek` notes a viewer going to 0 then.
+   */
   function notePosition() {
-    if (video.currentTime > 0) position = video.currentTime;
+    if (video.readyState > 0 || video.currentTime > 0) position = video.currentTime;
   }
 
   function close() {
@@ -171,8 +181,9 @@ function play(
     } else {
       native = true;
       video.src = source.url;
-      if (position > 0) video.currentTime = position;
     }
+    // Taken up as the metadata loads, so `video` reads its place from then on.
+    if (position > 0) video.currentTime = position;
     // New media leaves the element paused.
     if (playing) {
       video.play().catch(() => {
@@ -187,11 +198,24 @@ function play(
   };
   video.addEventListener("error", onError);
   void start();
-  return () => {
-    stopped = true;
-    video.removeEventListener("error", onError);
-    clearTimeout(restart);
-    close();
+  return {
+    seek(offset) {
+      const before = position;
+      position = offset;
+      video.currentTime = offset;
+      // hls.js moves on to the position it was opened with from anywhere before it.
+      if (hls !== null && video.readyState === 0 && offset < before) {
+        playing = !video.paused;
+        close();
+        void start();
+      }
+    },
+    stop() {
+      stopped = true;
+      video.removeEventListener("error", onError);
+      clearTimeout(restart);
+      close();
+    },
   };
 }
 
@@ -213,7 +237,7 @@ export function playLive(
       };
     },
     { liveDurationInfinity: true, lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.1 },
-  );
+  ).stop;
 }
 
 /** Play recorded footage from a VOD playlist's URL. `onGiveUp` hears of footage that cannot be. */
@@ -222,7 +246,7 @@ export function playRecorded(
   cameraId: string,
   vodUrl: string,
   onGiveUp: () => void,
-): () => void {
+): RecordedPlayer {
   // A seek of the footage shown before is not one of this footage.
   video.currentTime = 0;
   return play(

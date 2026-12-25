@@ -3,22 +3,49 @@
 // API that numbers its tokens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_RESTARTS, playLive, playRecorded, renewalDelay, withToken } from "./live";
+import {
+  MAX_RESTARTS,
+  playLive,
+  playRecorded,
+  type RecordedPlayer,
+  renewalDelay,
+  withToken,
+} from "./live";
 
 const ORIGIN = "https://nvr.example";
 const TOKEN_LIFE_MS = 600_000;
 
-/** The parts of a <video> the players use. Its media goes with its player. */
+/**
+ * The parts of a <video> the players use. Its media goes with its player, and as in a browser, one
+ * without media reads 0 or where it was asked to start, which its next media is sought to.
+ */
 class FakeVideo extends EventTarget {
-  currentTime = 0;
   paused = true;
   src = "";
+  readyState = 0;
+  private startAt = 0;
+  private at = 0;
+
+  get currentTime(): number {
+    return this.startAt || this.at;
+  }
+  set currentTime(seconds: number) {
+    if (this.readyState === 0) this.startAt = seconds;
+    else this.at = seconds;
+  }
+  /** Its media's metadata arrives. */
+  loaded(): void {
+    this.readyState = 1;
+    this.at = this.startAt;
+    this.startAt = 0;
+  }
   play(): Promise<void> {
     this.paused = false;
     return Promise.resolve();
   }
   load(): void {
-    this.currentTime = 0;
+    this.at = 0;
+    this.readyState = 0;
     this.paused = true;
   }
   removeAttribute(): void {
@@ -46,7 +73,12 @@ class FakeHls implements HlsPlayer {
   attachMedia(media: HTMLMediaElement): void {
     this.media = media as unknown as FakeVideo;
     this.media.load();
-    this.media.currentTime = this.config.startPosition ?? 0;
+  }
+  /** Footage arrives: hls.js moves on to its start position from anywhere before it. */
+  loaded(): void {
+    const media = this.media as FakeVideo;
+    media.loaded();
+    media.currentTime = Math.max(media.currentTime, this.config.startPosition ?? 0);
   }
   destroy(): void {
     this.destroyed = true;
@@ -226,9 +258,11 @@ describe("playRecorded", () => {
   const RENEW = "POST /api/cameras/cam/stream-token";
   const VOD = "https://nvr.example/streams/cam/vod.m3u8?start=a&end=b&token=old";
   let gaveUp = 0;
+  let player: RecordedPlayer;
   const start = async () => {
     gaveUp = 0;
-    stop = playRecorded(element(), "cam", VOD, () => gaveUp++);
+    player = playRecorded(element(), "cam", VOD, () => gaveUp++);
+    stop = player.stop;
     await settle();
   };
 
@@ -258,6 +292,7 @@ describe("playRecorded", () => {
     video.currentTime = 60;
     newest().fail();
     await vi.advanceTimersByTimeAsync(2_000);
+    newest().loaded();
     expect(video.currentTime).toBe(60);
     expect(video.paused).toBe(true);
   });
@@ -317,5 +352,149 @@ describe("playRecorded", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(video.src).toBe("/streams/cam/vod.m3u8?start=a&end=b&token=t2");
     expect(video.currentTime).toBe(300);
+  });
+
+  // A currentTime of 0 is the start of the window when the viewer went there,
+  // and says nothing when the element has no media.
+  describe.each([
+    { name: "hls.js", hlsJs: true },
+    { name: "the browser's own player", hlsJs: false },
+  ])("restarting in $name", ({ hlsJs }) => {
+    const loaded = () => (hlsJs ? newest().loaded() : video.loaded());
+    const fail = () => {
+      if (hlsJs) newest().fail();
+      else video.dispatchEvent(new Event("error"));
+    };
+    const failAt = async (seconds: number) => {
+      FakeHls.supported = hlsJs;
+      await start();
+      loaded();
+      video.currentTime = seconds;
+      fail();
+      expect(video.readyState).toBe(0);
+      expect(video.currentTime).toBe(0);
+    };
+
+    it("starts from 0 where the viewer sought it during the wait", async () => {
+      await failAt(1234);
+      player.seek(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      expect(video.currentTime).toBe(0);
+    });
+
+    it("keeps the last of several seeks made during the wait", async () => {
+      await failAt(1234);
+      player.seek(90);
+      player.seek(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      expect(video.currentTime).toBe(0);
+    });
+
+    it("starts from 0 where the viewer rewound to it before the failure", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      expect(video.currentTime).toBe(1234);
+      video.currentTime = 0;
+      fail();
+      await vi.advanceTimersByTimeAsync(4_000);
+      loaded();
+      expect(video.currentTime).toBe(0);
+    });
+
+    it("starts from 0 where the viewer sought it before the new player had media", async () => {
+      await failAt(1234);
+      void video.play();
+      await vi.advanceTimersByTimeAsync(2_000);
+      player.seek(0);
+      await settle();
+      loaded();
+      expect(video.currentTime).toBe(0);
+      expect(video.paused).toBe(false);
+      if (hlsJs) expect(running()).toEqual([newest()]);
+    });
+
+    it("seeks back within loaded footage without opening it again", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      const players = [...FakeHls.players];
+      const asked = [...calls];
+      player.seek(60);
+      await settle();
+      expect(FakeHls.players).toEqual(players);
+      expect(calls).toEqual(asked);
+      expect(video.currentTime).toBe(60);
+    });
+
+    it("seeks on before the new player has media without opening it again", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const players = [...FakeHls.players];
+      const asked = [...calls];
+      player.seek(2000);
+      await settle();
+      expect(FakeHls.players).toEqual(players);
+      expect(calls).toEqual(asked);
+      loaded();
+      expect(video.currentTime).toBe(2000);
+    });
+
+    it("stays paused where the viewer paused the new player, then sought back", async () => {
+      await failAt(1234);
+      void video.play();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(video.paused).toBe(false);
+      video.paused = true;
+      player.seek(60);
+      await settle();
+      loaded();
+      expect(video.currentTime).toBe(60);
+      expect(video.paused).toBe(true);
+    });
+
+    it("plays where the viewer first pressed play on the new player, then sought back", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(video.paused).toBe(true);
+      void video.play();
+      player.seek(60);
+      await settle();
+      loaded();
+      expect(video.currentTime).toBe(60);
+      expect(video.paused).toBe(false);
+    });
+
+    it("keeps its place when the element is reset during the wait", async () => {
+      await failAt(1234);
+      video.load();
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      expect(video.currentTime).toBe(1234);
+    });
+
+    it("keeps its place through failures before any media loads", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      fail();
+      up = false; // The next restart gets no token either.
+      await vi.advanceTimersByTimeAsync(4_000);
+      up = true;
+      await vi.advanceTimersByTimeAsync(8_000);
+      loaded();
+      expect(video.currentTime).toBe(1234);
+    });
+
+    it("keeps its place when it fails between the metadata and the footage", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      video.loaded();
+      fail();
+      await vi.advanceTimersByTimeAsync(4_000);
+      loaded();
+      expect(video.currentTime).toBe(1234);
+    });
   });
 });
