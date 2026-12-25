@@ -427,6 +427,7 @@ label, the embedded `id` is the UUID used in the database
 | `masks[].polygon` | required | as `zones[].polygon` | the region analysis never sees |
 | `detection_enabled` | required | — | run object detection on this camera |
 | `face_enabled` | required | — | run face recognition on this camera |
+| `talkback_enabled` | `false` | bool | take audio for the camera's speaker over its ONVIF backchannel ([api/http](api/http.md#talk-back-adr0082)). Tested only against a fake camera |
 
 **Zone rasterization rule:** a polygon that rasterizes to an **empty mask**
 at the 320x180 analysis resolution is a **load error**, not a silently dead

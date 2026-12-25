@@ -1591,6 +1591,11 @@ export interface components {
             detection_enabled: boolean;
             /** @description Run face recognition, when it is on globally. */
             face_enabled: boolean;
+            /**
+             * @description Take audio for the camera's speaker, on a camera with an ONVIF
+             *     backchannel.
+             */
+            talkback_enabled: boolean;
         };
         /**
          * @description One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
@@ -1679,6 +1684,7 @@ export interface components {
             motion_cooldown_seconds?: number | null;
             detection_enabled?: boolean | null;
             face_enabled?: boolean | null;
+            talkback_enabled?: boolean | null;
         };
         /**
          * @description A camera's username and password. Sealed under the master key when

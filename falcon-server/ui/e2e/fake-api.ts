@@ -77,6 +77,7 @@ function camera(cameraId: string, name: string, over: Partial<Schemas["Camera"]>
       motion_cooldown_seconds: 10,
       detection_enabled: true,
       face_enabled: true,
+      talkback_enabled: false,
     },
     ...over,
   };

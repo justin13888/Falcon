@@ -34515,6 +34515,10 @@
           "face_enabled": {
             "type": "boolean",
             "description": "Run face recognition, when it is on globally."
+          },
+          "talkback_enabled": {
+            "type": "boolean",
+            "description": "Take audio for the camera's speaker, on a camera with an ONVIF\nbackchannel."
           }
         },
         "type": "object",
@@ -34530,7 +34534,8 @@
           "motion_luma_threshold",
           "motion_cooldown_seconds",
           "detection_enabled",
-          "face_enabled"
+          "face_enabled",
+          "talkback_enabled"
         ],
         "description": "How a camera records and is analysed (adr/0046)."
       },
@@ -34784,6 +34789,12 @@
             ]
           },
           "face_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "talkback_enabled": {
             "type": [
               "boolean",
               "null"

@@ -70,7 +70,7 @@ impl RuntimeSettings {
 ///
 /// The defaults are what a camera added through the API runs with when it
 /// names none (adr/0046): 2 s segments, footage kept forever, motion
-/// gating off, detection and faces on, Falcon's own luma motion, LL-HLS
+/// gating off, detection and faces on, talk-back off, Falcon's own luma motion, LL-HLS
 /// on (adr/0068) and no substream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
@@ -114,6 +114,8 @@ pub struct CameraSettings {
     pub detection_enabled: bool,
     /// Run face recognition on this camera.
     pub face_enabled: bool,
+    /// Let people talk through the camera's speaker (adr/0082).
+    pub talkback_enabled: bool,
 }
 
 impl Default for CameraSettings {
@@ -133,6 +135,7 @@ impl Default for CameraSettings {
             motion_cooldown_seconds: super::default_motion_cooldown_seconds(),
             detection_enabled: true,
             face_enabled: true,
+            talkback_enabled: false,
         }
     }
 }
@@ -178,6 +181,7 @@ impl CameraConfig {
             motion_cooldown_seconds,
             detection_enabled,
             face_enabled,
+            talkback_enabled,
         } = settings;
         Self {
             id,
@@ -206,6 +210,7 @@ impl CameraConfig {
             masks,
             detection_enabled,
             face_enabled,
+            talkback_enabled,
         }
     }
 
@@ -258,6 +263,7 @@ impl CameraConfig {
             masks: _,
             detection_enabled,
             face_enabled,
+            talkback_enabled,
         } = self;
         CameraSettings {
             substream_url: substream_url.clone(),
@@ -274,6 +280,7 @@ impl CameraConfig {
             motion_cooldown_seconds: *motion_cooldown_seconds,
             detection_enabled: *detection_enabled,
             face_enabled: *face_enabled,
+            talkback_enabled: *talkback_enabled,
         }
     }
 }

@@ -516,6 +516,7 @@ pub fn rtsp_ingest(
         masks: Vec::new(),
         detection_enabled: false,
         face_enabled: false,
+        talkback_enabled: false,
     };
     let mut ingest = RetinaCameraIngest::new(camera.id, &camera);
     if let Some((user, password)) = credentials.cloned().or(inline) {
