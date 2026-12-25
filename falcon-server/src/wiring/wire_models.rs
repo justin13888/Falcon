@@ -21,9 +21,9 @@ use crate::face_memory::SealedFaces;
 #[cfg(test)]
 pub(super) use audio::select_audio_classifier_with;
 pub(super) use audio::{AudioRig, analyzer_audio_frame, build_audio_rig};
-#[cfg(test)]
-pub(super) use detectors::select_face_detector_with;
 pub(super) use detectors::{select_face_detector, select_face_embedder, select_object_detector};
+#[cfg(test)]
+pub(super) use detectors::{select_face_detector_with, select_face_embedder_with};
 pub(super) use extras::{select_plates, select_search};
 #[cfg(test)]
 pub(super) use extras::{select_plates_with, select_search_with};
@@ -128,7 +128,7 @@ pub(super) async fn select(
         None
     };
     let face_embedder: Option<Arc<dyn FaceEmbedder>> = if config.face.enabled {
-        select_face_embedder(&config.face).await?
+        select_face_embedder(&config.face, &config.detection).await?
     } else {
         None
     };

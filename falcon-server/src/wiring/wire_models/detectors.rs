@@ -155,6 +155,24 @@ pub(in crate::wiring) async fn select_face_detector_with(
 /// - **integrity failure** / any other error → propagated so startup aborts.
 pub(in crate::wiring) async fn select_face_embedder(
     face: &FaceConfig,
+    detection: &DetectionConfig,
+) -> Result<Option<Arc<dyn FaceEmbedder>>, CvError> {
+    select_face_embedder_with(face, detection, |handle, _tuning| {
+        ensure_ort_runtime()?;
+        Ok(Arc::new(OrtArcFaceEmbedder::load(
+            handle,
+            ArcFaceConfig::default(),
+        )?))
+    })
+    .await
+}
+
+/// [`select_face_embedder`] over an injectable `load`, so tests reach the
+/// verified-model branch without an ONNX model or runtime.
+pub(in crate::wiring) async fn select_face_embedder_with(
+    face: &FaceConfig,
+    _detection: &DetectionConfig,
+    load: impl FnOnce(&ModelHandle, &SessionTuning) -> Result<Arc<dyn FaceEmbedder>, CvError>,
 ) -> Result<Option<Arc<dyn FaceEmbedder>>, CvError> {
     match ModelStore::ensure(
         &face.embedder_model_path,
@@ -163,15 +181,15 @@ pub(in crate::wiring) async fn select_face_embedder(
     .await
     {
         Ok(handle) => {
-            ensure_ort_runtime()?;
-            let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())?;
+            let embedder = load(&handle, &SessionTuning::default())?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
                 size = handle.size,
-                "face embedding: OrtArcFaceEmbedder loaded"
+                "face embedding: {} loaded",
+                embedder.name()
             );
-            Ok(Some(Arc::new(embedder)))
+            Ok(Some(embedder))
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(

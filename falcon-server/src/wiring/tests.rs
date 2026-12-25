@@ -524,7 +524,9 @@ fn motion_gate_directory_routes_by_camera() {
 async fn audio_disabled_builds_no_rig_at_all() {
     let audio = falcon_core::AudioConfig::default();
     assert!(!audio.enabled, "audio must default off");
-    let rig = build_audio_rig(&audio).await.expect("rig build");
+    let rig = build_audio_rig(&audio, &falcon_core::DetectionConfig::default())
+        .await
+        .expect("rig build");
     assert!(rig.is_none(), "no classifier, no channel, no task");
 }
 
@@ -538,7 +540,7 @@ async fn audio_on_with_missing_model_selects_stub() {
         model_path: std::path::PathBuf::from("/nonexistent/yamnet.onnx"),
         ..falcon_core::AudioConfig::default()
     };
-    let rig = build_audio_rig(&audio)
+    let rig = build_audio_rig(&audio, &falcon_core::DetectionConfig::default())
         .await
         .expect("missing model must not abort")
         .expect("enabled audio builds a rig");
@@ -583,8 +585,9 @@ impl falcon_vision::BatchAudioScorer for BatchSpyScorer {
 
 /// adr/0020: a present model's scorer is wrapped in the cross-camera
 /// batch scheduler, honouring `audio.max_batch` and handing the loader
-/// `audio.confidence_threshold`. A regression back to the unbatched
-/// classifier, or to the default batch size, fails here.
+/// `audio.confidence_threshold` and the inference tuning (adr/0012). A
+/// regression back to the unbatched classifier, or to the default batch
+/// size, fails here.
 #[tokio::test]
 async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
     use std::io::Write as _;
@@ -598,21 +601,22 @@ async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
         confidence_threshold: 0.5,
         ..falcon_core::AudioConfig::default()
     };
+    let detection = tuned_detection();
     let batches = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let threshold = Arc::new(std::sync::Mutex::new(None));
-    let classifier = super::wire_models::select_audio_classifier_with(&audio, {
-        let (batches, threshold) = (batches.clone(), threshold.clone());
+    let loaded = Arc::new(std::sync::Mutex::new(None));
+    let classifier = super::wire_models::select_audio_classifier_with(&audio, &detection, {
+        let (batches, loaded) = (batches.clone(), loaded.clone());
         let model_path = audio.model_path.clone();
-        move |handle, framing| {
+        move |handle, framing, tuning| {
             assert_eq!(handle.path, model_path);
-            *threshold.lock().unwrap() = Some(framing.confidence_threshold);
+            *loaded.lock().unwrap() = Some((framing.confidence_threshold, tuning.clone()));
             Ok(Arc::new(BatchSpyScorer { framing, batches }))
         }
     })
     .await
     .expect("a present model selects the scorer");
     assert_eq!(classifier.name(), "batch-spy");
-    assert_eq!(*threshold.lock().unwrap(), Some(0.5));
+    assert_eq!(*loaded.lock().unwrap(), Some((0.5, configured_tuning())));
 
     // One 4.8 s buffer is nine windows: three runs of three, not one of
     // nine (the default) and not nine of one (unbatched).
@@ -816,6 +820,25 @@ async fn search_needs_the_switch_and_all_three_files() {
     }
 }
 
+/// A `[detection]` with every inference setting away from its default.
+fn tuned_detection() -> falcon_core::DetectionConfig {
+    falcon_core::DetectionConfig {
+        execution_provider: falcon_core::ExecutionProvider::Openvino,
+        openvino_device: "GPU".to_string(),
+        inference_threads: 3,
+        ..falcon_core::DetectionConfig::default()
+    }
+}
+
+/// The session tuning [`tuned_detection`] configures.
+fn configured_tuning() -> falcon_vision::SessionTuning {
+    falcon_vision::SessionTuning {
+        provider: falcon_core::ExecutionProvider::Openvino,
+        openvino_device: "GPU".to_string(),
+        intra_threads: 3,
+    }
+}
+
 /// The face detector runs on the provider and thread budget configured for
 /// inference (adr/0012), and scores against its own threshold.
 #[tokio::test]
@@ -828,12 +851,7 @@ async fn the_face_detector_session_uses_the_detection_tuning() {
         detector_confidence: 0.625,
         ..falcon_core::FaceConfig::default()
     };
-    let detection = falcon_core::DetectionConfig {
-        execution_provider: falcon_core::ExecutionProvider::Openvino,
-        openvino_device: "GPU".to_string(),
-        inference_threads: 3,
-        ..falcon_core::DetectionConfig::default()
-    };
+    let detection = tuned_detection();
     let mut loaded = None;
     super::wire_models::select_face_detector_with(
         &face,
@@ -851,15 +869,31 @@ async fn the_face_detector_session_uses_the_detection_tuning() {
     .expect("a present model selects a detector");
     assert_eq!(
         loaded,
-        Some((
-            model.path().to_path_buf(),
-            0.625,
-            falcon_vision::SessionTuning {
-                provider: falcon_core::ExecutionProvider::Openvino,
-                openvino_device: "GPU".to_string(),
-                intra_threads: 3,
-            }
-        ))
+        Some((model.path().to_path_buf(), 0.625, configured_tuning()))
+    );
+}
+
+/// The face embedder runs on the same provider and thread budget (adr/0012).
+#[tokio::test]
+async fn the_face_embedder_session_uses_the_detection_tuning() {
+    let model = tempfile::NamedTempFile::new().unwrap();
+    let face = falcon_core::FaceConfig {
+        enabled: true,
+        embedder_model_path: model.path().to_path_buf(),
+        embedder_model_sha256: None,
+        ..falcon_core::FaceConfig::default()
+    };
+    let mut loaded = None;
+    super::wire_models::select_face_embedder_with(&face, &tuned_detection(), |handle, tuning| {
+        loaded = Some((handle.path.clone(), tuning.clone()));
+        Ok(Arc::new(falcon_vision::StubFaceEmbedder::zeros(4)))
+    })
+    .await
+    .expect("a present model is loaded")
+    .expect("a present model selects an embedder");
+    assert_eq!(
+        loaded,
+        Some((model.path().to_path_buf(), configured_tuning()))
     );
 }
 
@@ -1096,7 +1130,9 @@ async fn audio_integrity_failure_aborts() {
         model_sha256: Some("00".repeat(32)),
         ..falcon_core::AudioConfig::default()
     };
-    let err = build_audio_rig(&audio).await.expect_err("must abort");
+    let err = build_audio_rig(&audio, &falcon_core::DetectionConfig::default())
+        .await
+        .expect_err("must abort");
     assert!(matches!(err, CvError::IntegrityFailed { .. }));
 }
 
