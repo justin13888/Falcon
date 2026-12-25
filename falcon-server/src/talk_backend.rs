@@ -92,6 +92,8 @@ impl Talker for CameraTalker {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::time::Duration;
+
     use falcon_storage::CameraCredentials;
     use testkit::{Backchannel, SpeakerCamera};
 
@@ -109,6 +111,14 @@ mod tests {
         (talkback, sealer)
     }
 
+    async fn sealed(sealer: &CredentialSealer, camera: &CameraRecord) -> Vec<u8> {
+        let credentials = CameraCredentials {
+            username: "admin".to_owned(),
+            password: falcon_core::CameraPassword::new("s3cret"),
+        };
+        sealer.seal(camera.camera.id, &credentials).await.unwrap()
+    }
+
     async fn refusal(talkback: &CameraTalkback, camera: &CameraRecord) -> Option<TalkError> {
         talkback.open(camera).await.err()
     }
@@ -120,12 +130,7 @@ mod tests {
         let (talkback, sealer) = talkback();
         let speaker = SpeakerCamera::with_password("admin", "s3cret").await;
         let mut record = camera(&speaker.url());
-        let credentials = CameraCredentials {
-            username: "admin".to_owned(),
-            password: falcon_core::CameraPassword::new("s3cret"),
-        };
-        let sealed = sealer.seal(record.camera.id, &credentials).await.unwrap();
-        record.credentials_sealed = Some(sealed);
+        record.credentials_sealed = Some(sealed(&sealer, &record).await);
         let other_speaker = SpeakerCamera::start(Backchannel::Pcma).await;
 
         let talker = talkback.open(&record).await.unwrap();
@@ -138,9 +143,59 @@ mod tests {
         let heard = speaker.heard(|h| !h.packets.is_empty()).await;
         assert!(heard.audio().starts_with(&[0x80; 160]));
 
-        // Whoever goes away without a word gives the turn back too.
+        // Whoever goes away without a word gives the turn back too, once
+        // the camera has seen them off.
         drop(talkback.open(&record).await.unwrap());
-        assert_eq!(refusal(&talkback, &record).await, None);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while refusal(&talkback, &record).await == Some(TalkError::Busy) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A camera still ending a session may refuse another, so whoever is cut
+    /// off or goes away keeps the turn until it has, or two seconds have
+    /// passed.
+    #[tokio::test]
+    async fn the_turn_lasts_until_the_session_has_ended() {
+        for speaks in [true, false] {
+            let (talkback, _) = talkback();
+            let speaker = SpeakerCamera::ignoring_teardown().await;
+            let record = camera(&speaker.url());
+            let talker = talkback.open(&record).await.unwrap();
+            if speaks {
+                let talk = tokio::spawn(async move { talker.say(&[0; 80_000]).await });
+                speaker.heard(|h| !h.packets.is_empty()).await;
+                talk.abort();
+                assert!(talk.await.unwrap_err().is_cancelled());
+            } else {
+                drop(talker);
+            }
+            assert_eq!(refusal(&talkback, &record).await, Some(TalkError::Busy));
+
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_millis(2_100)).await;
+            tokio::time::resume();
+            assert_eq!(refusal(&talkback, &record).await, None);
+        }
+    }
+
+    /// Credentials the master key does not open are the server's trouble,
+    /// not something about the camera or the request.
+    #[tokio::test]
+    async fn a_camera_the_server_cannot_read_is_not_called_unsupported() {
+        let speaker = SpeakerCamera::start(Backchannel::Pcmu).await;
+        let mut record = camera(&speaker.url());
+        let another = testkit::credential_sealer(Some([8; 32]));
+        record.credentials_sealed = Some(sealed(&another, &record).await);
+        let (talkback, _) = talkback();
+        let refused = refusal(&talkback, &record).await;
+        assert!(
+            !matches!(refused, None | Some(TalkError::Unsupported(_))),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]
