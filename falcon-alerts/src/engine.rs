@@ -3,17 +3,19 @@
 //! rule, and each user whose rule matches is notified once of it, through
 //! SSE and their channels.
 
-use std::collections::{HashMap, HashSet};
+mod subject;
+
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use falcon_core::{
-    AlertAudience, AlertChannel, AlertChannelKind, AlertDelivery, AlertDeliveryId,
-    AlertNotification, AlertNotificationId, AlertNotifier, AlertRule, AlertStore, AlertTrigger,
-    CameraGroupId, CameraId, Clock, DeliveryState, Event, EventBus, EventPayload, EventStream,
-    PortError, ReplicaBacklog, ReviewItemRow, UserId,
+    AlertChannel, AlertChannelKind, AlertDelivery, AlertDeliveryId, AlertNotification,
+    AlertNotificationId, AlertNotifier, AlertRule, AlertStore, CameraGroupId, CameraId, Clock,
+    DeliveryState, Event, EventBus, EventPayload, EventStream, PortError, ReplicaBacklog,
+    ReviewItemRow, UserId,
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
 use metrics::counter;
 use tokio::sync::Notify;
 use tokio_stream::StreamExt as _;
@@ -21,7 +23,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::faults::{Fault, Heard};
-use crate::rules::{describe, describe_fault, matches, matches_fault};
+use crate::rules::{matches, matches_fault};
+
+use subject::{Evaluation, Subject, Suppressed};
 
 /// Turns review items and faults into notifications, and sends test
 /// notifications.
@@ -37,94 +41,6 @@ pub struct AlertEngine {
 impl std::fmt::Debug for AlertEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AlertEngine").finish_non_exhaustive()
-    }
-}
-
-/// Why a matching rule raised nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Suppressed {
-    /// The rule's user may not see the camera, or no longer exists.
-    Audience,
-    /// The rule notified of this trigger within its cooldown.
-    Cooldown,
-    /// The user was already notified about this item or fault.
-    Duplicate,
-}
-
-/// What a rule matched.
-#[derive(Debug, Clone, Copy)]
-enum Subject<'a> {
-    Item(&'a ReviewItemRow),
-    Fault(&'a Fault),
-}
-
-impl Subject<'_> {
-    fn trigger(self) -> AlertTrigger {
-        match self {
-            Self::Item(_) => AlertTrigger::ReviewItem,
-            Self::Fault(fault) => fault.kind.trigger(),
-        }
-    }
-
-    fn camera(self) -> Option<CameraId> {
-        match self {
-            Self::Item(item) => Some(item.camera_id),
-            Self::Fault(fault) => fault.camera_id,
-        }
-    }
-
-    /// `rule`'s notification of it, raised at `now`; `camera` names its
-    /// camera.
-    fn notification(self, rule: &AlertRule, camera: &str, now: Timestamp) -> AlertNotification {
-        let ((title, body), item, fault_key) = match self {
-            Self::Item(item) => (describe(rule, item, camera), Some(item), None),
-            Self::Fault(fault) => (describe_fault(rule, fault, camera), None, Some(fault.key())),
-        };
-        AlertNotification {
-            id: AlertNotificationId::new(),
-            user_id: rule.user_id,
-            rule_id: Some(rule.id),
-            trigger: Some(self.trigger()),
-            camera_id: self.camera(),
-            review_item_id: item.map(|i| i.id),
-            fault_key,
-            title,
-            body,
-            labels: item.map(|i| i.labels.clone()).unwrap_or_default(),
-            zones: item.map(|i| i.zones.clone()).unwrap_or_default(),
-            quiet: rule.quiet_hours.is_some_and(|q| q.contains(now)),
-            test: false,
-            created_at: now,
-        }
-    }
-}
-
-/// What is read once for all the rules a subject is put to.
-struct Evaluation<'a> {
-    subject: Subject<'a>,
-    now: Timestamp,
-    audiences: HashMap<UserId, Option<AlertAudience>>,
-    camera_name: Option<String>,
-}
-
-impl<'a> Evaluation<'a> {
-    fn of(subject: Subject<'a>, now: Timestamp) -> Self {
-        Self {
-            subject,
-            now,
-            audiences: HashMap::new(),
-            camera_name: None,
-        }
-    }
-}
-
-impl Suppressed {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Audience => "audience",
-            Self::Cooldown => "cooldown",
-            Self::Duplicate => "duplicate",
-        }
     }
 }
 

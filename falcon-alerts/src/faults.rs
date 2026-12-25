@@ -7,15 +7,17 @@
 //! once it has lasted as long as the rule asks and the rule's cooldown is
 //! over; each user hears of it once.
 
-use std::collections::{HashMap, HashSet};
+mod fault;
+mod stores;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::{
-    AlertNotification, AlertRule, AlertRuleId, AlertTrigger, CameraDelivery, CameraId, CameraWatch,
-    Clock, Event, EventPayload, EventStream, EvictionLimit, FootageEvictedEvent, HealthStatus,
-    MIN_CAMERA_OFFLINE_SECONDS, MIN_REPLICATION_LAG_SECONDS, PortError, ReplicaBacklog,
-    SystemHealthEvent, UserId,
+    AlertNotification, AlertTrigger, CameraDelivery, CameraId, CameraWatch, Clock, Event,
+    EventPayload, EventStream, EvictionLimit, MIN_CAMERA_OFFLINE_SECONDS,
+    MIN_REPLICATION_LAG_SECONDS, PortError,
 };
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
@@ -26,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::engine::AlertEngine;
+
+pub(crate) use fault::{Fault, FaultKind, Heard};
 
 /// How often the cameras and the open faults are checked.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -46,103 +50,6 @@ pub const LAG_AFTER: Duration = Duration::from_secs(MIN_REPLICATION_LAG_SECONDS 
 /// stops every camera for a moment, and one offline before it that is
 /// offline after it is one outage.
 const FORGET_AFTER: SignedDuration = SignedDuration::from_mins(10);
-
-/// One occurrence of a fault, as it stands now.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Fault {
-    pub(crate) kind: FaultKind,
-    /// The camera it concerns; `None` when it is a store's.
-    pub(crate) camera_id: Option<CameraId>,
-    /// When it began, which tells this occurrence from the next.
-    pub(crate) since: Timestamp,
-    pub(crate) lasted: Duration,
-}
-
-/// What went wrong, with what a notification says of it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum FaultKind {
-    CameraOffline,
-    /// The end of an outage, and the users who heard of the outage.
-    CameraOnline {
-        told: HashSet<UserId>,
-    },
-    RecordingGap,
-    StorageFailure {
-        component: String,
-        detail: String,
-    },
-    FootageEvicted(FootageEvictedEvent),
-    ReplicationLag {
-        target: String,
-    },
-}
-
-impl FaultKind {
-    pub(crate) fn trigger(&self) -> AlertTrigger {
-        match self {
-            Self::CameraOffline => AlertTrigger::CameraOffline,
-            Self::CameraOnline { .. } => AlertTrigger::CameraOnline,
-            Self::RecordingGap => AlertTrigger::RecordingGap,
-            Self::StorageFailure { .. } => AlertTrigger::StorageFailure,
-            Self::FootageEvicted(_) => AlertTrigger::FootageEvicted,
-            Self::ReplicationLag { .. } => AlertTrigger::ReplicationLag,
-        }
-    }
-}
-
-impl Fault {
-    /// Names this occurrence, for the store's dedup. Eviction is one
-    /// occurrence whichever cameras it takes from.
-    pub(crate) fn key(&self) -> String {
-        let subject = match &self.kind {
-            FaultKind::CameraOffline | FaultKind::CameraOnline { .. } | FaultKind::RecordingGap => {
-                self.camera_id.map(|c| c.to_string()).unwrap_or_default()
-            }
-            FaultKind::StorageFailure { component, .. } => component.clone(),
-            FaultKind::FootageEvicted(evicted) => evicted.limit.as_str().to_owned(),
-            FaultKind::ReplicationLag { target } => target.clone(),
-        };
-        format!("{}:{subject}:{}", self.kind.trigger().as_str(), self.since)
-    }
-
-    /// Whether `user` heard of what this fault is the end of. They hear of
-    /// the end too, whatever the rule's cooldown, so that the last word on
-    /// a camera is never that it is offline when it is not.
-    pub(crate) fn owed(&self, user: UserId) -> bool {
-        matches!(&self.kind, FaultKind::CameraOnline { told } if told.contains(&user))
-    }
-
-    /// Whether it is worth telling under `rule` to a user it is not owed
-    /// to: it has lasted as long as the rule asks. A rule for both ends of
-    /// an outage that said nothing of its start says nothing of its end.
-    pub(crate) fn counts_for(&self, rule: &AlertRule) -> bool {
-        let least = match self.kind {
-            FaultKind::CameraOnline { .. }
-                if rule.triggers.contains(&AlertTrigger::CameraOffline) =>
-            {
-                return false;
-            }
-            FaultKind::CameraOffline | FaultKind::CameraOnline { .. } => {
-                rule.camera_offline_seconds
-            }
-            FaultKind::ReplicationLag { .. } => rule.replication_lag_seconds,
-            FaultKind::RecordingGap
-            | FaultKind::StorageFailure { .. }
-            | FaultKind::FootageEvicted(_) => 0,
-        };
-        self.lasted >= Duration::from_secs(u64::from(least))
-    }
-}
-
-/// Who an occurrence of a fault has been put to.
-#[derive(Debug, Default)]
-pub(crate) struct Heard {
-    /// The users who were notified.
-    pub(crate) users: HashSet<UserId>,
-    /// The rules whose silence was counted, so a fault that is checked
-    /// again counts once.
-    pub(crate) silent: HashSet<AlertRuleId>,
-}
 
 /// A fault that has begun and not ended.
 #[derive(Debug)]
@@ -347,42 +254,6 @@ impl FaultMonitor {
         raised
     }
 
-    async fn check_replicas(
-        &self,
-        lags: &mut HashMap<String, Open>,
-        now: Timestamp,
-    ) -> Vec<AlertNotification> {
-        let backlogs = match self.engine.replica_backlogs().await {
-            Ok(backlogs) => backlogs,
-            Err(e) => {
-                failed(&e, AlertTrigger::ReplicationLag);
-                return Vec::new();
-            }
-        };
-        let behind: Vec<ReplicaBacklog> = backlogs
-            .into_iter()
-            .filter(|b| between(b.oldest_queued_at, now) >= LAG_AFTER)
-            .collect();
-        lags.retain(|target, _| behind.iter().any(|b| &b.target == target));
-        let mut raised = Vec::new();
-        for ReplicaBacklog {
-            target,
-            oldest_queued_at,
-        } in behind
-        {
-            let open = lags
-                .entry(target.clone())
-                .or_insert_with(|| Open::since(oldest_queued_at));
-            let fault = Fault {
-                // How far behind it is, not for how long it has been.
-                lasted: between(oldest_queued_at, now),
-                ..open.fault(FaultKind::ReplicationLag { target }, None, now)
-            };
-            raised.extend(self.put(&fault, &mut open.heard).await.unwrap_or_default());
-        }
-        raised
-    }
-
     /// Take in what `event` says of a store. Returns the notifications
     /// raised.
     pub async fn observe(&self, event: Event) -> Vec<AlertNotification> {
@@ -411,58 +282,6 @@ impl FaultMonitor {
             }
             _ => Vec::new(),
         }
-    }
-
-    async fn store_health(
-        &self,
-        health: SystemHealthEvent,
-        at: Timestamp,
-    ) -> Vec<AlertNotification> {
-        let SystemHealthEvent {
-            component,
-            status,
-            detail,
-        } = health;
-        let mut state = self.state.lock().await;
-        // Eviction is told of by what it deletes; its health says when an
-        // occurrence of it is over.
-        let limit = match component.as_str() {
-            "storage:disk" => Some(EvictionLimit::Disk),
-            "storage:quota" => Some(EvictionLimit::StoreQuota),
-            other if other.starts_with("storage:") => None,
-            _ => return Vec::new(),
-        };
-        if let Some(limit) = limit {
-            // Its health also degrades anew: a settings change replaces the
-            // sweeper, and one replaced mid-spell never reports recovery.
-            state.evictions.remove(&limit);
-            return Vec::new();
-        }
-        if status == HealthStatus::Up {
-            state.stores.remove(&component);
-            return Vec::new();
-        }
-        let detail = detail.unwrap_or_else(|| format!("{component} is failing"));
-        let (open, detail) = state
-            .stores
-            .entry(component.clone())
-            .or_insert_with(|| (Open::since(at), detail));
-        self.store_failure(&component, open, detail, at).await
-    }
-
-    async fn store_failure(
-        &self,
-        component: &str,
-        open: &mut Open,
-        detail: &str,
-        now: Timestamp,
-    ) -> Vec<AlertNotification> {
-        let kind = FaultKind::StorageFailure {
-            component: component.to_owned(),
-            detail: detail.to_owned(),
-        };
-        let fault = open.fault(kind, None, now);
-        self.put(&fault, &mut open.heard).await.unwrap_or_default()
     }
 
     /// Put `fault` to the rules. `None` when that failed.
