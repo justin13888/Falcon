@@ -37014,7 +37014,7 @@
           "openvino",
           "cpu"
         ],
-        "description": "Which ONNX Runtime execution provider runs the detector."
+        "description": "Which ONNX Runtime execution provider runs the object, face and sound\nmodels."
       },
       "DetectionSettings": {
         "properties": {
@@ -37073,14 +37073,14 @@
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "Motion regions per inference batch, 1 to 32."
+            "description": "Most regions, across cameras, run as one inference batch, 1 to 32."
           },
           "max_regions_per_frame": {
             "type": "integer",
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "Motion regions one frame submits, 1 to 16."
+            "description": "Most regions, around tracked objects and motion, one frame submits to\ninference, 1 to 16; more are merged until this many remain."
           },
           "motion_frame_height": {
             "type": "integer",
@@ -37113,12 +37113,12 @@
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "Consecutive frames with motion before inference, 1 to 30."
+            "description": "Consecutive frames motion found in the picture must last before\ninference looks at it, 1 to 30. Objects already tracked are looked\nfor without it."
           },
           "confidence_threshold": {
             "type": "number",
             "format": "double",
-            "description": "Minimum confidence to report, 0 to 1."
+            "description": "Median confidence, over its latest detections, a tracked object needs\nto be reported, 0 to 1."
           },
           "event_debounce_seconds": {
             "type": "number",
@@ -37142,7 +37142,7 @@
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "Detection rows held for retry while the database is down."
+            "description": "Detection, face and sound rows each retry queue holds while the\ndatabase is down; past it the oldest is dropped."
           },
           "write_retry_max_age_seconds": {
             "type": "number",
