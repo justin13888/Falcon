@@ -1,0 +1,67 @@
+---
+title: "Command line"
+status: draft
+---
+
+One binary, `falcon`. `falcon <command> --help` lists every option.
+
+## On the server's machine
+
+These read the [configuration](configuration.md): `--config FILE` (`-c`) or
+`FALCON_CONFIG`. In the container, run them with
+`docker compose exec falcon falcon …`.
+
+| Command | Does |
+| --- | --- |
+| `serve` | run the server |
+| `config-validate` | check the configuration |
+| `config import FILE` | write cameras and settings into the database |
+| `migrate` | migrate the database |
+| `admin create NAME [--role ROLE] [--all-cameras] [--password-env VAR]` | make an account, an admin by default |
+| `generate-key` | print a new master key |
+| `keys rotate --old-key-env VAR` or `--old-key-file PATH` | [change the master key](../operations/backup.md#replace-the-master-key). Stop the server first |
+| `store status`, `store adopt [STORE]`, `store init [STORE]` | [check a store, or take one over](../concepts/storage.md#store-identity) |
+| `backup verify [--read]` | [check the replicas](../operations/backup.md#check-it) |
+| `backup restore [--from STORE] [--snapshot NAME]` or `[--footage-only]` | [restore from one](../operations/backup.md#restore-from-it) |
+| `healthcheck [--url URL] [--timeout 2]` | ask `/livez`; the image's health check |
+| `models fetch [--dir models] [--model NAME]… [--all]` | [download models](models.md) |
+
+## From any machine
+
+These use the API, with the rights of the account that signed in.
+
+| Command | Does |
+| --- | --- |
+| `login NAME --server URL`, `logout` | begin and end a session |
+| `cameras list`, `show`, `add`, `update`, `remove` | manage cameras. `remove` deletes the footage too, and needs `--yes` |
+| `users list`, `show`, `create`, `update`, `delete`, `sign-out`, `grant`, `revoke` | manage accounts and the cameras they see |
+| `export create CAMERA --from TIME --to TIME [--output FILE]` | cut a clip. `--speed` or `--duration` makes a timelapse |
+| `export list`, `show`, `download`, `delete` | manage export jobs |
+
+```bash
+falcon export create "Front door" --from 2026-12-01T08:00:00Z \
+  --to 2026-12-01T08:10:00Z --output front.mp4
+```
+
+- Name a camera or account by its name or id.
+- `--json` prints the API's answer.
+- `--server URL` and `--token-env VAR` take the place of a session, for scripts
+  and OIDC accounts.
+- The session is in `~/.config/falcon/session.json`.
+
+## Finding and testing cameras
+
+These need neither a server nor a configuration.
+
+| Command | Does |
+| --- | --- |
+| `discover [--target HOST] [--onvif-user U --onvif-password-env VAR] [--toml]` | find ONVIF cameras. With credentials, also their stream URLs, and `--toml` prints them for `config import` |
+| `camera doctor --url URL` | [test a camera](camera-report-v2.md) and write a report |
+| `camera verify FILE` | check such a report |
+
+Multicast does not cross subnets: use `--target` for a camera on another one.
+
+## Exit status
+
+`0` done, `1` failed, `2` wrong arguments. `camera doctor` exits with `0`
+pass, `3` warnings, `2` failed checks, `1` could not run.
