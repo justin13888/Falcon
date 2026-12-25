@@ -145,6 +145,8 @@ cars, trucks and buses
   `plates.min_confidence` agree: a detection labelled `license_plate` whose
   `plate` is the text, in `GET /api/detections`. The event stream says only
   that one was read.
+- After eight times `plates.match_frames` counted reads without a majority,
+  the vehicle is given up on: no plate is reported for the rest of its track.
 - All cameras share one reader. It rests three times as long as each look
   takes, so it uses at most a quarter of one core.
 - It is deleted [with the footage](../stream/retention.md#licence-plates).
