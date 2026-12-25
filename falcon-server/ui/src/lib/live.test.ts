@@ -416,6 +416,57 @@ describe("playRecorded", () => {
       if (hlsJs) expect(running()).toEqual([newest()]);
     });
 
+    it("seeks back within loaded footage without opening it again", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      loaded();
+      const players = [...FakeHls.players];
+      const asked = [...calls];
+      player.seek(60);
+      await settle();
+      expect(FakeHls.players).toEqual(players);
+      expect(calls).toEqual(asked);
+      expect(video.currentTime).toBe(60);
+    });
+
+    it("seeks on before the new player has media without opening it again", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const players = [...FakeHls.players];
+      const asked = [...calls];
+      player.seek(2000);
+      await settle();
+      expect(FakeHls.players).toEqual(players);
+      expect(calls).toEqual(asked);
+      loaded();
+      expect(video.currentTime).toBe(2000);
+    });
+
+    it("stays paused where the viewer paused the new player, then sought back", async () => {
+      await failAt(1234);
+      void video.play();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(video.paused).toBe(false);
+      video.paused = true;
+      player.seek(60);
+      await settle();
+      loaded();
+      expect(video.currentTime).toBe(60);
+      expect(video.paused).toBe(true);
+    });
+
+    it("plays where the viewer first pressed play on the new player, then sought back", async () => {
+      await failAt(1234);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(video.paused).toBe(true);
+      void video.play();
+      player.seek(60);
+      await settle();
+      loaded();
+      expect(video.currentTime).toBe(60);
+      expect(video.paused).toBe(false);
+    });
+
     it("keeps its place when the element is reset during the wait", async () => {
       await failAt(1234);
       video.load();
