@@ -11,7 +11,8 @@
 //!   frame fixtures.
 //! - [`infra`] — [`TestInfra`], the in-memory repositories + storage + bus
 //!   bundle.
-//! - [`rtsp`] — [`RtspCamera`], an RTSP server over a loopback socket.
+//! - [`rtsp`] — [`RtspCamera`], an RTSP server over a loopback socket, and
+//!   [`SpeakerCamera`], one that is talked to.
 //! - [`jwt`] — RSA keypair, JWKS document, signed-token builder, and a
 //!   `wiremock`-backed OIDC issuer for auth tests.
 
@@ -49,4 +50,4 @@ pub use jwt::{
 pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over};
 #[cfg(unix)]
 pub use postgres::PostgresDatabase;
-pub use rtsp::{AccessUnit, RtspCamera, split_annex_b};
+pub use rtsp::{AccessUnit, Backchannel, Heard, RtspCamera, SpeakerCamera, split_annex_b};
