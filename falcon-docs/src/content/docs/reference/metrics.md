@@ -80,7 +80,7 @@ is in [Monitoring](../operations/monitoring.md).
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `falcon_vision_analysis_fps` | gauge | `camera` | frames a second analysed now |
+| `falcon_vision_analysis_fps` | gauge | `camera` | frames a second analysed now, 0 while the camera is not analysed |
 | `falcon_vision_analysis_shed_steps` | gauge | `camera` | times that rate is halved because results are late |
 | `falcon_vision_analysis_lag_seconds` | histogram | | from a frame's arrival to its result |
 | `falcon_vision_frames_analysed_total` | counter | | frames analysed |

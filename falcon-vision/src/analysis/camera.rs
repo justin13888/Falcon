@@ -221,12 +221,14 @@ impl CameraAnalyzer {
                         unit.codec
                     ),
                 );
+                self.report_rate(None);
             }
             return;
         }
         if std::mem::take(&mut state.codec_excluded) {
             self.health
                 .recover_cause(CAUSE_CODEC, "analysis stream is H.264 again");
+            self.report_rate(Some(state.shedder.rate()));
         }
         let plan = self.config.motion.plan();
         if !state.resync.admit(plan, unit.keyframe) {
