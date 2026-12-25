@@ -25,6 +25,7 @@ use tracing::{info, instrument, warn};
 use crate::audio::{AudioClass, AudioClassifier, BatchAudioScorer, ClassScores, SoundEvent};
 use crate::error::CvError;
 use crate::model_store::ModelHandle;
+use crate::ort_runtime::{SessionTuning, tuned_session};
 use crate::pcm::{ANALYSIS_HOP_SAMPLES, ANALYSIS_SAMPLE_RATE, ANALYSIS_WINDOW_SAMPLES};
 
 /// Number of AudioSet classes YAMNet scores.
@@ -147,11 +148,19 @@ impl std::fmt::Debug for OrtYamnetClassifier {
 impl OrtYamnetClassifier {
     /// Load the model from the given handle. The caller is expected to have
     /// already run [`crate::ModelStore::ensure`] for integrity verification
-    /// (identical to `OrtYoloDetector::load`). Fails
-    /// with `CvError` — never panics — on a bad model.
-    pub fn load(handle: &ModelHandle, config: YamnetConfig) -> Result<Self, CvError> {
-        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
-            .commit_from_file(&handle.path)?;
+    /// (identical to `OrtYoloDetector::load`). The session runs on the
+    /// execution provider and thread budget `tuning` names (adr/0012).
+    ///
+    /// # Errors
+    ///
+    /// [`CvError::ProviderUnavailable`] when `tuning` requires a provider the
+    /// runtime lacks, and any ONNX Runtime error building the session.
+    pub fn load(
+        handle: &ModelHandle,
+        config: YamnetConfig,
+        tuning: &SessionTuning,
+    ) -> Result<Self, CvError> {
+        let (session, provider) = tuned_session(&handle.path, tuning)?;
         // Batchable when the input is `(batch, samples)` with a dynamic
         // batch dimension; an unknown shape is tried and falls back.
         let shape: Option<Vec<i64>> = session
@@ -163,6 +172,8 @@ impl OrtYamnetClassifier {
         info!(
             model = %handle.path.display(),
             dynamic_batch,
+            provider = provider.as_str(),
+            intra_threads = tuning.intra_threads,
             "YAMNet session ready"
         );
         Ok(Self {

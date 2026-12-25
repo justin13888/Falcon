@@ -21,7 +21,7 @@
 
 use falcon_vision::{
     ArcFaceConfig, FaceDetector, FaceEmbedder, ModelStore, OrtArcFaceEmbedder,
-    OrtRetinaFaceDetector, RetinaFaceConfig, align_face, cosine_similarity,
+    OrtRetinaFaceDetector, RetinaFaceConfig, SessionTuning, align_face, cosine_similarity,
 };
 
 /// Load the RetinaFace detector via the same `ModelStore` integrity gate the
@@ -55,8 +55,9 @@ async fn load_embedder() -> Option<OrtArcFaceEmbedder> {
     let handle = ModelStore::ensure(&path, None)
         .await
         .expect("ModelStore::ensure must resolve the configured ArcFace model");
-    let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())
-        .expect("OrtArcFaceEmbedder::load must build a session from the verified model");
+    let embedder =
+        OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default(), &SessionTuning::default())
+            .expect("OrtArcFaceEmbedder::load must build a session from the verified model");
     Some(embedder)
 }
 

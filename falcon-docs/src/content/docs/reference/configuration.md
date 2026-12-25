@@ -199,6 +199,10 @@ See [Analysis](../concepts/analysis.md).
 | `write_retry_capacity` | `512` | | results kept while the database cannot be written |
 | `write_retry_max_age` | `5m` | | and for how long |
 
+`execution_provider`, `openvino_device` and `inference_threads` also apply to
+the face models and to [YAMNet](#audio). Licence plates, event search and event
+descriptions always run on the CPU, on one thread each.
+
 ## `[face]`
 
 See [Faces](../concepts/recognition.md#faces).

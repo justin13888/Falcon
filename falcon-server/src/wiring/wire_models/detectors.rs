@@ -10,9 +10,10 @@ use falcon_vision::{
 };
 use tracing::{info, warn};
 
-/// The provider and thread budget `detection` configures for every detector
-/// session (adr/0012).
-fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
+/// The provider and thread budget `detection` configures for the object, face
+/// and sound models (adr/0012). The plate, search and description models keep
+/// one CPU thread each, which paces them (adr/0080, adr/0081, adr/0083).
+pub(super) fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     SessionTuning {
         provider: detection.execution_provider,
@@ -149,7 +150,8 @@ pub(in crate::wiring) async fn select_face_detector_with(
 /// `face.embedder_model_sha256` when set:
 ///
 /// - **file present (verified)** → the production [`OrtArcFaceEmbedder`]
-///   (512-d, inputs normalized to `[-1, 1]`);
+///   (512-d, inputs normalized to `[-1, 1]`), on the execution provider and
+///   thread budget `detection` configures;
 /// - **file absent** → `None` + startup `warn!`: faces are neither matched
 ///   nor enrolled;
 /// - **integrity failure** / any other error → propagated so startup aborts.
@@ -157,11 +159,12 @@ pub(in crate::wiring) async fn select_face_embedder(
     face: &FaceConfig,
     detection: &DetectionConfig,
 ) -> Result<Option<Arc<dyn FaceEmbedder>>, CvError> {
-    select_face_embedder_with(face, detection, |handle, _tuning| {
+    select_face_embedder_with(face, detection, |handle, tuning| {
         ensure_ort_runtime()?;
         Ok(Arc::new(OrtArcFaceEmbedder::load(
             handle,
             ArcFaceConfig::default(),
+            tuning,
         )?))
     })
     .await
@@ -171,7 +174,7 @@ pub(in crate::wiring) async fn select_face_embedder(
 /// verified-model branch without an ONNX model or runtime.
 pub(in crate::wiring) async fn select_face_embedder_with(
     face: &FaceConfig,
-    _detection: &DetectionConfig,
+    detection: &DetectionConfig,
     load: impl FnOnce(&ModelHandle, &SessionTuning) -> Result<Arc<dyn FaceEmbedder>, CvError>,
 ) -> Result<Option<Arc<dyn FaceEmbedder>>, CvError> {
     match ModelStore::ensure(
@@ -181,7 +184,7 @@ pub(in crate::wiring) async fn select_face_embedder_with(
     .await
     {
         Ok(handle) => {
-            let embedder = load(&handle, &SessionTuning::default())?;
+            let embedder = load(&handle, &session_tuning(detection))?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,

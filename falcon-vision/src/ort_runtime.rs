@@ -198,7 +198,7 @@ pub(crate) fn ort_environment() -> Result<&'static ort::environment::Environment
     Ok(ENVIRONMENT.get_or_init(|| environment))
 }
 
-/// How a detector session runs (adr/0012-inference-runtime-models.pkl).
+/// How a model's session runs (adr/0012-inference-runtime-models.pkl).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTuning {
     pub provider: ExecutionProvider,
@@ -450,6 +450,46 @@ mod tests {
         let (session, provider) = tuned_session(&model, &tuning).unwrap();
         assert_eq!(provider, ProviderChoice::Cpu);
         assert_eq!(session.inputs().len(), 1);
+    }
+
+    /// adr/0012: the face embedder and the sound classifier run on the
+    /// provider they are given. Requiring OpenVINO of a runtime without it
+    /// refuses to load them, where a session built with the runtime's
+    /// defaults would load on the CPU.
+    #[test]
+    #[ignore = "requires ORT_DYLIB_PATH to name an ONNX Runtime without OpenVINO"]
+    fn the_embedder_and_sound_classifier_load_on_the_given_provider() {
+        use crate::{ArcFaceConfig, OrtArcFaceEmbedder, OrtYamnetClassifier, YamnetConfig};
+
+        ensure_ort_runtime().unwrap();
+        let handle = crate::ModelHandle {
+            path: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/identity.onnx"),
+            sha256: String::new(),
+            size: 0,
+        };
+        let load = |provider| {
+            let tuning = SessionTuning {
+                provider,
+                ..SessionTuning::default()
+            };
+            (
+                OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default(), &tuning).map(drop),
+                OrtYamnetClassifier::load(&handle, YamnetConfig::default(), &tuning).map(drop),
+            )
+        };
+        let on_cpu = load(ExecutionProvider::Cpu);
+        assert!(matches!(on_cpu, (Ok(()), Ok(()))), "{on_cpu:?}");
+        let on_openvino = load(ExecutionProvider::Openvino);
+        assert!(
+            matches!(
+                on_openvino,
+                (
+                    Err(CvError::ProviderUnavailable(_)),
+                    Err(CvError::ProviderUnavailable(_))
+                )
+            ),
+            "{on_openvino:?}"
+        );
     }
 
     /// ONNX Runtime 1.22 refuses `ORT_ENABLE_LAYOUT` ("graph_optimization_level
