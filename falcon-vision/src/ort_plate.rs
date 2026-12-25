@@ -196,13 +196,10 @@ impl Models {
 
 /// The box of the highest-scoring detector row that reaches [`MIN_SCORE`].
 fn best_plate(rows: &[f32]) -> Option<[f32; 4]> {
-    rows.chunks_exact(DETECTION_COLUMNS)
-        .filter_map(|row| match row {
-            [_, x0, y0, x1, y1, _, score] if *score >= MIN_SCORE => {
-                Some(([*x0, *y0, *x1, *y1], *score))
-            }
-            _ => None,
-        })
+    let (rows, _) = rows.as_chunks::<DETECTION_COLUMNS>();
+    rows.iter()
+        .filter(|[.., score]| *score >= MIN_SCORE)
+        .map(|[_, x0, y0, x1, y1, _, score]| ([*x0, *y0, *x1, *y1], *score))
         .max_by(|(_, a), (_, b)| a.total_cmp(b))
         .map(|(bbox, _)| bbox)
 }
@@ -232,8 +229,9 @@ fn reader_input(plate: &DynamicImage) -> Result<Array4<u8>, CvError> {
 /// certain character. `None` when it is too short for a plate, or has a gap:
 /// a slot the reader could not fill is a character missed.
 fn decode_text(slots: &[f32]) -> Option<(String, f32)> {
+    let (slots, _) = slots.as_chunks::<{ ALPHABET.len() }>();
     let mut read: Vec<(u8, f32)> = slots
-        .chunks_exact(ALPHABET.len())
+        .iter()
         .filter_map(|slot| {
             ALPHABET
                 .iter()
