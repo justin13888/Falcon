@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use falcon_core::{
     AudioConfig, DetectionConfig, FaceConfig, FaceGallery, PlateConfig, RuntimeSettings,
+    SearchConfig,
 };
 use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
-    AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, FaceRules, G711Law, MatchRules,
-    ModelHandle, ModelStore, OrtArcFaceEmbedder, OrtPlateReader, OrtYamnetClassifier,
-    OrtYoloDetector, PlateReader, PlateRules, PlateStack, SessionTuning, StubAudioClassifier,
-    YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
+    AudioStreamSpec, BatchAudioScorer, BatchDetector, ClipEmbedder, CosineFaceMatcher, CvError,
+    FaceDetector, FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, FaceRules, G711Law,
+    MatchRules, ModelHandle, ModelStore, OrtArcFaceEmbedder, OrtClip, OrtPlateReader,
+    OrtYamnetClassifier, OrtYoloDetector, PlateReader, PlateRules, PlateStack, SessionTuning,
+    StubAudioClassifier, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -281,6 +282,76 @@ pub(super) async fn select_plates_with(
                 "LICENCE PLATES DISABLED: a model plates.enabled needs does not exist, so no \
                  plate will be read. Fetch the pinned models with `falcon models fetch --model \
                  plate-detector --model plate-reader`, or set plates.enabled = false."
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The embedder events are searched in words with (adr/0081), per the
+/// [server/wiring] matrix (Event search row), or `None` with
+/// `search.enabled = false`, the default, when no model is looked for.
+///
+/// - **all three files present (verified)** → [`OrtClip`];
+/// - **one absent** → `None` + startup `warn!`: nothing is embedded, and a
+///   search answers 503;
+/// - **integrity failure** / any other error → propagated so startup aborts.
+pub(super) async fn select_search(
+    search: &SearchConfig,
+) -> Result<Option<Arc<dyn ClipEmbedder>>, CvError> {
+    select_search_with(search, |image, text, vocabulary| {
+        ensure_ort_runtime()?;
+        Ok(Arc::new(OrtClip::load(image, text, vocabulary)?))
+    })
+    .await
+}
+
+/// [`select_search`] over an injectable `load`, so tests reach the
+/// verified-model branch without an ONNX model or runtime.
+pub(super) async fn select_search_with(
+    search: &SearchConfig,
+    load: impl FnOnce(
+        &ModelHandle,
+        &ModelHandle,
+        &ModelHandle,
+    ) -> Result<Arc<dyn ClipEmbedder>, CvError>,
+) -> Result<Option<Arc<dyn ClipEmbedder>>, CvError> {
+    if !search.enabled {
+        return Ok(None);
+    }
+    let models = async {
+        let image = ModelStore::ensure(
+            &search.image_model_path,
+            search.image_model_sha256.as_deref(),
+        )
+        .await?;
+        let text = ModelStore::ensure(&search.text_model_path, search.text_model_sha256.as_deref())
+            .await?;
+        let vocabulary =
+            ModelStore::ensure(&search.vocabulary_path, search.vocabulary_sha256.as_deref())
+                .await?;
+        Ok((image, text, vocabulary))
+    };
+    match models.await {
+        Ok((image, text, vocabulary)) => {
+            let loaded = load(&image, &text, &vocabulary)?;
+            info!(
+                image = %image.path.display(),
+                image_sha256 = %image.sha256,
+                text = %text.path.display(),
+                text_sha256 = %text.sha256,
+                "event search: CLIP loaded"
+            );
+            Ok(Some(loaded))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "EVENT SEARCH DISABLED: a model search.enabled needs does not exist, so events \
+                 cannot be searched in words. Fetch the pinned models with `falcon models fetch \
+                 --model clip-image --model clip-text --model clip-vocabulary`, or set \
+                 search.enabled = false."
             );
             Ok(None)
         }

@@ -151,6 +151,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_vision_activity_write_failures_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets whose write failed and waits for a retry, adr/0070) |
 | `falcon_vision_activity_dropped_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets lost after 5 minutes of failed writes) |
 | `falcon_vision_plate_looks_total` | counter | — | `falcon-vision/src/analysis/plates.rs` (vehicles looked at for a licence plate, adr/0080) |
+| `falcon_search_thumbnails_total` | counter | `outcome` ∈ {`embedded`, `undecodable`, `failed`} | `falcon-server/src/event_search/worker.rs` (thumbnails embedded for [event search](../cv/search.md); a `failed` one is retried) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `face_sighting`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |

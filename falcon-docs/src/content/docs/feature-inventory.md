@@ -79,7 +79,8 @@ The review covers the repository as of 2026-09-01.
 | Other AI accelerators | **Not implemented** | No Coral/EdgeTPU, Hailo, OpenVINO, ROCm, Apple Neural Engine, RKNN, or remote detector integration exists. |
 | Sound-event classification | **Implemented, opt-in** | YAMNet ONNX classification of the four pinned classes (`sharp_sound`, `alarm`, `glass_break`, `speech`) with per-(camera, class) debounce, persisted `audio_events`, GraphQL query + subscription, and audio-triggered recording that forces the motion gate open for `trigger_cooldown` (`falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`; [cv/audio](cv/audio.md), [configuration](configuration.md)). The whole subsystem is **off by default** (`audio.enabled = false`), and an absent model file selects a warning stub classifier. |
 | Licence plate recognition | **Implemented, opt-in** | One-line plates of Latin letters and digits are read on tracked cars, trucks and buses, stored as detections and deleted with their footage. Off by default (`plates.enabled = false`), and its models are fetched separately ([CV pipeline](cv/pipeline.md#licence-plates), adr/0080). |
-| Semantic search, generative descriptions, transcription | **Not implemented** | No embedding search, GenAI description, or speech-to-text pipeline exists or is designed. |
+| Semantic search | **Implemented, opt-in** | `GET /api/search` ranks event thumbnails by CLIP similarity to an English text ([cv/search](cv/search.md)); the web app has no search box yet. |
+| Generative descriptions, transcription | **Not implemented** | No GenAI description or speech-to-text pipeline exists or is designed. |
 | `availableLabels` GraphQL query | **Not implemented** | Detectors expose `labels()` for logging/introspection only; there is no GraphQL surface for the label vocabulary and no documentation claims one (`falcon-api/src/schema.rs`). |
 
 ## API, identity, and integrations

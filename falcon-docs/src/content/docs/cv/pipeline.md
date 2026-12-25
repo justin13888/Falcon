@@ -131,6 +131,11 @@ buckets are dropped (`falcon_vision_activity_dropped_total`).
 [Served downsampled](../api/http.md#motion-activity-adr0070) over HTTP and
 deleted [with the footage](../stream/retention.md#motion-activity).
 
+## Event search
+
+With `search.enabled`, off by default, the thumbnails of events are searched
+in words: see [search.md](search.md).
+
 ## Licence plates
 
 With `plates.enabled`, off by default, analysis reads the plates of tracked

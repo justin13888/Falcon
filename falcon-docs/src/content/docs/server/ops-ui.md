@@ -117,7 +117,7 @@ up under the queue's filter before it is shown, as it may have been reviewed.
 | `/faces` | known people, unknown faces, matches | `view`; `admin` to change |
 | `/users` | accounts, roles, cameras granted | `admin` |
 | `/system` | readiness, camera health, storage, audit log | `view`; `admin` for storage and the log |
-| `/settings` | detection, face, plates, audio and ingest settings | `admin` |
+| `/settings` | detection, face, plates, search, audio and ingest settings | `admin` |
 | `/account` | password, sessions, API tokens | signed in |
 
 ### Playback timeline

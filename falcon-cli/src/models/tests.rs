@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use falcon_core::{DetectionConfig, FaceConfig, PlateConfig};
+use falcon_core::{DetectionConfig, FaceConfig, PlateConfig, SearchConfig};
 use proptest::prelude::*;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -148,6 +148,10 @@ fn the_default_model_paths_are_pinned_files() {
     let plates = PlateConfig::default();
     assert_eq!(plates.detector_model_path, installed("plate-detector"));
     assert_eq!(plates.reader_model_path, installed("plate-reader"));
+    let search = SearchConfig::default();
+    assert_eq!(search.image_model_path, installed("clip-image"));
+    assert_eq!(search.text_model_path, installed("clip-text"));
+    assert_eq!(search.vocabulary_path, installed("clip-vocabulary"));
 }
 
 /// Only models whose license lets Falcon redistribute them are bundled, and

@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::cluster::Cluster;
+use crate::event_search::EventSearch;
 use crate::face_memory::SealedFaces;
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
 use crate::snapshots::Snapshots;
@@ -152,9 +153,10 @@ impl Generation {
             .check()
             .map_err(|e| eyre::eyre!("invalid runtime settings: {e}"))?;
         let decoder = wire_vision::keyframe_decoder();
+        let envelope = crate::keys::envelope(config, repos);
         let face_memory = SealedFaces::new(
             repos.unassigned_faces.clone(),
-            crate::keys::envelope(config, repos),
+            envelope.clone(),
             clock.clone(),
             &settings.face,
         );
@@ -166,6 +168,7 @@ impl Generation {
         } = wire_models::select(settings, repos, &face_memory).await?;
         let plates =
             wire_models::select_plates(&settings.plates, object_detector.is_some()).await?;
+        let clip = wire_models::select_search(&settings.search).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
         let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
@@ -262,6 +265,13 @@ impl Generation {
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
         handles.push(wire_vision::spawn_face_refresh(&face_matcher, scope));
         handles.push(face_memory.spawn_sweep(scope));
+        let event_search = clip.map(|clip| {
+            let seal = config.storage.encryption.enabled;
+            EventSearch::new(clip, repos, stills.clone(), envelope, seal)
+        });
+        if let Some(search) = &event_search {
+            handles.push(search.spawn_worker(cluster, scope));
+        }
 
         // Cameras: the reconciler starts every stored camera this server owns. One that
         // cannot be built is marked unhealthy and does not hold up boot.
@@ -301,6 +311,7 @@ impl Generation {
             camera_stats: camera_stats.clone(),
             stills,
             snapshots,
+            event_search: event_search.map(|search| search as _),
             disks: wire_storage::storage_disks(config, disk_monitor),
             shutdown: scope,
         })

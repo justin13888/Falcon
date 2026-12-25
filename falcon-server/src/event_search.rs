@@ -1,0 +1,168 @@
+//! Events searched in words (adr/0081): what CLIP made of each thumbnail,
+//! kept in the `still_embeddings` table, sealed under the camera's data key
+//! whenever footage is, and ranked by how near it lies to a text.
+
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use falcon_api::{EventMatch, EventQuery, EventSearcher};
+use falcon_core::{CameraId, PortError, StillId, StillStore};
+use falcon_db::{
+    EmbeddingFilter, EmbeddingRepo, Repositories, StillEmbedding, StillRepo, decode_embedding,
+    encode_embedding,
+};
+use falcon_storage::{EncryptionError, Envelope, KeyScope};
+use falcon_vision::ClipEmbedder;
+use tokio::sync::Semaphore;
+use tracing::warn;
+
+/// Embeddings a search reads at a time.
+const PAGE: u32 = 512;
+
+/// The thumbnails' embeddings, under one generation's models.
+pub(crate) struct EventSearch {
+    clip: Arc<dyn ClipEmbedder>,
+    embeddings: Arc<dyn EmbeddingRepo>,
+    rows: Arc<dyn StillRepo>,
+    stills: Arc<dyn StillStore>,
+    envelope: Arc<Envelope>,
+    /// Whether what is stored from now on is sealed.
+    seal: bool,
+    /// One search at a time: each reads every embedding it may rank.
+    turn: Semaphore,
+}
+
+impl EventSearch {
+    pub(crate) fn new(
+        clip: Arc<dyn ClipEmbedder>,
+        repos: &Repositories,
+        stills: Arc<dyn StillStore>,
+        envelope: Arc<Envelope>,
+        seal: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            clip,
+            embeddings: repos.embeddings.clone(),
+            rows: repos.stills.clone(),
+            stills,
+            envelope,
+            seal,
+            turn: Semaphore::new(1),
+        })
+    }
+
+    /// What a sealed embedding is bound to, so that one cannot be passed
+    /// off as another thumbnail's, or as another model's.
+    fn binding(&self, still: StillId) -> Vec<u8> {
+        format!("still-embedding\0{still}\0{}", self.clip.model_id()).into_bytes()
+    }
+
+    /// `embedding` as it is stored.
+    async fn close(
+        &self,
+        still: StillId,
+        camera: CameraId,
+        embedding: &[f32],
+    ) -> Result<Vec<u8>, EncryptionError> {
+        let bytes = encode_embedding(embedding);
+        if !self.seal {
+            return Ok(bytes);
+        }
+        self.envelope
+            .seal(KeyScope::Camera(camera), &bytes, &self.binding(still))
+            .await
+    }
+
+    /// The `len` values stored in `row`. Encryption may have been turned on
+    /// or off since, so it is the size that tells whether they are sealed.
+    async fn open(&self, row: &StillEmbedding, len: usize) -> Result<Vec<f32>, PortError> {
+        let plain = len.saturating_mul(size_of::<f32>());
+        let values = if row.embedding.len() == plain {
+            decode_embedding(&row.embedding)
+        } else {
+            let bytes = self
+                .envelope
+                .open(
+                    KeyScope::Camera(row.camera_id),
+                    &row.embedding,
+                    &self.binding(row.still_id),
+                )
+                .await
+                .map_err(PortError::new)?;
+            decode_embedding(&bytes)
+        }
+        .map_err(|e| PortError::new(std::io::Error::other(e)))?;
+        if values.len() != len {
+            return Err(PortError::new(std::io::Error::other(format!(
+                "an embedding of {} values, not {len}",
+                values.len()
+            ))));
+        }
+        Ok(values)
+    }
+}
+
+/// The cosine similarity of two vectors of unit length.
+fn similarity(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+#[async_trait]
+impl EventSearcher for EventSearch {
+    async fn search(&self, query: &EventQuery) -> Result<Vec<EventMatch>, PortError> {
+        let _turn = self.turn.acquire().await.map_err(PortError::new)?;
+        let wanted = self
+            .clip
+            .embed_text(&query.text)
+            .await
+            .map_err(PortError::new)?;
+        let filter = EmbeddingFilter {
+            cameras: query.cameras.clone(),
+            since: query.since,
+            until: query.until,
+        };
+        let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
+        let mut best: Vec<(f32, StillId)> = Vec::new();
+        let mut unread = 0_u64;
+        let mut after = None;
+        loop {
+            let page = self
+                .embeddings
+                .list(self.clip.model_id(), &filter, after, PAGE)
+                .await
+                .map_err(PortError::new)?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.into());
+            for row in &page {
+                match self.open(row, wanted.len()).await {
+                    Ok(values) => best.push((similarity(&wanted, &values), row.still_id)),
+                    Err(e) => {
+                        if unread == 0 {
+                            warn!(still = %row.still_id, error = %e,
+                                "a thumbnail's embedding cannot be read; the search leaves it out");
+                        }
+                        unread += 1;
+                    }
+                }
+            }
+            // Stable, so of two that match alike the newer stays first.
+            best.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+            best.truncate(limit);
+        }
+        if unread > 1 {
+            warn!(unread, "embeddings a search could not read");
+        }
+        let mut matches = Vec::with_capacity(best.len());
+        for (score, id) in best {
+            // One retention deleted meanwhile is left out.
+            if let Some(still) = self.rows.get(id).await.map_err(PortError::new)? {
+                matches.push(EventMatch { score, still });
+            }
+        }
+        Ok(matches)
+    }
+}

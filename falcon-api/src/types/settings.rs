@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use falcon_core::{
     AudioConfig, DetectionConfig, FaceConfig, IngestConfig, PlateConfig, RuntimeSettings,
+    SearchConfig,
 };
 use jiff::Timestamp;
 use kynos::prelude::*;
@@ -28,6 +29,7 @@ pub struct Settings {
     pub detection: DetectionSettings,
     pub face: FaceSettings,
     pub plates: PlateSettings,
+    pub search: SearchSettings,
     pub audio: AudioSettings,
 }
 
@@ -41,6 +43,7 @@ pub struct UpdateSettings {
     pub detection: DetectionSettings,
     pub face: FaceSettings,
     pub plates: PlateSettings,
+    pub search: SearchSettings,
     pub audio: AudioSettings,
 }
 
@@ -181,6 +184,23 @@ pub struct PlateSettings {
     /// Reads of a vehicle that must agree before its plate is stored, 1 to
     /// 20.
     pub match_frames: u32,
+}
+
+/// Events searched in words, by a CLIP model that embeds their thumbnails.
+/// Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct SearchSettings {
+    pub enabled: bool,
+    /// The ONNX model that embeds thumbnails. Another one embeds all of
+    /// them anew.
+    pub image_model_path: String,
+    pub image_model_sha256: Option<String>,
+    /// The ONNX model that embeds what is searched for, of the same CLIP.
+    pub text_model_path: String,
+    pub text_model_sha256: Option<String>,
+    /// The text model's byte-pair vocabulary.
+    pub vocabulary_path: String,
+    pub vocabulary_sha256: Option<String>,
 }
 
 /// Sound-event classification. Off by default.
@@ -437,6 +457,34 @@ impl From<PlateSettings> for PlateConfig {
     }
 }
 
+impl From<&SearchConfig> for SearchSettings {
+    fn from(c: &SearchConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            image_model_path: path(&c.image_model_path),
+            image_model_sha256: c.image_model_sha256.clone(),
+            text_model_path: path(&c.text_model_path),
+            text_model_sha256: c.text_model_sha256.clone(),
+            vocabulary_path: path(&c.vocabulary_path),
+            vocabulary_sha256: c.vocabulary_sha256.clone(),
+        }
+    }
+}
+
+impl From<SearchSettings> for SearchConfig {
+    fn from(s: SearchSettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            image_model_path: PathBuf::from(s.image_model_path),
+            image_model_sha256: s.image_model_sha256,
+            text_model_path: PathBuf::from(s.text_model_path),
+            text_model_sha256: s.text_model_sha256,
+            vocabulary_path: PathBuf::from(s.vocabulary_path),
+            vocabulary_sha256: s.vocabulary_sha256,
+        }
+    }
+}
+
 impl From<&AudioConfig> for AudioSettings {
     fn from(c: &AudioConfig) -> Self {
         Self {
@@ -484,6 +532,7 @@ impl Settings {
             detection: (&s.detection).into(),
             face: (&s.face).into(),
             plates: (&s.plates).into(),
+            search: (&s.search).into(),
             audio: (&s.audio).into(),
         }
     }
@@ -503,6 +552,7 @@ impl UpdateSettings {
             detection: self.detection.into_config()?,
             face: self.face.into_config()?,
             plates: self.plates.into(),
+            search: self.search.into(),
             audio: self.audio.into_config()?,
         })
     }
@@ -532,6 +582,15 @@ mod tests {
             min_confidence: 0.85,
             match_frames: 4,
         };
+        settings.search = SearchConfig {
+            enabled: true,
+            image_model_path: "see.onnx".into(),
+            image_model_sha256: Some("c3".into()),
+            text_model_path: "say.onnx".into(),
+            text_model_sha256: Some("d4".into()),
+            vocabulary_path: "words.txt".into(),
+            vocabulary_sha256: Some("e5".into()),
+        };
         settings.detection.motion_frame_height = 180;
         settings.detection.motion_contrast_normalization = false;
         settings.detection.motion_calibration = Duration::from_millis(2_500);
@@ -551,6 +610,7 @@ mod tests {
             detection: shown.detection,
             face: shown.face,
             plates: shown.plates,
+            search: shown.search,
             audio: shown.audio,
         }
         .into_settings()

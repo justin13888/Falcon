@@ -19,7 +19,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraChecker, CameraLifecycle, DiscoveryBackend,
-    JournalFeed, NoCameraCheck, NoDiscovery, NoopCameraLifecycle, SettingsLifecycle,
+    EventSearcher, JournalFeed, NoCameraCheck, NoDiscovery, NoopCameraLifecycle, SettingsLifecycle,
     SnapshotSource, StorageDisks, TokenVerifier, secret_digest,
 };
 use falcon_core::{CameraId, PortError, SessionId, StillRow, StillStore, UserId};
@@ -64,6 +64,8 @@ pub struct Options {
     pub cameras: Option<CameraRepoWrapper>,
     pub stills: Arc<dyn StillStore>,
     pub snapshots: Arc<dyn SnapshotSource>,
+    /// Searches events in words; `None` is a server with search off.
+    pub event_search: Option<Arc<dyn EventSearcher>>,
     /// Embeds enrolled photos; `None` is a server without face recognition.
     pub enroller: Option<Arc<falcon_vision::FaceEnroller>>,
     /// The disks footage is on; `None` is an object-storage deployment.
@@ -104,6 +106,7 @@ impl Default for Options {
             cameras: None,
             stills: Arc::new(MemoryStills::default()),
             snapshots: Arc::new(NoopCameraLifecycle),
+            event_search: None,
             enroller: Some(photos::enroller(&[])),
             disks: None,
         }
@@ -170,6 +173,7 @@ impl Harness {
             camera_stats: falcon_core::CameraStats::new(),
             stills: options.stills,
             snapshots: options.snapshots,
+            event_search: options.event_search,
             disks: options.disks,
             shutdown: CancellationToken::new(),
             auth,

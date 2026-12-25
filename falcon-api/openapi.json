@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.13.0"
+    "version": "0.14.0"
   },
   "paths": {
     "/api/cameras": {
@@ -34027,6 +34027,351 @@
         ]
       }
     },
+    "/api/search": {
+      "get": {
+        "summary": "Finds events by what their thumbnails show, best match first.",
+        "description": "Answers 503 while search is off or one of its models is missing. A new\nthumbnail is found shortly after its event ends; after search is turned\non, older ones follow, newest first.",
+        "operationId": "search_events",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "description": "What the picture shows, in English, such as \"a person carrying a\nparcel\": 1 to 1000 characters, of which about the first 75 words\ncount.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "camera_id",
+            "in": "query",
+            "description": "Only this camera's events.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "description": "Only events of this camera group's members the caller may see; a\ngroup the caller may not see matches nothing.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only thumbnails taken at or after this instant.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only thumbnails taken before this instant.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Matches to return: 50 when absent, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4294967295.0,
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request; Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            },
+                            "errors": {
+                              "items": {
+                                "properties": {
+                                  "pointer": {
+                                    "type": "string",
+                                    "format": "json-pointer"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object",
+                                "required": [
+                                  "pointer",
+                                  "detail"
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/bad-request"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SearchMatch"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "view"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "view"
+            ]
+          }
+        ]
+      }
+    },
     "/version": {
       "get": {
         "summary": "The running build, its licence, and where to get its source.",
@@ -36588,6 +36933,51 @@
         ],
         "description": "Licence plates of tracked vehicles, kept only as long as the footage they\nwere read from. Off by default; needs object detection."
       },
+      "SearchSettings": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "image_model_path": {
+            "type": "string",
+            "description": "The ONNX model that embeds thumbnails. Another one embeds all of\nthem anew."
+          },
+          "image_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text_model_path": {
+            "type": "string",
+            "description": "The ONNX model that embeds what is searched for, of the same CLIP."
+          },
+          "text_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_path": {
+            "type": "string",
+            "description": "The text model's byte-pair vocabulary."
+          },
+          "vocabulary_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "image_model_path",
+          "text_model_path",
+          "vocabulary_path"
+        ],
+        "description": "Events searched in words, by a CLIP model that embeds their thumbnails.\nOff by default."
+      },
       "AudioSettings": {
         "properties": {
           "enabled": {
@@ -36676,6 +37066,9 @@
           "plates": {
             "$ref": "#/components/schemas/PlateSettings"
           },
+          "search": {
+            "$ref": "#/components/schemas/SearchSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -36687,6 +37080,7 @@
           "detection",
           "face",
           "plates",
+          "search",
           "audio"
         ],
         "description": "The runtime settings, with the revision a write must name."
@@ -36710,6 +37104,9 @@
           "plates": {
             "$ref": "#/components/schemas/PlateSettings"
           },
+          "search": {
+            "$ref": "#/components/schemas/SearchSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -36721,6 +37118,7 @@
           "detection",
           "face",
           "plates",
+          "search",
           "audio"
         ],
         "description": "A whole new settings document. It replaces the stored one only while\n`revision` is still the stored revision; otherwise the write is a 409."
@@ -38815,6 +39213,25 @@
           "main"
         ],
         "description": "How a camera did when it was run through ingest, recording and analysis."
+      },
+      "SearchMatch": {
+        "properties": {
+          "score": {
+            "type": "number",
+            "format": "float",
+            "description": "The similarity of the picture and the text, from -1 to 1. It only\nranks one search's matches: a good match is often no higher than 0.3,\nand the best one is returned even when nothing fits the text."
+          },
+          "still": {
+            "$ref": "#/components/schemas/Still",
+            "description": "The thumbnail, whose `review_item_id` names its event."
+          }
+        },
+        "type": "object",
+        "required": [
+          "score",
+          "still"
+        ],
+        "description": "A thumbnail, and how well it matches what was searched for."
       },
       "BuildIdentity": {
         "properties": {

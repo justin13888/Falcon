@@ -212,6 +212,12 @@ const SETTINGS: Schemas["Settings"] = {
     min_confidence: 0.9,
     match_frames: 3,
   },
+  search: {
+    enabled: false,
+    image_model_path: "models/clip-image.onnx",
+    text_model_path: "models/clip-text.onnx",
+    vocabulary_path: "models/clip-vocabulary.txt",
+  },
   audio: {
     enabled: false,
     model_path: "models/audio.onnx",

@@ -43,7 +43,7 @@ pub use config::{
     ClusterConfig, ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig,
     ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE,
     MaskConfig, MotionSource, ObservabilityConfig, PlateConfig, RtspTransport, RuntimeSettings,
-    ServerConfig, SnapshotConfig, StorageBackendConfig, StorageConfig, ZoneConfig,
+    SearchConfig, ServerConfig, SnapshotConfig, StorageBackendConfig, StorageConfig, ZoneConfig,
     parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};

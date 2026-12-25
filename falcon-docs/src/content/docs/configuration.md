@@ -74,8 +74,8 @@ the same default an API-added camera gets.
 file shaped like the single configuration file used to be
 (`ConfigImport`), so an old `falcon.toml` imports as it is and its
 bootstrap sections are ignored. Each of `[ingest]`, `[detection]`,
-`[face]`, `[plates]`, `[audio]` present replaces that section of the stored settings;
-one absent is left alone. Each `[cameras.<label>]` is created or updated by
+`[face]`, `[plates]`, `[search]`, `[audio]` present replaces that section of the stored
+settings; one absent is left alone. Each `[cameras.<label>]` is created or updated by
 its `id` (the label only names it in errors). A camera's password is read
 once, from the variable `password_env` names, and sealed under the master
 key; a URL carrying credentials is refused. Everything is checked before
@@ -317,6 +317,23 @@ fetch --model plate-detector --model plate-reader`).
 | `reader_model_sha256` | unset | — | |
 | `min_confidence` | `0.9` | `[0.0, 1.0]` | confidence every character needs for a read to count |
 | `match_frames` | `3` | `[1, 20]` | reads that must agree before a plate is stored |
+
+### `[search]`
+
+[Events searched in words](cv/search.md) (adr/0081). **Off by default**:
+nothing is loaded or stored until `enabled` is set and all three files are
+installed (`falcon models fetch --model clip-image --model clip-text --model
+clip-vocabulary`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | embed event thumbnails and answer `GET /api/search` |
+| `image_model_path` | `"models/clip-image.onnx"` | embeds thumbnails; another one embeds all of them anew |
+| `image_model_sha256` | unset | |
+| `text_model_path` | `"models/clip-text.onnx"` | embeds what is searched for; of the same CLIP |
+| `text_model_sha256` | unset | |
+| `vocabulary_path` | `"models/clip-vocabulary.txt"` | the text model's byte-pair vocabulary |
+| `vocabulary_sha256` | unset | |
 
 ### `[audio]`
 

@@ -634,6 +634,8 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   await page.getByLabel("trigger classes").fill("alarm, speech");
   await expect(page.getByRole("heading", { name: "Licence plates" })).toBeVisible();
   await page.getByLabel("min confidence", { exact: true }).fill("0.8");
+  await expect(page.getByRole("heading", { name: "Search in words" })).toBeVisible();
+  await page.getByLabel("text model path").fill("models/other-text.onnx");
   await settled(page);
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Saved and running.")).toBeVisible();
@@ -641,6 +643,7 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   expect(api.settings.detection.confidence_threshold).toBe(0.45);
   expect(api.settings.audio.trigger_classes).toEqual(["alarm", "speech"]);
   expect(api.settings.plates.min_confidence).toBe(0.8);
+  expect(api.settings.search.text_model_path).toBe("models/other-text.onnx");
 
   api.settings.revision++;
   await page.getByRole("button", { name: "Save settings" }).click();

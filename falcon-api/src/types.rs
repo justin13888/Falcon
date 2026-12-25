@@ -16,6 +16,7 @@ mod holds;
 mod identity;
 mod playback;
 mod review;
+mod search;
 mod settings;
 mod stills;
 mod system;
@@ -57,6 +58,7 @@ pub use playback::{
     PlaybackTimeline, Recording, RecordingStatus, Segment,
 };
 pub use review::{ReviewDay, ReviewItem, ReviewPage, ReviewSeverity, ReviewedItem};
+pub use search::SearchMatch;
 pub use settings::{
     AudioSettings, DetectionSettings, ExecutionProvider, FaceSettings, IngestSettings, Settings,
     UpdateSettings,

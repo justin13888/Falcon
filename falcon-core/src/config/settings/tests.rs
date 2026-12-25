@@ -79,6 +79,15 @@ fn plates_are_off_until_turned_on() {
     assert_eq!(stored.plates, crate::PlateConfig::default());
 }
 
+/// adr/0081: no picture is embedded until someone asks for it, and settings
+/// stored before there was a search stay off.
+#[test]
+fn search_is_off_until_turned_on() {
+    let stored: RuntimeSettings = serde_json::from_str(r#"{"audio":{"enabled":true}}"#).unwrap();
+    assert!(!stored.search.enabled);
+    assert_eq!(stored.search, crate::SearchConfig::default());
+}
+
 /// adr/0046 pins what a camera that names no settings runs with.
 #[test]
 fn camera_settings_defaults_are_pinned() {
