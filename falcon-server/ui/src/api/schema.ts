@@ -2231,9 +2231,10 @@ export interface components {
             segment_id?: string | null;
             /**
              * @description What its thumbnail shows, in an English sentence a model wrote. It is
-             *     a guess that may be wrong. Absent unless descriptions are on, until
-             *     it is written, which may be long after the item ended, and always on
-             *     an event of the stream.
+             *     a guess that may be wrong. Null until it is written, which may be long
+             *     after the item ended and happens only while descriptions are on.
+             *     Turning them off keeps those there are. Always null on an event of
+             *     the stream.
              */
             description?: string | null;
             /** Format: date-time */

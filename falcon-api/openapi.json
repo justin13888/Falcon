@@ -36352,7 +36352,7 @@
               "string",
               "null"
             ],
-            "description": "What its thumbnail shows, in an English sentence a model wrote. It is\na guess that may be wrong. Absent unless descriptions are on, until\nit is written, which may be long after the item ended, and always on\nan event of the stream."
+            "description": "What its thumbnail shows, in an English sentence a model wrote. It is\na guess that may be wrong. Null until it is written, which may be long\nafter the item ended and happens only while descriptions are on.\nTurning them off keeps those there are. Always null on an event of\nthe stream."
           },
           "acknowledged_at": {
             "type": [
