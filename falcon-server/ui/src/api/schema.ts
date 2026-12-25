@@ -3479,7 +3479,8 @@ export interface components {
              *     `storage.evict_horizon` of recording at the cameras' current write
              *     rate, and never less than `storage.disk_min_free_bytes`. With
              *     `storage.disk_evict_enabled` off it is the latter, and the disk goes
-             *     on filling. Null without a disk.
+             *     on filling. Null when the primary storage is not a disk: nothing is
+             *     evicted to keep room on a fallback's or a replica's.
              */
             min_free_bytes?: number | null;
             /**

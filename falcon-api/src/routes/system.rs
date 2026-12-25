@@ -184,7 +184,8 @@ pub(crate) async fn storage_health(
     };
     if let Some(disks) = &api.disks {
         let watermark = disks.monitor.watermark_bytes();
-        health.min_free_bytes = Some(watermark);
+        // Eviction keeps room on the primary's disk only (adr/0066).
+        health.min_free_bytes = disks.primary.is_some().then_some(watermark);
         for disk in disks.monitor.usage() {
             let primary = disks.primary.as_ref() == Some(&disk.root);
             // The first match only: a replica may name the same root.
