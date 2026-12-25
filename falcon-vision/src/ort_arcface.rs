@@ -13,12 +13,13 @@ use image::DynamicImage;
 use ndarray::Array4;
 use ort::session::Session;
 use parking_lot::Mutex;
-use tracing::instrument;
+use tracing::{info, instrument};
 
 use crate::error::CvError;
 use crate::face::{FaceEmbedder, FaceEmbedding};
 use crate::image_ops::rgb_to_tensor_arcface;
 use crate::model_store::ModelHandle;
+use crate::ort_runtime::{SessionTuning, tuned_session};
 
 #[derive(Debug, Clone)]
 pub struct ArcFaceConfig {
@@ -50,9 +51,26 @@ impl std::fmt::Debug for OrtArcFaceEmbedder {
 }
 
 impl OrtArcFaceEmbedder {
-    pub fn load(handle: &ModelHandle, config: ArcFaceConfig) -> Result<Self, CvError> {
-        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
-            .commit_from_file(&handle.path)?;
+    /// Load the model at `handle`, which [`crate::ModelStore::ensure`] has
+    /// verified, on the execution provider and thread budget `tuning` names
+    /// (adr/0012).
+    ///
+    /// # Errors
+    ///
+    /// [`CvError::ProviderUnavailable`] when `tuning` requires a provider the
+    /// runtime lacks, and any ONNX Runtime error building the session.
+    pub fn load(
+        handle: &ModelHandle,
+        config: ArcFaceConfig,
+        tuning: &SessionTuning,
+    ) -> Result<Self, CvError> {
+        let (session, provider) = tuned_session(&handle.path, tuning)?;
+        info!(
+            model = %handle.path.display(),
+            provider = provider.as_str(),
+            intra_threads = tuning.intra_threads,
+            "ArcFace session ready"
+        );
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             config,

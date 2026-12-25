@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use falcon_core::AudioConfig;
+use falcon_core::{AudioConfig, DetectionConfig};
 use falcon_vision::{
     AnalyzerAudioFrame, AudioBatchConfig, AudioBatchScheduler, AudioClassifier, AudioStreamSpec,
     BatchAudioScorer, CvError, G711Law, ModelHandle, ModelStore, OrtYamnetClassifier,
-    StubAudioClassifier, YamnetConfig, ensure_ort_runtime,
+    SessionTuning, StubAudioClassifier, YamnetConfig, ensure_ort_runtime,
 };
 use tracing::{info, warn};
+
+use super::detectors::session_tuning;
 
 /// Capacity of the hand-off channel between the per-camera audio tees and the
 /// audio analyzer. Sized for a few seconds of coded audio frames across the
@@ -24,7 +26,8 @@ const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 ///
 /// - **file present (verified)** → the production [`OrtYamnetClassifier`]
 ///   behind an [`AudioBatchScheduler`] batching windows across cameras
-///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four pinned classes);
+///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four pinned classes),
+///   on the execution provider and thread budget `detection` configures;
 /// - **file absent** → [`StubAudioClassifier`] + a prominent startup `warn!`
 ///   that audio classification is inert;
 /// - **integrity failure** / any other error → propagated so startup aborts
@@ -34,8 +37,9 @@ const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 /// this function is never reached and no classifier exists at all.
 pub(in crate::wiring) async fn select_audio_classifier(
     audio: &AudioConfig,
+    detection: &DetectionConfig,
 ) -> Result<Arc<dyn AudioClassifier>, CvError> {
-    select_audio_classifier_with(audio, load_yamnet).await
+    select_audio_classifier_with(audio, detection, load_yamnet).await
 }
 
 /// The production YAMNet loader [`select_audio_classifier`] hands
@@ -43,16 +47,22 @@ pub(in crate::wiring) async fn select_audio_classifier(
 fn load_yamnet(
     handle: &ModelHandle,
     config: YamnetConfig,
+    tuning: &SessionTuning,
 ) -> Result<Arc<dyn BatchAudioScorer>, CvError> {
     ensure_ort_runtime()?;
-    Ok(Arc::new(OrtYamnetClassifier::load(handle, config)?))
+    Ok(Arc::new(OrtYamnetClassifier::load(handle, config, tuning)?))
 }
 
 /// [`select_audio_classifier`] over an injectable scorer `load`, so tests
 /// reach the verified-model branch without an ONNX model or runtime.
 pub(in crate::wiring) async fn select_audio_classifier_with(
     audio: &AudioConfig,
-    load: impl FnOnce(&ModelHandle, YamnetConfig) -> Result<Arc<dyn BatchAudioScorer>, CvError>,
+    detection: &DetectionConfig,
+    load: impl FnOnce(
+        &ModelHandle,
+        YamnetConfig,
+        &SessionTuning,
+    ) -> Result<Arc<dyn BatchAudioScorer>, CvError>,
 ) -> Result<Arc<dyn AudioClassifier>, CvError> {
     match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
         Ok(handle) => {
@@ -62,6 +72,7 @@ pub(in crate::wiring) async fn select_audio_classifier_with(
                     confidence_threshold: audio.confidence_threshold,
                     ..YamnetConfig::default()
                 },
+                &session_tuning(detection),
             )?;
             info!(
                 model = %handle.path.display(),
@@ -115,11 +126,12 @@ impl std::fmt::Debug for AudioRig {
 
 pub(in crate::wiring) async fn build_audio_rig(
     audio: &AudioConfig,
+    detection: &DetectionConfig,
 ) -> Result<Option<AudioRig>, CvError> {
     if !audio.enabled {
         return Ok(None);
     }
-    let classifier = select_audio_classifier(audio).await?;
+    let classifier = select_audio_classifier(audio, detection).await?;
     let (frames_tx, frames_rx) = tokio::sync::mpsc::channel(AUDIO_FRAME_QUEUE_CAPACITY);
     Ok(Some(AudioRig {
         classifier,

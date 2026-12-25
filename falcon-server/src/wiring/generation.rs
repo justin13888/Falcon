@@ -175,7 +175,7 @@ impl Generation {
         let describer = wire_describe::select(&settings.descriptions).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
-        let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
+        let audio_rig = wire_models::build_audio_rig(&settings.audio, &settings.detection).await?;
 
         // The motion-gate keyframe feed: one bounded channel from every
         // camera's forwarder into the decode pump. It always exists, so a

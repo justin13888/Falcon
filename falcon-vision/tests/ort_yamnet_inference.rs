@@ -23,7 +23,8 @@
 use falcon_core::CameraId;
 use falcon_vision::{
     ANALYSIS_BUFFER_SAMPLES, ANALYSIS_SAMPLE_RATE, AudioBatchConfig, AudioBatchScheduler,
-    AudioClass, AudioClassifier, BatchAudioScorer, ModelStore, OrtYamnetClassifier, YamnetConfig,
+    AudioClass, AudioClassifier, BatchAudioScorer, ModelStore, OrtYamnetClassifier, SessionTuning,
+    YamnetConfig,
 };
 
 /// Resolve the model from the env var through the same `ModelStore`
@@ -46,6 +47,7 @@ async fn load_classifier(confidence_threshold: f32) -> Option<OrtYamnetClassifie
             confidence_threshold,
             ..YamnetConfig::default()
         },
+        &SessionTuning::default(),
     )
     .expect("OrtYamnetClassifier::load must build a session from the verified model");
     Some(classifier)

@@ -38,9 +38,9 @@ faster Ryzen 7 7800X3D: decoding, motion and recording for 8 such cameras took
   records.
 - **Analysis costs the most.** A low-resolution substream is what saves
   the most, then a lower `detection.analysis_fps`.
-- An Intel GPU can run the detector: `detection.openvino_device = "GPU"`, with
-  an ONNX Runtime that has OpenVINO. The image's has not. Video is always
-  decoded on the CPU.
+- An Intel GPU can run the object, face and sound models:
+  `detection.openvino_device = "GPU"`, with an ONNX Runtime that has OpenVINO.
+  The image's has not. Video is always decoded on the CPU.
 - Event search takes up to 800 MB more memory, and descriptions up to 680 MB.
 
 When the CPU does not suffice, cameras are
