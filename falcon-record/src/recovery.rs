@@ -340,7 +340,8 @@ mod tests {
 
         /// Open a chunk row and its spool entry.
         async fn open(&self, name: &str) -> StorageKey {
-            let key = StorageKey::new(format!("c/{name}.chunk")).unwrap();
+            let dir = format!("cameras/{}/recording-{}", self.camera_id, self.recording_id);
+            let key = StorageKey::new(format!("{dir}/{name}.chunk")).unwrap();
             self.chunks
                 .open(&Chunk {
                     storage_key: key.as_str().to_string(),

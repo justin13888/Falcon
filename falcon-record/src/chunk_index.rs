@@ -3,6 +3,7 @@
 //! it back in ([`footage_of_index`]).
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use bytes::Bytes;
 use falcon_core::{CameraId, RecordingId, SegmentId};
@@ -14,6 +15,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RecordError;
+use crate::orphan::recording_of_key;
 use crate::recovery::fragment_end;
 
 /// An index as stored, in JSON. Part of the chunk format: a field may be
@@ -100,8 +102,11 @@ pub(crate) async fn seal_indexed(
 ///
 /// # Errors
 ///
-/// When the index is not one, or names another camera or bytes the chunk
-/// does not have.
+/// When the index is not one, or names another camera or recording than the
+/// chunk's key does, an init segment that is not that recording's, or
+/// fragments the chunk cannot have. A store without encryption
+/// authenticates nothing, so nothing here is taken on trust that the
+/// database or a later restore would trip over.
 pub fn footage_of_index(
     key: &StorageKey,
     camera: CameraId,
@@ -111,6 +116,19 @@ pub fn footage_of_index(
     let index: Index = serde_json::from_slice(index)?;
     if index.camera != camera {
         return Err(IndexError::Contradicts("it names another camera"));
+    }
+    if recording_of_key(key.as_str()) != Some(index.recording) {
+        return Err(IndexError::Contradicts("it names another recording"));
+    }
+    // The recorder puts a recording's init segment beside its chunks, so
+    // this is also a key a store takes.
+    let dir = key.as_str().rsplit_once('/').map(|(dir, _)| dir);
+    if let Some(init) = &index.init_key
+        && init.strip_suffix("/init.m4s") != dir
+    {
+        return Err(IndexError::Contradicts(
+            "it names another recording's init segment",
+        ));
     }
     let (Some(first), Some(last)) = (index.fragments.first(), index.fragments.last()) else {
         return Err(IndexError::Contradicts("it names no fragment"));
@@ -126,6 +144,14 @@ pub fn footage_of_index(
         end = fragment.offset.saturating_add(fragment.size);
         if !ids.insert(fragment.id) || !sequences.insert(fragment.sequence) {
             return Err(IndexError::Contradicts("it names a fragment twice"));
+        }
+        if i64::try_from(fragment.sequence).is_err()
+            || Duration::try_from_secs_f64(fragment.seconds).is_err()
+            || fragment.content_type.contains(char::is_control)
+        {
+            return Err(IndexError::Contradicts(
+                "it gives a fragment an impossible number, length or type",
+            ));
         }
     }
     if end > size {

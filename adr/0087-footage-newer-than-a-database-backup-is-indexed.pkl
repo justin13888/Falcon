@@ -20,6 +20,7 @@ decision {
   "An added chunk is tiered `event` and counts as having motion, since the review items and motion marks that would tier it are lost. A recording that is added ends with its last chunk and is `failed`."
   "The restore says that holds made after the backup are lost and that added footage is kept only as long as other event footage, so the operator can hold it again."
   "It counts and leaves in the replica the chunks whose data key the backup lacks, those with no index, and those of a camera the database lacks. An index that does not open or contradicts its chunk is named, and the restore is not complete."
+  "The chunk's object name says whose it is. An index that names another camera or recording, or an init segment other than the one beside the chunk, contradicts it: without encryption nothing else tells an altered index."
   "Bytes between fragments that the index does not name contradict nothing: a fragment whose row could not be written leaves them, and the others play. Fragments that overlap, or lie past the chunk's end, do."
   "`falcon backup verify --read` opens the index of each chunk that has one, and judges it by the same rules as the restore."
 }
