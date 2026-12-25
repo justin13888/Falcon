@@ -74,7 +74,7 @@ the same default an API-added camera gets.
 file shaped like the single configuration file used to be
 (`ConfigImport`), so an old `falcon.toml` imports as it is and its
 bootstrap sections are ignored. Each of `[ingest]`, `[detection]`,
-`[face]`, `[audio]` present replaces that section of the stored settings;
+`[face]`, `[plates]`, `[audio]` present replaces that section of the stored settings;
 one absent is left alone. Each `[cameras.<label>]` is created or updated by
 its `id` (the label only names it in errors). A camera's password is read
 once, from the variable `password_env` names, and sealed under the master
@@ -300,6 +300,23 @@ load with an error naming the keys.
 `match_margin` to `recognition_confidence` decide when a face is named, and
 the `memory_*` keys whether faces nobody recognised are kept to enroll from:
 see [cv/face](cv/face.md).
+
+### `[plates]`
+
+[Licence plates](cv/pipeline.md#licence-plates) of tracked vehicles
+(adr/0080). **Off by default**: nothing is loaded or stored until `enabled`
+is set, object detection runs, and both models are installed (`falcon models
+fetch --model plate-detector --model plate-reader`).
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | — | read plates on every analysed camera |
+| `detector_model_path` | `"models/plate-detector.onnx"` | — | finds the plate on a vehicle |
+| `detector_model_sha256` | unset | — | |
+| `reader_model_path` | `"models/plate-reader.onnx"` | — | reads it |
+| `reader_model_sha256` | unset | — | |
+| `min_confidence` | `0.9` | `[0.0, 1.0]` | confidence every character needs for a read to count |
+| `match_frames` | `3` | `[1, 20]` | reads that must agree before a plate is stored |
 
 ### `[audio]`
 

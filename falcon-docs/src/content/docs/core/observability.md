@@ -122,6 +122,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | `falcon-stream/src/ingest.rs` (invalid-frame gate: every skipped malformed access unit, [stream/ingest](../stream/ingest.md)) |
 | `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
 | `falcon_retention_activity_deleted_total` | counter | — | `falcon-record/src/retention.rs` (motion-activity rows no footage was stored for, adr/0070) |
+| `falcon_retention_plates_deleted_total` | counter | — | `falcon-record/src/retention.rs` (licence plates whose footage is gone, adr/0080) |
 | `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
 | `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_retention_stills_deleted_total` | counter | `kind` | `falcon-record/src/retention/stills.rs` (still frames nothing keeps any more, adr/0065) |
@@ -149,6 +150,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_vision_face_worker_restarts_total` | counter | — | `falcon-vision/src/analysis/faces/worker.rs` (a camera's recognition failed and was started again) |
 | `falcon_vision_activity_write_failures_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets whose write failed and waits for a retry, adr/0070) |
 | `falcon_vision_activity_dropped_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets lost after 5 minutes of failed writes) |
+| `falcon_vision_plate_looks_total` | counter | — | `falcon-vision/src/analysis/plates.rs` (vehicles looked at for a licence plate, adr/0080) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `face_sighting`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |

@@ -131,6 +131,28 @@ buckets are dropped (`falcon_vision_activity_dropped_total`).
 [Served downsampled](../api/http.md#motion-activity-adr0070) over HTTP and
 deleted [with the footage](../stream/retention.md#motion-activity).
 
+## Licence plates
+
+With `plates.enabled`, off by default, analysis reads the plates of tracked
+cars, trucks and buses
+([ADR 0080](/developer/decisions/0080-read-licence-plates-on-tracked-vehicles-stored/),
+`falcon-vision/src/analysis/plates.rs`, `ort_plate.rs`).
+
+- One vehicle's crop at a time goes through two small
+  [models](models.md#pinned-models-and-falcon-models-fetch-adr0055): one
+  finds the plate, the other reads it.
+- A plate is reported once per vehicle, when `plates.match_frames` reads at
+  `plates.min_confidence` agree: a detection labelled `license_plate` whose
+  `plate` is the text, in `GET /api/detections`. The event stream says only
+  that one was read.
+- All cameras share one reader. It rests three times as long as each look
+  takes, so it uses at most a quarter of one core.
+- It is deleted [with the footage](../stream/retention.md#licence-plates).
+
+The plate must be readable in the **analysed** stream; when none is reported,
+try a larger substream or a closer view. One line of Latin letters and digits
+is read. `O` and `0` are often confused.
+
 ## Design
 
 ### Input: `SchedulerKeyframe`

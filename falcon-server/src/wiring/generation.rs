@@ -164,6 +164,8 @@ impl Generation {
             face_matcher,
             face_enroller,
         } = wire_models::select(settings, repos, &face_memory).await?;
+        let plates =
+            wire_models::select_plates(&settings.plates, object_detector.is_some()).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
         let audio_rig = wire_models::build_audio_rig(&settings.audio).await?;
@@ -195,6 +197,7 @@ impl Generation {
                     persistence_health: &cv_persistence_health,
                     cursors: &recording_cursors,
                     faces: faces.filter(|_| settings.face.enabled),
+                    plates,
                     stills: stills.clone(),
                 },
             )?)),

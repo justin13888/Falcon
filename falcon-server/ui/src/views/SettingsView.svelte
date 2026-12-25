@@ -8,12 +8,13 @@
   import { dateTime, list, words } from "../lib/format";
   import { Task } from "../lib/task.svelte";
 
-  type Section = "ingest" | "detection" | "face" | "audio";
+  type Section = "ingest" | "detection" | "face" | "plates" | "audio";
   type Value = boolean | number | string | string[] | null | undefined;
 
   const SECTIONS: { key: Section; title: string }[] = [
     { key: "detection", title: "Detection" },
     { key: "face", title: "Faces" },
+    { key: "plates", title: "Licence plates" },
     { key: "audio", title: "Sounds" },
     { key: "ingest", title: "Connections to cameras" },
   ];
@@ -46,10 +47,10 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (settings === null) return;
-    const { revision, ingest, detection, face, audio } = settings;
+    const { revision, ingest, detection, face, plates, audio } = settings;
     saved = await task.run(async () => {
       try {
-        const body = { revision, ingest, detection, face, audio };
+        const body = { revision, ingest, detection, face, plates, audio };
         settings = await ok(api.PUT("/api/settings", { body }));
       } catch (e) {
         stale = e instanceof ApiError && e.status === 409;

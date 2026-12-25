@@ -2611,6 +2611,29 @@ export interface components {
              */
             detector_confidence: number;
         };
+        /**
+         * @description Licence plates of tracked vehicles, kept only as long as the footage they
+         *     were read from. Off by default; needs object detection.
+         */
+        PlateSettings: {
+            enabled: boolean;
+            detector_model_path: string;
+            detector_model_sha256?: string | null;
+            reader_model_path: string;
+            reader_model_sha256?: string | null;
+            /**
+             * Format: double
+             * @description How sure the reader must be of every character for a read to count,
+             *     0 to 1.
+             */
+            min_confidence: number;
+            /**
+             * Format: uint32
+             * @description Reads of a vehicle that must agree before its plate is stored, 1 to
+             *     20.
+             */
+            match_frames: number;
+        };
         /** @description Sound-event classification. Off by default. */
         AudioSettings: {
             enabled: boolean;
@@ -2660,6 +2683,7 @@ export interface components {
             ingest: components["schemas"]["IngestSettings"];
             detection: components["schemas"]["DetectionSettings"];
             face: components["schemas"]["FaceSettings"];
+            plates: components["schemas"]["PlateSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**
@@ -2675,6 +2699,7 @@ export interface components {
             ingest: components["schemas"]["IngestSettings"];
             detection: components["schemas"]["DetectionSettings"];
             face: components["schemas"]["FaceSettings"];
+            plates: components["schemas"]["PlateSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**

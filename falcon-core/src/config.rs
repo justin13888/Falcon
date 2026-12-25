@@ -64,7 +64,8 @@ pub struct FalconConfig {
 
 /// Top-level keys that moved into the database (adr/0046). Named in the
 /// bootstrap file or a `FALCON_*` variable, each is a pointed load error.
-pub const MOVED_TO_DATABASE: &[&str] = &["ingest", "detection", "face", "audio", "cameras"];
+pub const MOVED_TO_DATABASE: &[&str] =
+    &["ingest", "detection", "face", "plates", "audio", "cameras"];
 
 /// The first [`MOVED_TO_DATABASE`] key a layer sets, in any profile.
 fn moved_section(data: &FigmentData) -> Option<&'static str> {
@@ -214,6 +215,8 @@ pub struct ConfigImport {
     #[serde(default)]
     pub face: Option<FaceConfig>,
     #[serde(default)]
+    pub plates: Option<PlateConfig>,
+    #[serde(default)]
     pub audio: Option<AudioConfig>,
     /// Keyed by a label that only names the camera in errors; the camera's
     /// `id` is its identity.
@@ -276,6 +279,9 @@ impl ConfigImport {
         if let Some(face) = &self.face {
             settings.face = face.clone();
         }
+        if let Some(plates) = &self.plates {
+            settings.plates = plates.clone();
+        }
         if let Some(audio) = &self.audio {
             settings.audio = audio.clone();
         }
@@ -288,6 +294,7 @@ impl ConfigImport {
         self.ingest.is_some()
             || self.detection.is_some()
             || self.face.is_some()
+            || self.plates.is_some()
             || self.audio.is_some()
     }
 
@@ -1255,6 +1262,44 @@ impl Default for FaceConfig {
             memory_retention: Duration::from_secs(7 * 24 * 60 * 60),
             memory_max_faces: 500,
             detector_confidence: 0.5,
+        }
+    }
+}
+
+/// `[plates]`: licence plates read on tracked vehicles (adr/0080). Off by
+/// default, and with `enabled = false` no model is loaded and no plate is
+/// ever stored. It needs object detection, which finds the vehicles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlateConfig {
+    pub enabled: bool,
+    /// Path to the ONNX model that finds the plate on a vehicle. The default
+    /// is the pinned `plate-detector`, which the image does not ship.
+    pub detector_model_path: PathBuf,
+    pub detector_model_sha256: Option<String>,
+    /// Path to the ONNX model that reads it. The default is the pinned
+    /// `plate-reader`, which the image does not ship.
+    pub reader_model_path: PathBuf,
+    pub reader_model_sha256: Option<String>,
+    /// How sure the reader must be of every character for a read to count.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub min_confidence: f32,
+    /// Reads of a vehicle that must agree, and be most of those that
+    /// counted, before its plate is stored.
+    #[validate(range(min = 1, max = 20))]
+    pub match_frames: u32,
+}
+
+impl Default for PlateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            detector_model_path: PathBuf::from("models/plate-detector.onnx"),
+            detector_model_sha256: None,
+            reader_model_path: PathBuf::from("models/plate-reader.onnx"),
+            reader_model_sha256: None,
+            min_confidence: 0.9,
+            match_frames: 3,
         }
     }
 }

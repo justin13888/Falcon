@@ -613,12 +613,15 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   await page.goto("/ui/settings");
   await page.getByLabel("analysis fps", { exact: true }).fill("7.5");
   await page.getByLabel("trigger classes").fill("alarm, speech");
+  await expect(page.getByRole("heading", { name: "Licence plates" })).toBeVisible();
+  await page.getByLabel("min confidence", { exact: true }).fill("0.8");
   await settled(page);
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Saved and running.")).toBeVisible();
   expect(api.settings.detection.analysis_fps).toBe(7.5);
   expect(api.settings.detection.confidence_threshold).toBe(0.45);
   expect(api.settings.audio.trigger_classes).toEqual(["alarm", "speech"]);
+  expect(api.settings.plates.min_confidence).toBe(0.8);
 
   api.settings.revision++;
   await page.getByRole("button", { name: "Save settings" }).click();

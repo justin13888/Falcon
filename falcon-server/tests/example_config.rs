@@ -188,6 +188,15 @@ memory_retention = "7d"
 memory_max_faces = 500
 detector_confidence = 0.7
 
+[plates]
+enabled = true
+detector_model_path = "models/plate-detector.onnx"
+detector_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+reader_model_path = "models/plate-reader.onnx"
+reader_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+min_confidence = 0.9
+match_frames = 3
+
 [audio]
 enabled = true
 model_path = "models/yamnet.onnx"

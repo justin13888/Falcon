@@ -630,6 +630,64 @@ async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
     assert_eq!(*batches.lock().unwrap(), vec![3, 3, 3]);
 }
 
+struct NoPlates;
+
+#[async_trait::async_trait]
+impl falcon_vision::PlateReader for NoPlates {
+    async fn read_plate(
+        &self,
+        _vehicle: image::RgbImage,
+    ) -> Result<Option<falcon_vision::PlateRead>, falcon_vision::CvError> {
+        Ok(None)
+    }
+    fn name(&self) -> &'static str {
+        "none"
+    }
+}
+
+/// adr/0080: plates are read only when turned on, with object detection to
+/// find vehicles and both models installed, and never by a model whose
+/// digest differs.
+#[tokio::test]
+async fn plates_need_the_switch_the_vehicles_and_both_models() {
+    let files = [(); 2].map(|()| tempfile::NamedTempFile::new().unwrap());
+    let both = falcon_core::PlateConfig {
+        enabled: true,
+        detector_model_path: files[0].path().to_path_buf(),
+        reader_model_path: files[1].path().to_path_buf(),
+        ..falcon_core::PlateConfig::default()
+    };
+    let off = falcon_core::PlateConfig {
+        enabled: false,
+        ..both.clone()
+    };
+    let one = falcon_core::PlateConfig {
+        reader_model_path: "/nonexistent/plate-reader.onnx".into(),
+        ..both.clone()
+    };
+    let changed = falcon_core::PlateConfig {
+        reader_model_sha256: Some("0".repeat(64)),
+        ..both.clone()
+    };
+    let select = async |plates: &falcon_core::PlateConfig, vehicles_found| {
+        super::wire_models::select_plates_with(plates, vehicles_found, |detector, reader| {
+            assert_eq!(detector.path, both.detector_model_path);
+            assert_eq!(reader.path, both.reader_model_path);
+            Ok(Arc::new(NoPlates))
+        })
+        .await
+        .map(|stack| stack.is_some())
+    };
+    assert!(select(&both, true).await.unwrap());
+    assert!(!select(&both, false).await.unwrap());
+    assert!(!select(&off, true).await.unwrap());
+    assert!(!select(&one, true).await.unwrap());
+    assert!(matches!(
+        select(&changed, true).await,
+        Err(falcon_vision::CvError::IntegrityFailed { .. })
+    ));
+}
+
 /// The face detector runs on the provider and thread budget configured for
 /// inference (adr/0012), and scores against its own threshold.
 #[tokio::test]
@@ -1441,10 +1499,11 @@ async fn the_servers_retention_deletes_an_expired_still() {
 }
 
 /// adr/0070: the wired sweeper judges what analysis wrote through its port,
-/// so a row no footage was stored for does not stay for good.
+/// so a row no footage was stored for does not stay for good. Nor does a
+/// licence plate (adr/0080).
 #[tokio::test]
-async fn the_sweeper_deletes_activity_without_footage() {
-    use falcon_core::{ActivityBucketRow, CameraId, DetectionSink};
+async fn the_sweeper_deletes_activity_and_plates_without_footage() {
+    use falcon_core::{ActivityBucketRow, CameraId, DetectionEventRow, DetectionSink, EventId};
 
     let config = testkit::ConfigBuilder::in_memory().build();
     let repos = Repositories::from_pool(Pool::connect_in_memory_for_tests().await.unwrap());
@@ -1462,6 +1521,22 @@ async fn the_sweeper_deletes_activity_without_footage() {
         })
         .await
         .unwrap();
+    repos
+        .insert_detection(&DetectionEventRow {
+            id: EventId::new(),
+            camera_id: CameraId::new(),
+            recording_id: None,
+            segment_id: None,
+            occurred_at: started_at,
+            label: DetectionEventRow::LICENSE_PLATE.into(),
+            confidence: 0.9,
+            bbox: [0.0; 4],
+            acknowledged_at: None,
+            review_item_id: None,
+            plate: Some("AB12CDE".into()),
+        })
+        .await
+        .unwrap();
     let sweeper = super::wire_record::retention_sweeper(
         &config,
         &stack.storage,
@@ -1470,5 +1545,6 @@ async fn the_sweeper_deletes_activity_without_footage() {
         &None,
         &bus,
     );
-    assert_eq!(sweeper.sweep_once().await.unwrap().activity, 1);
+    let report = sweeper.sweep_once().await.unwrap();
+    assert_eq!((report.activity, report.plates), (1, 1));
 }
