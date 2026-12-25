@@ -155,16 +155,16 @@ fn the_default_model_paths_are_pinned_files() {
 }
 
 /// Only models whose license lets Falcon redistribute them are bundled, and
-/// plates are only read and events only searched by such models, though they
-/// are not bundled (adr/0080, adr/0081).
+/// plates are only read, and events only searched and described, by such
+/// models, though they are not bundled (adr/0080, adr/0081, adr/0083).
 #[test]
 fn only_agpl_compatible_models_are_bundled() {
     let manifest = Manifest::parse(EMBEDDED_MANIFEST).unwrap();
     for model in &manifest.models {
-        let redistributable = ["AGPL-3.0", "MIT"]
+        let redistributable = ["AGPL-3.0", "Apache-2.0", "MIT"]
             .iter()
             .any(|l| model.license.starts_with(l));
-        let opt_in = ["plate-", "clip-"]
+        let opt_in = ["plate-", "clip-", "smolvlm-"]
             .iter()
             .any(|p| model.name.starts_with(p));
         assert!(

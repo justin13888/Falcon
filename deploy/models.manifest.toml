@@ -104,3 +104,45 @@ license = "MIT (OpenAI CLIP)"
 bundled = false
 description = "CLIP's byte-pair vocabulary, the default search.vocabulary_path"
 source = { url = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/merges.txt", sha256 = "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a" }
+
+# SmolVLM-256M for describing events (adr/0083): Hugging Face's weights and
+# their own ONNX export, in 8 bits, at a fixed commit.
+[[models]]
+name = "smolvlm-vision"
+file = "smolvlm-vision.onnx"
+sha256 = "f82adc84246fbfe8651038470166385452682cc889538f5106544e622e5f1595"
+size = 94247969
+license = "Apache-2.0 (SmolVLM)"
+bundled = false
+description = "SmolVLM-256M picture encoder, the default descriptions.vision_model_path"
+source = { url = "https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/resolve/d039ab0d4b9311b617e8ffec1d06c8464364aeb3/onnx/vision_encoder_quantized.onnx", sha256 = "f82adc84246fbfe8651038470166385452682cc889538f5106544e622e5f1595" }
+
+[[models]]
+name = "smolvlm-embeddings"
+file = "smolvlm-embeddings.onnx"
+sha256 = "4b919b829fe2bf225e42431230c56891116f0149e5170e36c99bcc0cfae0d2ef"
+size = 28385824
+license = "Apache-2.0 (SmolVLM)"
+bundled = false
+description = "SmolVLM-256M token embeddings, the default descriptions.embeddings_model_path"
+source = { url = "https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/resolve/d039ab0d4b9311b617e8ffec1d06c8464364aeb3/onnx/embed_tokens_quantized.onnx", sha256 = "4b919b829fe2bf225e42431230c56891116f0149e5170e36c99bcc0cfae0d2ef" }
+
+[[models]]
+name = "smolvlm-decoder"
+file = "smolvlm-decoder.onnx"
+sha256 = "33f14f3bca52699d733d86fcc9c5a0ec6f57afffa1dc9596abde53cde9df81aa"
+size = 137221644
+license = "Apache-2.0 (SmolVLM)"
+bundled = false
+description = "SmolVLM-256M text decoder, the default descriptions.decoder_model_path"
+source = { url = "https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/resolve/d039ab0d4b9311b617e8ffec1d06c8464364aeb3/onnx/decoder_model_merged_quantized.onnx", sha256 = "33f14f3bca52699d733d86fcc9c5a0ec6f57afffa1dc9596abde53cde9df81aa" }
+
+[[models]]
+name = "smolvlm-vocabulary"
+file = "smolvlm-vocabulary.json"
+sha256 = "82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79"
+size = 800662
+license = "Apache-2.0 (SmolVLM)"
+bundled = false
+description = "SmolVLM's vocabulary, the default descriptions.vocabulary_path"
+source = { url = "https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/resolve/d039ab0d4b9311b617e8ffec1d06c8464364aeb3/vocab.json", sha256 = "82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79" }

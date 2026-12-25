@@ -79,6 +79,10 @@ zip member and the zip's size when the source is an archive).
 | `clip-image` | `clip-image.onnx` | Xenova `clip-vit-base-patch32` `vision_model_fp16.onnx` | MIT | no: search is off by default |
 | `clip-text` | `clip-text.onnx` | the same export's `text_model_fp16.onnx` | MIT | no: search is off by default |
 | `clip-vocabulary` | `clip-vocabulary.txt` | the same export's `merges.txt` | MIT | no: search is off by default |
+| `smolvlm-vision` | `smolvlm-vision.onnx` | Hugging Face `SmolVLM-256M-Instruct` `vision_encoder_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-embeddings` | `smolvlm-embeddings.onnx` | the same export's `embed_tokens_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-decoder` | `smolvlm-decoder.onnx` | the same export's `decoder_model_merged_quantized.onnx` | Apache-2.0 | no: descriptions are off by default |
+| `smolvlm-vocabulary` | `smolvlm-vocabulary.json` | the same export's `vocab.json` | Apache-2.0 | no: descriptions are off by default |
 
 How often the plate models are right, and on what they were measured, is in
 [ADR 0080](/developer/decisions/0080-read-licence-plates-on-tracked-vehicles-stored/).
