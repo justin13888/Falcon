@@ -5,12 +5,15 @@
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use falcon_ingest::{FrameStream, SyntheticCameraIngest};
+use falcon_ingest::{CameraIngest as _, FrameStream, SyntheticCameraIngest};
 use falcon_media::ConcatSegmentMuxer;
 use falcon_record::{Recorder, RecorderConfig};
 use jiff::Timestamp;
 
+use super::units::unit_from_frame;
 use super::*;
+use falcon_media::{FrameKind, MediaFrame, VideoCodec};
+use falcon_vision::AnalysisFeed;
 
 /// A real 64x64 H.264 keyframe, parameter sets in-band.
 const KEYFRAME: &[u8] =

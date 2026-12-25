@@ -50,9 +50,9 @@ const FEED_LOST_FAILURES: u32 = 3;
 /// identical from here — so it must never move the gate: inferring "broken"
 /// from silence would force continuous recording on exactly the quiet
 /// scenes gating exists to skip. The gate is already safe across this window
-/// because [`GateState::ever_delivered`](gate::GateState::ever_delivered) holds it open until a first verdict
-/// arrives; what was missing is any way for an operator to find out why a
-/// camera is recording continuously.
+/// because [`GateState::ever_delivered`](gate::GateState::ever_delivered)
+/// holds it open until a first verdict arrives; what was missing is any way
+/// for an operator to find out why a camera is recording continuously.
 const SILENCE_WARN_AFTER: Duration = Duration::from_secs(180);
 
 /// Where the driver delivers what it pulls. Implemented by
