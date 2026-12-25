@@ -10,7 +10,6 @@
 //! `.render()` inside an axum handler.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use opentelemetry::trace::TracerProvider as _;
@@ -35,10 +34,6 @@ pub struct ObservabilityGuard {
     /// The OTLP tracer provider, when an endpoint is configured. Shutting it
     /// down flushes the batch processor's queued spans.
     tracer_provider: Option<SdkTracerProvider>,
-    /// Latch consulted by both `shutdown` and `Drop`: whichever path runs
-    /// first flips it, so the OTLP exporter is shut down exactly once even
-    /// though `shutdown(self)` is immediately followed by `Drop`.
-    otlp_shut_down: AtomicBool,
     metrics: PrometheusHandle,
 }
 
@@ -49,30 +44,17 @@ impl ObservabilityGuard {
     pub fn metrics_handle(&self) -> PrometheusHandle {
         self.metrics.clone()
     }
-
-    /// Best-effort flush of any queued spans. Idempotent by construction:
-    /// the OTLP shutdown runs at most once across explicit `shutdown` and
-    /// the `Drop` that follows it.
-    pub fn shutdown(self) {
-        self.shutdown_otlp_once();
-    }
-
-    fn shutdown_otlp_once(&self) {
-        if let Some(provider) = &self.tracer_provider
-            && !self.otlp_shut_down.swap(true, Ordering::SeqCst)
-        {
-            // Best effort: an exporter that cannot flush at shutdown has
-            // nowhere left to report it but the log it is part of.
-            if let Err(error) = provider.shutdown() {
-                tracing::warn!(%error, "OTLP tracer provider shutdown failed");
-            }
-        }
-    }
 }
 
 impl Drop for ObservabilityGuard {
     fn drop(&mut self) {
-        self.shutdown_otlp_once();
+        if let Some(provider) = &self.tracer_provider
+            // Best effort: an exporter that cannot flush at shutdown has
+            // nowhere left to report it but the log it is part of.
+            && let Err(error) = provider.shutdown()
+        {
+            tracing::warn!(%error, "OTLP tracer provider shutdown failed");
+        }
     }
 }
 
@@ -100,7 +82,6 @@ pub fn init(config: &ObservabilityConfig) -> Result<ObservabilityGuard, Observab
 
     Ok(ObservabilityGuard {
         tracer_provider,
-        otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
 }
@@ -120,7 +101,6 @@ pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityErr
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
     Ok(ObservabilityGuard {
         tracer_provider: None,
-        otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
 }
@@ -146,7 +126,6 @@ pub fn init_minimal_stderr(filter: &str) -> Result<ObservabilityGuard, Observabi
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
     Ok(ObservabilityGuard {
         tracer_provider: None,
-        otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
 }
@@ -314,27 +293,6 @@ mod tests {
             Sampler::TraceIdRatioBased(r) => assert!((r - 0.25).abs() < f64::EPSILON),
             other => panic!("expected TraceIdRatioBased, got {other:?}"),
         }
-    }
-
-    /// The by-value `shutdown(self)` is immediately followed by `Drop`; the
-    /// latch must make the OTLP shutdown run at most once across both paths.
-    #[test]
-    fn guard_shutdown_latch_fires_once() {
-        // A non-installed recorder keeps this test free of global state.
-        let metrics = PrometheusBuilder::new().build_recorder().handle();
-        // A provider with no exporter: shutting it down touches no network.
-        let guard = ObservabilityGuard {
-            tracer_provider: Some(SdkTracerProvider::builder().build()),
-            otlp_shut_down: AtomicBool::new(false),
-            metrics,
-        };
-        assert!(!guard.otlp_shut_down.load(Ordering::SeqCst));
-        guard.shutdown_otlp_once();
-        assert!(guard.otlp_shut_down.load(Ordering::SeqCst));
-        // A second call (what `Drop` performs after `shutdown`) must observe
-        // the latch and do nothing.
-        guard.shutdown_otlp_once();
-        assert!(guard.otlp_shut_down.load(Ordering::SeqCst));
     }
 
     /// An OTLP config pointing at an unroutable loopback port. The tonic

@@ -279,8 +279,7 @@ fn analysis_capability_mirrors_decoder_supports() {
 #[test]
 fn motion_mode_selects_luma_delta_gate() {
     // A camera whose recording settings use motion mode gets the production
-    // `LumaDeltaGate` built from the camera's thresholds; the
-    // `PayloadDeltaGate` stand-in is never reachable from config.
+    // `LumaDeltaGate` built from the camera's thresholds.
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
         recording: falcon_core::RecordingSettings {

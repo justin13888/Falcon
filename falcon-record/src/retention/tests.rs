@@ -6,6 +6,7 @@ mod stills;
 
 use std::collections::HashMap;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     CameraId, ClipRange, ClockTime, ExportId, HoldId, RecordingId, RecordingMode,
@@ -13,7 +14,7 @@ use falcon_core::{
     UtcOffset, Weekday,
 };
 use falcon_db::{
-    CameraRepo, ChunkState, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
+    CameraRepo, ChunkState, DbError, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
     SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxReviewRepo,
     SqlxSegmentRepo,
 };
@@ -42,6 +43,16 @@ fn mins(m: i64) -> SignedDuration {
 
 fn days(d: i64) -> SignedDuration {
     SignedDuration::from_hours(24 * d)
+}
+
+/// A fixed list of cameras and the settings each is swept by.
+struct StaticPolicies(Vec<(CameraId, RecordingSettings)>);
+
+#[async_trait]
+impl RecordingPolicies for StaticPolicies {
+    async fn current(&self) -> Result<Vec<(CameraId, RecordingSettings)>, DbError> {
+        Ok(self.0.clone())
+    }
 }
 
 /// The repositories and backend one test seeds into.

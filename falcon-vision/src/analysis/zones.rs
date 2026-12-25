@@ -35,13 +35,6 @@ impl ZoneEvaluator {
         }
     }
 
-    /// Whether the camera has zones. A camera without zones counts every
-    /// confirmed object (adr/0038).
-    #[must_use]
-    pub fn has_zones(&self) -> bool {
-        !self.zones.is_empty()
-    }
-
     /// The names of the zones `track`, seen at `pts` in a `width` x `height`
     /// frame, counts in now. Call it for each frame the track is matched in.
     pub fn evaluate(

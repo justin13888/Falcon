@@ -48,7 +48,7 @@ pub use audio::{
     ClassScores, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
 pub use clip::ClipEmbedder;
-pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
+pub use coco::{COCO_CLASSES, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use describe::{Describer, OrtSmolVlm};
@@ -67,7 +67,7 @@ pub use motion::onvif::{
 };
 pub use motion::{
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AnalysisCapability, LumaDeltaConfig, LumaDeltaGate,
-    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
+    MotionZone, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_clip::OrtClip;

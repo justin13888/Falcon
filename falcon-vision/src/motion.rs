@@ -10,7 +10,6 @@ mod config;
 mod fail_open;
 mod luma;
 pub(crate) mod onvif;
-mod payload;
 #[cfg(test)]
 mod tests;
 mod windows;
@@ -31,7 +30,6 @@ use windows::ArrivalWindows;
 
 use compare::rebuild_masks_if_stale;
 pub use config::{AnalysisCapability, LumaDeltaConfig, MotionZone};
-pub use payload::PayloadDeltaGate;
 
 /// Fixed analysis-buffer width: resolution-independent, so a 4K and a 720p
 /// camera share one threshold scale. Shared with `falcon-core`, where config

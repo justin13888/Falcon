@@ -34,12 +34,6 @@ pub struct OidcClaims {
     pub roles: Vec<String>,
 }
 
-impl OidcClaims {
-    pub fn has_role(&self, role: &str) -> bool {
-        self.roles.iter().any(|r| r == role)
-    }
-}
-
 /// Verifies an OIDC bearer token. Whatever the reason, a client sees the
 /// same opaque 401, because telling an attacker *which* check failed is free
 /// reconnaissance: the [`AuthRejection`] reason feeds telemetry and never
@@ -93,16 +87,11 @@ struct JwksDocument {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[allow(dead_code)]
 struct JwkKey {
     kid: Option<String>,
     kty: String,
-    alg: Option<String>,
-    #[serde(rename = "use")]
-    usage: Option<String>,
     n: Option<String>,
     e: Option<String>,
-    crv: Option<String>,
     x: Option<String>,
     y: Option<String>,
 }
@@ -245,7 +234,10 @@ fn roles_of(claim: Option<&serde_json::Value>) -> Vec<String> {
 #[derive(Debug, Deserialize)]
 struct JwtClaims {
     sub: String,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "never read, but a token without an issuer fails to decode"
+    )]
     iss: String,
     email: Option<String>,
     name: Option<String>,

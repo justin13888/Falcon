@@ -30,7 +30,7 @@ use tracing::{debug, error, info, instrument};
 
 pub use self::eviction::EvictionConfig;
 use self::eviction::StoreLimit;
-pub use self::policies::{CameraRecordingPolicies, RecordingPolicies, StaticPolicies};
+pub use self::policies::{CameraRecordingPolicies, RecordingPolicies};
 use crate::error::RecordError;
 
 pub use config::RetentionConfig;

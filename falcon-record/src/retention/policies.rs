@@ -14,17 +14,6 @@ pub trait RecordingPolicies: Send + Sync + 'static {
     async fn current(&self) -> Result<Vec<(CameraId, RecordingSettings)>, DbError>;
 }
 
-/// A fixed list: tests and tools.
-#[derive(Debug, Clone, Default)]
-pub struct StaticPolicies(pub Vec<(CameraId, RecordingSettings)>);
-
-#[async_trait]
-impl RecordingPolicies for StaticPolicies {
-    async fn current(&self) -> Result<Vec<(CameraId, RecordingSettings)>, DbError> {
-        Ok(self.0.clone())
-    }
-}
-
 /// Every camera row, each swept by its stored settings
 /// (`cameras.recording_json`), or [`RecordingSettings::keep_forever`] for a
 /// camera with none (adr/0046).

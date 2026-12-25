@@ -15,10 +15,7 @@ mod segment;
 
 use std::sync::Arc;
 
-use falcon_core::{
-    BroadcastEventBus, CameraMeter, EventBus, HealthSignal, RecordingCursors, RecordingId,
-    SegmentId,
-};
+use falcon_core::{CameraMeter, EventBus, HealthSignal, RecordingCursors, RecordingId, SegmentId};
 use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, SegmentRepo};
 use falcon_storage::ChunkStore;
 use jiff::Timestamp;
@@ -341,17 +338,6 @@ impl Recorder {
                 }
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Convenience constructors used by tests.
-// ---------------------------------------------------------------------------
-
-impl Recorder {
-    #[doc(hidden)]
-    pub fn shared_test_bus() -> Arc<dyn EventBus> {
-        Arc::new(BroadcastEventBus::new(64))
     }
 }
 

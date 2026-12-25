@@ -13,7 +13,6 @@ mod events;
 mod health;
 
 use std::pin::Pin;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::Stream;
@@ -57,12 +56,6 @@ impl BroadcastEventBus {
     pub fn new(capacity: usize) -> Self {
         let (sender, _rx) = broadcast::channel(capacity);
         Self { sender }
-    }
-
-    /// Convenience constructor returning an `Arc<dyn EventBus>`.
-    #[must_use]
-    pub fn shared(capacity: usize) -> Arc<dyn EventBus> {
-        Arc::new(Self::new(capacity))
     }
 }
 

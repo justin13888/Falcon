@@ -25,8 +25,6 @@ use crate::detector::BoundingBox;
 use crate::error::CvError;
 use crate::face::{FaceDetection, FaceDetector};
 use crate::image_ops::{letterbox, rgb_to_tensor_scrfd, unletterbox_bbox, unletterbox_point};
-use crate::model_store::ModelHandle;
-use crate::ort_runtime::{SessionTuning, tuned_session};
 
 /// Feature-pyramid strides SCRFD-500M predicts at.
 const STRIDES: [u32; 3] = [8, 16, 32];
@@ -75,14 +73,6 @@ impl std::fmt::Debug for OrtScrfdDetector {
 }
 
 impl OrtScrfdDetector {
-    /// Load on the default tuning. The caller is expected to have already run
-    /// [`crate::ModelStore::ensure`]; [`crate::load_face_detector`] takes an
-    /// explicit provider and thread budget.
-    pub fn load(handle: &ModelHandle, config: ScrfdConfig) -> Result<Self, CvError> {
-        let (session, _provider) = tuned_session(&handle.path, &SessionTuning::default())?;
-        Self::from_session(session, config)
-    }
-
     pub(crate) fn from_session(session: Session, config: ScrfdConfig) -> Result<Self, CvError> {
         if config.input_size == 0 || !config.input_size.is_multiple_of(32) {
             return Err(CvError::Scheduler(format!(

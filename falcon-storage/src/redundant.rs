@@ -116,10 +116,6 @@ impl Storage for RedundantStorage {
         }
     }
 
-    // `last_err` is updated on each failure; only the final iteration's
-    // value is actually read in the AllBackendsFailed message, but the
-    // intermediate writes still document intent on each failed attempt.
-    #[allow(unused_assignments)]
     #[instrument(skip(self, body), fields(key = %key))]
     async fn put(
         &self,
@@ -129,7 +125,6 @@ impl Storage for RedundantStorage {
     ) -> Result<(), StorageError> {
         let started = Instant::now();
         let mut tried = Vec::<String>::new();
-        let mut last_err: Option<StorageError> = None;
         let primary_name = self.inner.primary.name().to_string();
         let put_result = try_put(
             self.inner.primary.as_ref(),
@@ -140,7 +135,7 @@ impl Storage for RedundantStorage {
             started,
         )
         .await;
-        match put_result {
+        let mut last_err = match put_result {
             Ok(()) => {
                 counter!("falcon_storage_put_total", "backend" => primary_name.clone(), "result" => "ok")
                     .increment(1);
@@ -160,9 +155,9 @@ impl Storage for RedundantStorage {
                 counter!("falcon_storage_put_total", "backend" => primary_name.clone(), "result" => "err")
                     .increment(1);
                 tried.push(primary_name);
-                last_err = Some(e);
+                e
             }
-        }
+        };
 
         for fallback in &self.inner.fallbacks {
             if started.elapsed() >= self.inner.budget {
@@ -207,7 +202,7 @@ impl Storage for RedundantStorage {
                     counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "err")
                         .increment(1);
                     tried.push(backend_name);
-                    last_err = Some(e);
+                    last_err = e;
                 }
             }
         }
@@ -215,7 +210,7 @@ impl Storage for RedundantStorage {
         Err(StorageError::AllBackendsFailed {
             key: key.as_str().to_string(),
             tried,
-            last: last_err.map_or_else(|| "unknown".to_string(), |e| e.to_string()),
+            last: last_err.to_string(),
         })
     }
 

@@ -27,17 +27,6 @@ pub enum RecordingMode {
     Continuous,
 }
 
-impl RecordingMode {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Events => "events",
-            Self::Motion => "motion",
-            Self::Continuous => "continuous",
-        }
-    }
-}
-
 /// A time of day to the minute, written `HH:MM`; `24:00` is the end of the
 /// day and is legal only as a window's `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

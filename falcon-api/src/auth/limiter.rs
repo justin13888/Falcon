@@ -59,7 +59,8 @@ impl LoginLimiter {
 
     /// `Err(retry_after)` when any of `keys` is locked out at `now`: the
     /// time until its oldest counted failure leaves the window.
-    pub fn check(&self, keys: &[LimitKey], now: Instant) -> Result<(), Duration> {
+    #[cfg(test)]
+    fn check(&self, keys: &[LimitKey], now: Instant) -> Result<(), Duration> {
         self.locked_out(&mut self.failures.lock(), keys, now)
     }
 
@@ -90,8 +91,9 @@ impl LoginLimiter {
         }
     }
 
-    /// Count one failure against each of `keys`.
-    pub fn record_failure(&self, keys: &[LimitKey], now: Instant) {
+    /// Count one failure against each of `keys`, as a refused attempt does.
+    #[cfg(test)]
+    fn record_failure(&self, keys: &[LimitKey], now: Instant) {
         self.record(&mut self.failures.lock(), keys, now);
     }
 

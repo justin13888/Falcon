@@ -25,6 +25,6 @@ pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
 pub use replication::{DbOutbox, ReplicaTarget, Replicator};
 pub use retention::{
     CameraRecordingPolicies, EvictionConfig, RecordingPolicies, RetentionConfig, RetentionSweeper,
-    StaticPolicies, SweepReport,
+    SweepReport,
 };
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};

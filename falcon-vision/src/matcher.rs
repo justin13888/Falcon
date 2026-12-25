@@ -65,11 +65,6 @@ impl CosineFaceMatcher {
             index: Arc::new(ArcSwap::from_pointee(Vec::new())),
         }
     }
-
-    #[must_use]
-    pub fn current_size(&self) -> usize {
-        self.index.load().len()
-    }
 }
 
 #[async_trait]

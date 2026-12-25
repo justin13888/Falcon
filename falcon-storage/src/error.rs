@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use falcon_core::ConfigError;
-
 use crate::identity::StoreMismatch;
 
 /// Errors returned by [`crate::Storage`] implementations.
@@ -65,9 +63,6 @@ pub enum StorageError {
 
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
-
-    #[error("configuration error: {0}")]
-    Config(#[from] ConfigError),
 }
 
 /// Errors raised by encryption / decryption.

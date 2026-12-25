@@ -26,15 +26,6 @@ async fn always_record_returns_record() {
     assert_eq!(g.decide(&frame(10)).await.unwrap(), MotionDecision::Record);
 }
 
-#[tokio::test]
-async fn payload_delta_skips_steady_state() {
-    let g = PayloadDeltaGate::new(50);
-    // first frame seeds; second is the same size -> skip
-    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Record); // first vs 0 -> 100 delta
-    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Skip);
-    assert_eq!(g.decide(&frame(200)).await.unwrap(), MotionDecision::Record); // 100 delta
-}
-
 // ---------------------------------------------------------------------------
 // LumaDeltaGate
 // ---------------------------------------------------------------------------

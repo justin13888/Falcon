@@ -60,11 +60,6 @@ impl HealthSignal {
     }
 
     #[must_use]
-    pub fn component(&self) -> &str {
-        &self.component
-    }
-
-    #[must_use]
     pub fn is_degraded(&self) -> bool {
         !self.causes().is_empty()
     }

@@ -56,8 +56,7 @@ async fn discovery_then_rsa_token_round_trips() {
     let user = verifier.verify(&token).await.expect("valid RSA token");
     assert_eq!(user.sub, "alice");
     assert_eq!(user.email.as_deref(), Some("alice@example.com"));
-    assert!(user.has_role("admin"));
-    assert!(user.has_role("viewer"));
+    assert_eq!(user.roles, ["admin", "viewer"]);
 }
 
 #[tokio::test]
