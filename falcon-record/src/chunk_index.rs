@@ -178,13 +178,13 @@ mod tests {
 
     use super::*;
 
-    const KEY: &str = "cameras/c/segments/recording-r/chunk-00000000.chunk";
-
     /// A sealed chunk whose fragments have these lengths, in milliseconds
     /// and bytes, each after that many bytes no row names, as the server
     /// that recorded it has it.
     fn recorded(fragments: &[(u32, u64, u64)]) -> ChunkFootage {
         let (camera_id, recording_id) = (CameraId::new(), RecordingId::new());
+        let dir = format!("cameras/{camera_id}/segments/recording-{recording_id}");
+        let storage_key = format!("{dir}/chunk-00000000.chunk");
         let start = Timestamp::from_second(1_800_000_000).unwrap();
         let (mut at, mut offset) = (start, 0);
         let mut segments = Vec::new();
@@ -199,7 +199,7 @@ mod tests {
                 started_at: at,
                 duration_seconds,
                 size_bytes: size,
-                storage_key: KEY.into(),
+                storage_key: storage_key.clone(),
                 byte_offset: offset,
                 content_type: "video/iso.segment".into(),
                 is_keyframe_aligned: sequence % 2 == 0,
@@ -214,10 +214,10 @@ mod tests {
                 started_at: start,
                 ended_at: Some(at),
                 status: RecordingStatus::Failed,
-                init_storage_key: Some("cameras/c/init.m4s".into()),
+                init_storage_key: Some(format!("{dir}/init.m4s")),
             },
             chunk: Chunk {
-                storage_key: KEY.into(),
+                storage_key,
                 recording_id,
                 camera_id,
                 started_at: start,
@@ -233,8 +233,57 @@ mod tests {
 
     fn read_back(footage: &ChunkFootage, size: u64) -> Result<ChunkFootage, IndexError> {
         let index = encode(footage).unwrap().unwrap();
-        let key = StorageKey::new(KEY).unwrap();
+        let key = StorageKey::new(&*footage.chunk.storage_key).unwrap();
         footage_of_index(&key, footage.chunk.camera_id, size, &index)
+    }
+
+    /// The index of `footage` after `alter` is refused as contradicting the
+    /// chunk it is in.
+    fn refused(footage: &ChunkFootage, alter: impl FnOnce(&mut ChunkFootage)) {
+        let mut altered = footage.clone();
+        alter(&mut altered);
+        let index = encode(&altered).unwrap().unwrap();
+        let chunk = &footage.chunk;
+        let key = StorageKey::new(&*chunk.storage_key).unwrap();
+        let read = footage_of_index(&key, chunk.camera_id, chunk.size_bytes, &index);
+        assert_matches!(read, Err(IndexError::Contradicts(_)), "{altered:?}");
+    }
+
+    /// The chunk's name says whose it is. An index that names another
+    /// recording or camera, or an init segment that is not its recording's,
+    /// would have the database play one for the other, or hold a key no
+    /// store takes, which every later restore stops at.
+    #[test]
+    fn an_index_that_names_what_its_chunk_does_not_is_refused() {
+        let footage = recorded(&[(2000, 10, 0), (2000, 20, 0)]);
+        refused(&footage, |f| f.recording.id = RecordingId::new());
+        refused(&footage, |f| f.chunk.camera_id = CameraId::new());
+        let own = footage.recording.init_storage_key.clone().unwrap();
+        let other = recorded(&[(2000, 10, 0)]).recording.init_storage_key;
+        for init in [
+            String::new(),
+            format!("/{own}"),
+            format!("{own}\0"),
+            own.replace("/init", "/../init"),
+            own.replace("init.m4s", "chunk-00000000.chunk"),
+            own.replace("cameras/", "stills/"),
+            other.unwrap(),
+        ] {
+            refused(&footage, |f| f.recording.init_storage_key = Some(init));
+        }
+        let mut none = footage;
+        none.recording.init_storage_key = None;
+        assert_eq!(read_back(&none, none.chunk.size_bytes).unwrap(), none);
+    }
+
+    /// A value no recorder writes could not be stored, or not be played.
+    #[test]
+    fn an_index_with_values_no_recorder_writes_is_refused() {
+        let footage = recorded(&[(2000, 10, 0), (2000, 20, 0)]);
+        refused(&footage, |f| f.segments[1].duration_seconds = -1.0);
+        refused(&footage, |f| f.segments[1].duration_seconds = 1e300);
+        refused(&footage, |f| f.segments[1].content_type = "video\0".into());
+        refused(&footage, |f| f.segments[1].sequence = u64::MAX);
     }
 
     proptest! {
@@ -273,7 +322,7 @@ mod tests {
         twice.segments[1].sequence = twice.segments[0].sequence;
         assert_matches!(read_back(&twice, 100), Err(IndexError::Contradicts(_)));
         let index = encode(&footage).unwrap().unwrap();
-        let key = StorageKey::new(KEY).unwrap();
+        let key = StorageKey::new(&*footage.chunk.storage_key).unwrap();
         assert_matches!(
             footage_of_index(&key, CameraId::new(), 100, &index),
             Err(IndexError::Contradicts(_))

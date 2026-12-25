@@ -1094,6 +1094,69 @@ async fn verification_refuses_the_indexes_a_restore_would() {
     assert!(judged(&restored), "{:#?}", restored.lines);
 }
 
+/// Without encryption anyone who can write to the replica can write an
+/// index. One that names another recording, another camera or an init key no
+/// store takes costs its own chunk: the restore reports it and brings back
+/// the rest, and so does the next one.
+#[tokio::test]
+async fn an_altered_index_costs_only_its_own_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.storage.encryption.enabled = false;
+    let server = Server::start(&cfg).await;
+    server.snapshot().await;
+    let [recording, camera, absolute, theirs, sound] = [
+        server.record().await,
+        server.record().await,
+        server.record().await,
+        server.record().await,
+        server.record().await,
+    ];
+    let own = server.camera.to_string();
+    let row = server.repos.chunks.get(&recording).await.unwrap().unwrap();
+    server.replicate_and_stop().await;
+    let stranger = CameraId::new().to_string();
+    let field = |name: &str, value: &str| format!(r#""{name}":"{value}"#);
+    let change = |chunk: &str, name: &str, from: &str, to: &str| {
+        alter(dir.path(), chunk, &field(name, from), &field(name, to));
+    };
+    let unheard = falcon_core::RecordingId::new().to_string();
+    let named = row.recording_id.to_string();
+    change(&recording, "recording", &named, &unheard);
+    change(&camera, "camera", &own, &stranger);
+    change(&absolute, "init_key", "cameras/", "/ameras/");
+    let init = |camera: &str| format!("cameras/{camera}/");
+    change(&theirs, "init_key", &init(&own), &init(&stranger));
+
+    let altered = [&recording, &camera, &absolute, &theirs];
+    let judged = |report: &Report| {
+        let named = |key: &str| report.lines.iter().any(|line| line.contains(key));
+        assert!(!report.complete);
+        assert!(altered.iter().all(|key| named(key)), "{:#?}", report.lines);
+        assert!(!named(&sound), "{:#?}", report.lines);
+    };
+    judged(&verify(&cfg, true).await);
+    lose_the_server(dir.path());
+    judged(&restore(&cfg, RestoreArgs::default()).await.unwrap());
+    judged(&restore(&cfg, footage_only()).await.unwrap());
+
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&sound).await, PLAYED);
+    for chunk in altered {
+        assert_eq!(server.repos.chunks.get(chunk).await.unwrap(), None);
+    }
+    let unheard = unheard.parse().unwrap();
+    let recordings = &server.repos.recordings;
+    assert_eq!(recordings.get(unheard).await.unwrap(), None);
+    drop(server);
+    // Once the replica has no altered index, nothing is left of them.
+    for chunk in altered {
+        std::fs::remove_file(dir.path().join("replica").join(chunk)).unwrap();
+    }
+    let report = restore(&cfg, footage_only()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+}
+
 /// What was read from one replica is owed to the others, which may never
 /// have got it.
 #[tokio::test]
