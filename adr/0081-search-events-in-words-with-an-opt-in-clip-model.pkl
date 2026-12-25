@@ -26,7 +26,7 @@ consequences {
   "Only events are found, by the one thumbnail each has. What the detector did not see, or a camera without detection, cannot be searched."
   "A result is only more alike than the next one. There is always a nearest picture, so the score is no proof that anything matches, and the API says so."
   "How well surveillance pictures are found is not measured. The models have the biases their card describes, and results are for a person to look at, never for an alert."
-  "While search is on both models stay loaded, about 600 MB of memory."
+  "While search is on both models stay loaded. Loading and running them took 800 MB of memory at most."
   "A search reads 2 KB per event, so it slows as events grow: 100000 events are 200 MB. An index is worth adding when somebody has that many."
   "Turning search off keeps the embeddings until their thumbnails go. A model missing at startup leaves search off with a warning, and a wrong digest stops the start, as for the other models."
 }
