@@ -27,6 +27,7 @@ use super::remux::tests::{
 };
 use super::*;
 use crate::test_helpers::{insert_camera, media};
+use falcon_core::ClipBody;
 
 /// Footage stored as the recorder stores it: fragments appended to chunks
 /// of `per_chunk`, indexed, sealed. Fragment `i` starts `2 s × i` after

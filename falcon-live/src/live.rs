@@ -14,6 +14,7 @@ mod playlist;
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use jiff::Timestamp;
 use demand::Demand;
 pub use muxer::{LiveFeed, LiveMuxer, live_stream};
 pub use playlist::Reload;
+use window::{Epoch, LivePart, LiveSegment, State};
 
 /// Complete segments a playlist lists: twice the three target durations a
 /// plain HLS player starts behind the live edge.
@@ -89,106 +91,6 @@ pub struct LiveConfig {
     pub part: Option<Duration>,
     /// Mux only while someone watches, rather than always.
     pub on_demand: bool,
-}
-
-/// One initialization of the stream's decoder. A new one starts whenever
-/// timestamps restart or the codec configuration changes.
-struct Epoch {
-    id: u64,
-    init: Bytes,
-}
-
-struct LivePart {
-    bytes: Bytes,
-    duration: Duration,
-    /// Begins with a keyframe.
-    independent: bool,
-}
-
-struct LiveSegment {
-    /// Media sequence number.
-    msn: u64,
-    epoch: Arc<Epoch>,
-    /// How many decoder changes came before this segment
-    /// (`EXT-X-DISCONTINUITY-SEQUENCE`).
-    discontinuities: u64,
-    started_at: Timestamp,
-    independent: bool,
-    parts: Vec<LivePart>,
-    /// Set once the segment is complete.
-    duration: Option<Duration>,
-}
-
-impl LiveSegment {
-    fn bytes(&self) -> usize {
-        self.parts.iter().map(|p| p.bytes.len()).sum()
-    }
-}
-
-struct State {
-    /// The decoder configuration new segments use; `None` until the stream
-    /// starts, and after it went idle.
-    epoch: Option<Arc<Epoch>>,
-    /// Oldest first. Only the last may be incomplete.
-    segments: VecDeque<LiveSegment>,
-    next_msn: u64,
-    next_epoch: u64,
-    /// The epoch of the newest segment ever opened.
-    last_epoch: Option<u64>,
-    discontinuities: u64,
-    /// `EXT-X-TARGETDURATION`: the cut target, raised for good by a longer
-    /// segment.
-    target_seconds: u64,
-}
-
-impl State {
-    fn segment(&self, msn: u64) -> Option<&LiveSegment> {
-        self.segments.iter().rev().find(|s| s.msn == msn)
-    }
-
-    fn open(&self) -> Option<&LiveSegment> {
-        self.segments.back().filter(|s| s.duration.is_none())
-    }
-
-    /// The next part to be cut, as `(msn, index)`.
-    fn next_part(&self) -> (u64, usize) {
-        self.open()
-            .map_or((self.next_msn, 0), |s| (s.msn, s.parts.len()))
-    }
-
-    /// Complete the open segment, if there is one, at `duration`, or at that
-    /// of the parts it has.
-    fn complete(&mut self, duration: Option<Duration>) {
-        let Some(open) = self.segments.back_mut().filter(|s| s.duration.is_none()) else {
-            return;
-        };
-        let duration = duration.unwrap_or_else(|| open.parts.iter().map(|p| p.duration).sum());
-        open.duration = Some(duration);
-        // RFC 8216 §4.4.3.1 compares the rounded duration.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let rounded = duration.as_secs_f64().round() as u64;
-        self.target_seconds = self.target_seconds.max(rounded);
-    }
-
-    fn evict(&mut self) {
-        let mut bytes: usize = self.segments.iter().map(LiveSegment::bytes).sum();
-        loop {
-            let complete = self
-                .segments
-                .iter()
-                .filter(|s| s.duration.is_some())
-                .count();
-            let over = complete > RETAINED_SEGMENTS
-                || (bytes > MAX_STREAM_BYTES && complete > MIN_SEGMENTS);
-            if !over {
-                break;
-            }
-            let Some(gone) = self.segments.pop_front() else {
-                break;
-            };
-            bytes -= gone.bytes();
-        }
-    }
 }
 
 /// One camera stream's live edge.
