@@ -9,8 +9,8 @@ use axum::extract::Request;
 use axum::response::{IntoResponse as _, Response};
 use eyre::Context as _;
 use falcon_api::{
-    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
-    OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, SnapshotSource,
+    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, EventSearcher,
+    JournalFeed, OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, SnapshotSource,
     StorageDisks, StreamKey, TokenVerifier, cors_layer, ops_router, readiness_probe,
     require_stream_access, resolve_client_ip, run_journal_writer, tail_journal, track_http_metrics,
     with_api,
@@ -228,6 +228,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) camera_stats: CameraStats,
     pub(super) stills: Arc<dyn StillStore>,
     pub(super) snapshots: Arc<dyn SnapshotSource>,
+    pub(super) event_search: Option<Arc<dyn EventSearcher>>,
     pub(super) disks: Option<StorageDisks>,
     /// The generation's scope: open event streams end when it does.
     pub(super) shutdown: &'a GracefulShutdown,
@@ -296,6 +297,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         camera_stats,
         stills,
         snapshots,
+        event_search,
         disks,
         shutdown,
     } = parts;
@@ -332,6 +334,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         camera_stats,
         stills,
         snapshots,
+        event_search,
         disks,
         // Ends open event streams when the generation ends, so neither a
         // settings change nor the listener's graceful drain is held by a

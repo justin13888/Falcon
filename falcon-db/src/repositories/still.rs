@@ -98,6 +98,7 @@ macro_rules! select {
         )
     };
 }
+pub(super) use select;
 
 /// Whether an active hold pins the still `s`, as SQL. A held item's own
 /// stills are pinned by name too: a frame's time and the item's may differ
@@ -317,7 +318,7 @@ fn invalid(what: &str, e: impl std::fmt::Display) -> DbError {
     }
 }
 
-fn row_to_still(row: &impl DbRow) -> Result<StillRow, DbError> {
+pub(super) fn row_to_still(row: &impl DbRow) -> Result<StillRow, DbError> {
     let uuid = |column: &str, text: &str| Uuid::parse_str(text).map_err(|e| invalid(column, e));
     let pixels = |column: &str| -> Result<u32, DbError> {
         u32::try_from(row.column::<i64>(column)?).map_err(|e| invalid(column, e))

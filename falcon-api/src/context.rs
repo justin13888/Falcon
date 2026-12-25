@@ -10,7 +10,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    AlertNotifier, CameraId, CameraStats, ClipExporter, FaceMemory, RuntimeSettings, StillStore,
+    AlertNotifier, CameraId, CameraStats, ClipExporter, FaceMemory, PortError, RuntimeSettings,
+    StillRow, StillStore,
 };
 use falcon_db::Repositories;
 use falcon_storage::{CredentialSealer, DiskMonitor};
@@ -125,6 +126,34 @@ impl SnapshotSource for NoopCameraLifecycle {
     }
 }
 
+/// What to look for in the thumbnails of events (adr/0081).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventQuery {
+    pub text: String,
+    /// Only these cameras'; `None` is every camera's.
+    pub cameras: Option<Vec<CameraId>>,
+    /// Only thumbnails taken at or after this instant.
+    pub since: Option<Timestamp>,
+    /// Only thumbnails taken before this instant.
+    pub until: Option<Timestamp>,
+    /// Most matches to return.
+    pub limit: u32,
+}
+
+/// A thumbnail, and its similarity to the text from -1 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventMatch {
+    pub score: f32,
+    pub still: StillRow,
+}
+
+/// Finds events by what their thumbnails show (adr/0081).
+#[async_trait]
+pub trait EventSearcher: Send + Sync {
+    /// The thumbnails nearest to the text, best first.
+    async fn search(&self, query: &EventQuery) -> Result<Vec<EventMatch>, PortError>;
+}
+
 /// The disks footage is stored on.
 #[derive(Debug, Clone)]
 pub struct StorageDisks {
@@ -172,6 +201,9 @@ pub struct ApiContext {
     pub stills: Arc<dyn StillStore>,
     /// Makes snapshots of the main streams of running cameras.
     pub snapshots: Arc<dyn SnapshotSource>,
+    /// Searches events in words. `None` while search is off or one of its
+    /// models is missing.
+    pub event_search: Option<Arc<dyn EventSearcher>>,
     /// `None` when no storage backend is a filesystem.
     pub disks: Option<StorageDisks>,
     /// Cancelled at shutdown; ends every open event stream so the host's

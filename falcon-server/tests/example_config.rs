@@ -197,6 +197,15 @@ reader_model_sha256 = "000000000000000000000000000000000000000000000000000000000
 min_confidence = 0.9
 match_frames = 3
 
+[search]
+enabled = true
+image_model_path = "models/clip-image.onnx"
+image_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+text_model_path = "models/clip-text.onnx"
+text_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+vocabulary_path = "models/clip-vocabulary.txt"
+vocabulary_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
 [audio]
 enabled = true
 model_path = "models/yamnet.onnx"

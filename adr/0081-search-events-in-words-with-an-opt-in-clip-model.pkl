@@ -1,0 +1,69 @@
+amends "Adr.pkl"
+
+id = 81
+title = "Search events in words with an opt-in CLIP model"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Review search (ADR 0069) finds events by the labels the detector knows. \"A person with a red umbrella\" is not one of them."
+  "CLIP maps pictures and text into one space, where a picture lies near the text that describes it. Every review item already has a thumbnail of its best object (ADR 0065)."
+  "Analysis runs on the CPU (ADR 0011), and the pair of CLIP models takes about 300 MB of disk."
+  "OpenAI's model card limits CLIP to English and calls surveillance out of scope for want of testing. The license, MIT, does not restrict it."
+}
+decision {
+  "`search.enabled`, off by default, embeds the thumbnail of each review item and answers `GET /api/search`, which ranks thumbnails by how alike they are to a text."
+  "The model is OpenAI's CLIP ViT-B/32 in FP16, exported to ONNX by Xenova: `clip-image` (176 MB), `clip-text` (127 MB) and `clip-vocabulary`, pinned by commit in the manifest. They are not bundled and are fetched by name."
+  "It is held to OpenAI's own weights, not to search relevance: Falcon's embeddings of drawn pictures and sample texts have a cosine similarity of at least 0.999 to reference embeddings made in PyTorch, and its tokens are the same."
+  "A thumbnail is padded to a square with CLIP's mean colour before it is scaled to 224 pixels. The usual centre crop would cut the head and feet off a standing person."
+  "The text is split by a byte-pair encoder in `falcon-vision`, tested against the reference tokenizer. Words past CLIP's 77 tokens are ignored."
+  "One worker embeds what has no embedding by the current model, newest first, so events from before search was turned on are found too. It runs one thread and rests three times as long as each took: at most a quarter of a core."
+  "With several servers on one database the leader embeds for all of them. Any of them answers a search."
+  "An embedding is a row in `still_embeddings`, deleted with its thumbnail by the database. It is sealed under the camera's data key whenever the thumbnail is, because a picture's content can be recovered from it."
+  "Each row names the image model's SHA-256. Another model's embeddings are never compared, and are replaced as the worker reaches them."
+  "A search compares the text with every embedding of the cameras the caller may view, within the time asked for, on either database."
+}
+consequences {
+  "Only events are found, by the one thumbnail each has. What the detector did not see, or a camera without detection, cannot be searched."
+  "A result is only more alike than the next one. There is always a nearest picture, so the score is no proof that anything matches, and the API says so."
+  "How well surveillance pictures are found is not measured. The models have the biases their card describes, and results are for a person to look at, never for an alert."
+  "While search is on both models stay loaded. Loading and running them took 800 MB of memory at most."
+  "A search reads 2 KB per event, so it slows as events grow: 100000 events are 200 MB. An index is worth adding when somebody has that many."
+  "Turning search off keeps the embeddings until their thumbnails go. A model missing at startup leaves search off with a warning, and a wrong digest stops the start, as for the other models."
+}
+alternatives {
+  new {
+    option = "A multilingual model"
+    rejectedBecause =
+      "Those with an open license are several times larger, or pair a second text model with the same pictures. English covers the first use, and the model can be replaced."
+  }
+  new {
+    option = "The INT8 exports, half the size again"
+    rejectedBecause =
+      "Their embeddings are 0.79 to 0.98 alike to the reference, further apart than two different pictures' scores for one text."
+  }
+  new {
+    option = "The FP32 exports"
+    rejectedBecause = "They are twice the download for the same embeddings to five decimals."
+  }
+  new {
+    option = "A vector index: pgvector or sqlite-vec"
+    rejectedBecause =
+      "Each needs an extension the operator installs, there are two to keep alike, and neither can compare sealed embeddings."
+  }
+  new {
+    option = "Embed each thumbnail inside analysis as it is made"
+    rejectedBecause =
+      "It would slow detection, lose what a restart interrupts, and never reach events from before search was on."
+  }
+  new {
+    option = "Take the `tokenizers` crate"
+    rejectedBecause =
+      "It is a large dependency, with C code by default, for one fixed vocabulary, and splitting text by it is about a hundred lines (ADR 0031)."
+  }
+  new {
+    option = "Bundle the models in the image"
+    rejectedBecause = "It would add 300 MB to every install for something that is off by default."
+  }
+}
+issues { 63 }
+tags { "vision"; "database"; "api"; "models" }

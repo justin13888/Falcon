@@ -541,3 +541,18 @@ async fn without_a_master_key_nothing_seals() {
         Err(EncryptionError::KeyVault(_))
     );
 }
+
+proptest! {
+    /// Whatever is sealed is told from the pictures stored in the clear.
+    #[test]
+    fn a_sealed_payload_is_told_from_a_picture(
+        body in prop::collection::vec(any::<u8>(), 0..300),
+    ) {
+        let env = envelope(1, &Arc::new(MemoryDekStore::default()));
+        let sealed = block_on(env.seal(KeyScope::System, &body, b"key")).unwrap();
+        prop_assert!(Envelope::is_sealed(&sealed));
+        prop_assert!(!Envelope::is_sealed(&sealed[..ENVELOPE_OVERHEAD - 1]));
+        let jpeg = [&[0xFF, 0xD8, 0xFF], body.as_slice()].concat();
+        prop_assert!(!Envelope::is_sealed(&jpeg));
+    }
+}

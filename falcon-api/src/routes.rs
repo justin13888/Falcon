@@ -19,6 +19,7 @@ mod holds;
 mod me;
 mod recordings;
 mod review;
+mod search;
 mod settings;
 mod stills;
 mod stream;
@@ -236,7 +237,8 @@ pub(crate) fn router() -> ApiRouter {
                     faces::unassigned::delete_unassigned_face,
                     faces::unassigned::assign_faces,
                 ])
-                .mount(kynos::routes![cameras::check_camera]),
+                .mount(kynos::routes![cameras::check_camera])
+                .mount(kynos::routes![search::search_events]),
         )
         .mount(kynos::routes![system::version])
 }

@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use falcon_core::{DetectionConfig, FaceConfig, PlateConfig};
+use falcon_core::{DetectionConfig, FaceConfig, PlateConfig, SearchConfig};
 use proptest::prelude::*;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -148,11 +148,15 @@ fn the_default_model_paths_are_pinned_files() {
     let plates = PlateConfig::default();
     assert_eq!(plates.detector_model_path, installed("plate-detector"));
     assert_eq!(plates.reader_model_path, installed("plate-reader"));
+    let search = SearchConfig::default();
+    assert_eq!(search.image_model_path, installed("clip-image"));
+    assert_eq!(search.text_model_path, installed("clip-text"));
+    assert_eq!(search.vocabulary_path, installed("clip-vocabulary"));
 }
 
 /// Only models whose license lets Falcon redistribute them are bundled, and
-/// plates are only read by such models, though they are not bundled
-/// (adr/0080).
+/// plates are only read and events only searched by such models, though they
+/// are not bundled (adr/0080, adr/0081).
 #[test]
 fn only_agpl_compatible_models_are_bundled() {
     let manifest = Manifest::parse(EMBEDDED_MANIFEST).unwrap();
@@ -160,13 +164,15 @@ fn only_agpl_compatible_models_are_bundled() {
         let redistributable = ["AGPL-3.0", "MIT"]
             .iter()
             .any(|l| model.license.starts_with(l));
-        let plates = model.name.starts_with("plate-");
+        let opt_in = ["plate-", "clip-"]
+            .iter()
+            .any(|p| model.name.starts_with(p));
         assert!(
-            redistributable || !(model.bundled || plates),
+            redistributable || !(model.bundled || opt_in),
             "{}",
             model.name
         );
-        assert!(!(plates && model.bundled), "{}", model.name);
+        assert!(!(opt_in && model.bundled), "{}", model.name);
     }
 }
 

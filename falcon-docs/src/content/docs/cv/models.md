@@ -56,6 +56,9 @@ Each model has a path key and an optional SHA-256 key (all under
 | Face embedder | `face.embedder_model_path` (`models/arcface-mbf.onnx`) | `face.embedder_model_sha256` | `config.rs` `FaceConfig` |
 | Plate detector | `plates.detector_model_path` (`models/plate-detector.onnx`) | `plates.detector_model_sha256` | `config.rs` `PlateConfig` |
 | Plate reader | `plates.reader_model_path` (`models/plate-reader.onnx`) | `plates.reader_model_sha256` | `config.rs` `PlateConfig` |
+| Event search, pictures | `search.image_model_path` (`models/clip-image.onnx`) | `search.image_model_sha256` | `config/search.rs` `SearchConfig` |
+| Event search, text | `search.text_model_path` (`models/clip-text.onnx`) | `search.text_model_sha256` | `config/search.rs` `SearchConfig` |
+| Event search, vocabulary | `search.vocabulary_path` (`models/clip-vocabulary.txt`) | `search.vocabulary_sha256` | `config/search.rs` `SearchConfig` |
 
 All SHA-256 keys default to `None` (verification skipped — see D1).
 
@@ -73,6 +76,9 @@ zip member and the zip's size when the source is an archive).
 | `arcface-mbf` | `arcface-mbf.onnx` | InsightFace v0.7 `buffalo_sc.zip` `w600k_mbf.onnx` | non-commercial research | no |
 | `plate-detector` | `plate-detector.onnx` | open-image-models `yolo-v9-t-256-license-plates-end2end.onnx` | MIT | no: plates are off by default |
 | `plate-reader` | `plate-reader.onnx` | fast-plate-ocr `cct_xs_v2_global.onnx` | MIT | no: plates are off by default |
+| `clip-image` | `clip-image.onnx` | Xenova `clip-vit-base-patch32` `vision_model_fp16.onnx` | MIT | no: search is off by default |
+| `clip-text` | `clip-text.onnx` | the same export's `text_model_fp16.onnx` | MIT | no: search is off by default |
+| `clip-vocabulary` | `clip-vocabulary.txt` | the same export's `merges.txt` | MIT | no: search is off by default |
 
 How often the plate models are right, and on what they were measured, is in
 [ADR 0080](/developer/decisions/0080-read-licence-plates-on-tracked-vehicles-stored/).

@@ -30,9 +30,11 @@ use crate::ids::CameraId;
 use crate::recording::{RecordingSettings, validate_recording_settings};
 
 mod cluster;
+mod search;
 mod settings;
 
 pub use cluster::ClusterConfig;
+pub use search::SearchConfig;
 pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
 
 /// The bootstrap configuration (adr/0046): what the process needs before
@@ -64,8 +66,15 @@ pub struct FalconConfig {
 
 /// Top-level keys that moved into the database (adr/0046). Named in the
 /// bootstrap file or a `FALCON_*` variable, each is a pointed load error.
-pub const MOVED_TO_DATABASE: &[&str] =
-    &["ingest", "detection", "face", "plates", "audio", "cameras"];
+pub const MOVED_TO_DATABASE: &[&str] = &[
+    "ingest",
+    "detection",
+    "face",
+    "plates",
+    "search",
+    "audio",
+    "cameras",
+];
 
 /// The first [`MOVED_TO_DATABASE`] key a layer sets, in any profile.
 fn moved_section(data: &FigmentData) -> Option<&'static str> {
@@ -217,6 +226,8 @@ pub struct ConfigImport {
     #[serde(default)]
     pub plates: Option<PlateConfig>,
     #[serde(default)]
+    pub search: Option<SearchConfig>,
+    #[serde(default)]
     pub audio: Option<AudioConfig>,
     /// Keyed by a label that only names the camera in errors; the camera's
     /// `id` is its identity.
@@ -282,6 +293,9 @@ impl ConfigImport {
         if let Some(plates) = &self.plates {
             settings.plates = plates.clone();
         }
+        if let Some(search) = &self.search {
+            settings.search = search.clone();
+        }
         if let Some(audio) = &self.audio {
             settings.audio = audio.clone();
         }
@@ -295,6 +309,7 @@ impl ConfigImport {
             || self.detection.is_some()
             || self.face.is_some()
             || self.plates.is_some()
+            || self.search.is_some()
             || self.audio.is_some()
     }
 

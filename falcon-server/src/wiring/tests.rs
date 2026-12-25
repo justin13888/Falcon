@@ -688,6 +688,78 @@ async fn plates_need_the_switch_the_vehicles_and_both_models() {
     ));
 }
 
+struct NoClip;
+
+#[async_trait::async_trait]
+impl falcon_vision::ClipEmbedder for NoClip {
+    async fn embed_image(&self, _: bytes::Bytes) -> Result<Vec<f32>, falcon_vision::CvError> {
+        Ok(vec![])
+    }
+    async fn embed_text(&self, _: &str) -> Result<Vec<f32>, falcon_vision::CvError> {
+        Ok(vec![])
+    }
+    fn model_id(&self) -> &str {
+        "none"
+    }
+}
+
+/// adr/0081: search runs only when turned on with all three files
+/// installed, and never on one whose digest differs.
+#[tokio::test]
+async fn search_needs_the_switch_and_all_three_files() {
+    let files = [(); 3].map(|()| tempfile::NamedTempFile::new().unwrap());
+    let all = falcon_core::SearchConfig {
+        enabled: true,
+        image_model_path: files[0].path().to_path_buf(),
+        text_model_path: files[1].path().to_path_buf(),
+        vocabulary_path: files[2].path().to_path_buf(),
+        ..falcon_core::SearchConfig::default()
+    };
+    let select = async |search: &falcon_core::SearchConfig| {
+        super::wire_models::select_search_with(search, |image, text, vocabulary| {
+            assert_eq!(image.path, all.image_model_path);
+            assert_eq!(text.path, all.text_model_path);
+            assert_eq!(vocabulary.path, all.vocabulary_path);
+            Ok(Arc::new(NoClip))
+        })
+        .await
+        .map(|clip| clip.is_some())
+    };
+    assert!(select(&all).await.unwrap());
+    let off = falcon_core::SearchConfig {
+        enabled: false,
+        ..all.clone()
+    };
+    assert!(!select(&off).await.unwrap());
+    for file in 0..3 {
+        let (mut absent, mut changed) = (all.clone(), all.clone());
+        let nowhere = std::path::PathBuf::from("/nonexistent/clip");
+        let digest = Some("0".repeat(64));
+        match file {
+            0 => {
+                absent.image_model_path = nowhere;
+                changed.image_model_sha256 = digest;
+            }
+            1 => {
+                absent.text_model_path = nowhere;
+                changed.text_model_sha256 = digest;
+            }
+            _ => {
+                absent.vocabulary_path = nowhere;
+                changed.vocabulary_sha256 = digest;
+            }
+        }
+        assert!(!select(&absent).await.unwrap(), "file {file} absent");
+        assert!(
+            matches!(
+                select(&changed).await,
+                Err(falcon_vision::CvError::IntegrityFailed { .. })
+            ),
+            "file {file} changed"
+        );
+    }
+}
+
 /// The face detector runs on the provider and thread budget configured for
 /// inference (adr/0012), and scores against its own threshold.
 #[tokio::test]

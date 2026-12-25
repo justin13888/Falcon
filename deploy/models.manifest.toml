@@ -72,3 +72,35 @@ license = "MIT (fast-plate-ocr)"
 bundled = false
 description = "CCT-XS v2 Latin license plate reader, the default plates.reader_model_path"
 source = { url = "https://github.com/ankandrew/fast-plate-ocr/releases/download/arg-plates/cct_xs_v2_global.onnx", sha256 = "8031afb5fdc6b4d80462c9d542f1284ebd2cfddf5dbacd62609848d7e2855f44" }
+
+# CLIP ViT-B/32 for searching events in words (adr/0081): OpenAI's weights,
+# published under the MIT license, in Xenova's ONNX export at a fixed commit.
+[[models]]
+name = "clip-image"
+file = "clip-image.onnx"
+sha256 = "35c4e0fb0aeee527dcde1693520b214a34424a786babd530f35366bad5844efd"
+size = 176080659
+license = "MIT (OpenAI CLIP)"
+bundled = false
+description = "CLIP ViT-B/32 image embedder, FP16, the default search.image_model_path"
+source = { url = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_fp16.onnx", sha256 = "35c4e0fb0aeee527dcde1693520b214a34424a786babd530f35366bad5844efd" }
+
+[[models]]
+name = "clip-text"
+file = "clip-text.onnx"
+sha256 = "df587ffbf248bf20d44fa6e16adc5ebc27ead691860e5333dbdaab5fd6bf3f6e"
+size = 127339794
+license = "MIT (OpenAI CLIP)"
+bundled = false
+description = "CLIP ViT-B/32 English text embedder, FP16, the default search.text_model_path"
+source = { url = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/text_model_fp16.onnx", sha256 = "df587ffbf248bf20d44fa6e16adc5ebc27ead691860e5333dbdaab5fd6bf3f6e" }
+
+[[models]]
+name = "clip-vocabulary"
+file = "clip-vocabulary.txt"
+sha256 = "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+size = 524619
+license = "MIT (OpenAI CLIP)"
+bundled = false
+description = "CLIP's byte-pair vocabulary, the default search.vocabulary_path"
+source = { url = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/merges.txt", sha256 = "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a" }

@@ -1468,6 +1468,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finds events by what their thumbnails show, best match first.
+         * @description Answers 503 while search is off or one of its models is missing. A new
+         *     thumbnail is found shortly after its event ends; after search is turned
+         *     on, older ones follow, newest first.
+         */
+        get: operations["search_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -2634,6 +2656,25 @@ export interface components {
              */
             match_frames: number;
         };
+        /**
+         * @description Events searched in words, by a CLIP model that embeds their thumbnails.
+         *     Off by default.
+         */
+        SearchSettings: {
+            enabled: boolean;
+            /**
+             * @description The ONNX model that embeds thumbnails. Another one embeds all of
+             *     them anew.
+             */
+            image_model_path: string;
+            image_model_sha256?: string | null;
+            /** @description The ONNX model that embeds what is searched for, of the same CLIP. */
+            text_model_path: string;
+            text_model_sha256?: string | null;
+            /** @description The text model's byte-pair vocabulary. */
+            vocabulary_path: string;
+            vocabulary_sha256?: string | null;
+        };
         /** @description Sound-event classification. Off by default. */
         AudioSettings: {
             enabled: boolean;
@@ -2684,6 +2725,7 @@ export interface components {
             detection: components["schemas"]["DetectionSettings"];
             face: components["schemas"]["FaceSettings"];
             plates: components["schemas"]["PlateSettings"];
+            search: components["schemas"]["SearchSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**
@@ -2700,6 +2742,7 @@ export interface components {
             detection: components["schemas"]["DetectionSettings"];
             face: components["schemas"]["FaceSettings"];
             plates: components["schemas"]["PlateSettings"];
+            search: components["schemas"]["SearchSettings"];
             audio: components["schemas"]["AudioSettings"];
         };
         /**
@@ -3655,6 +3698,18 @@ export interface components {
             main: components["schemas"]["CheckedStream"];
             /** @description Absent when no substream was given. */
             substream?: components["schemas"]["CheckedStream"] | null;
+        };
+        /** @description A thumbnail, and how well it matches what was searched for. */
+        SearchMatch: {
+            /**
+             * Format: float
+             * @description The similarity of the picture and the text, from -1 to 1. It only
+             *     ranks one search's matches: a good match is often no higher than 0.3,
+             *     and the best one is returned even when nothing fits the text.
+             */
+            score: number;
+            /** @description The thumbnail, whose `review_item_id` names its event. */
+            still: components["schemas"]["Still"];
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -19652,6 +19707,162 @@ export interface operations {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/unprocessable";
                     });
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    search_events: {
+        parameters: {
+            query: {
+                /**
+                 * @description What the picture shows, in English, such as "a person carrying a
+                 *     parcel": 1 to 1000 characters, of which about the first 75 words
+                 *     count.
+                 */
+                query: string;
+                /** @description Only this camera's events. */
+                camera_id?: string;
+                /**
+                 * @description Only events of this camera group's members the caller may see; a
+                 *     group the caller may not see matches nothing.
+                 */
+                group_id?: string;
+                /** @description Only thumbnails taken at or after this instant. */
+                since?: string;
+                /** @description Only thumbnails taken before this instant. */
+                until?: string;
+                /** @description Matches to return: 50 when absent, at most 500. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchMatch"][];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
                 };
             };
             /** @description Internal error */

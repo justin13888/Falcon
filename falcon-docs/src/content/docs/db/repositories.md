@@ -207,6 +207,15 @@ the motion-activity series, one row per camera and 10 s bucket.
 | `series` | A range at a multiple of 10 s, aligned to the Unix epoch. Each bucket holds the maximum area and every label of the rows in it; grouped in SQL. |
 | `settle` | Judges rows no sweep has checked: marks those a sealed chunk covers, deletes those no chunk does, leaves those under an open one. |
 
+**`EmbeddingRepo`** (`repositories/embedding.rs`, migration 0032, adr/0081):
+the CLIP embeddings of thumbnails, as bytes the caller sealed or did not.
+
+| Method | Contract |
+|---|---|
+| `list_missing` | Thumbnails a model has not embedded, newest first, by keyset. |
+| `put` | Stores an embedding in place of any the still has, or that the model cannot embed it; `false` when the still is gone. |
+| `list` | One model's embeddings for a set of cameras and a stretch of time, newest first, by keyset. |
+
 **`HoldRepo`** (`repositories/hold.rs`, migration 0021, adr/0064): the
 predicate that decides what a hold pins (`held_chunk!`) lives here and is
 shared by every `ChunkRepo` query above that mentions held chunks.

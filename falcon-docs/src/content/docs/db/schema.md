@@ -593,6 +593,14 @@ adds `detection_events.plate`, the text that was read, on rows labelled
 its `segment_id` names no stored segment; a partial index lists such rows for
 the retention sweep.
 
+### Migration 0032 — thumbnail embeddings
+
+`0032_still_embeddings.sql` (adr/0081, [cv/search](../cv/search.md)) adds
+`still_embeddings`, one row per thumbnail CLIP embedded: `model` is the
+SHA-256 of the image model, and `embedding` its little-endian f32s, sealed
+under the camera's data key whenever the thumbnail is, or `NULL` for a picture
+that does not decode. A partial index walks the thumbnails newest first.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -606,6 +614,7 @@ the retention sweep.
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
+| `still_embeddings.still_id` → `stills` | `ON DELETE CASCADE` | (still delete) its embedding goes |
 | `review_item_labels`, `review_item_zones`, `user_reviews` → `review_items` | `ON DELETE CASCADE` | (nothing deletes review items) |
 | `user_reviews.user_id` → `users` | `ON DELETE CASCADE` | (user delete) that user's reviewed marks go |
 | `face_matches.review_item_id` | **no FK** (0025, plain TEXT) | (nothing deletes review items) |

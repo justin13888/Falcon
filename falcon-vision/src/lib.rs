@@ -7,6 +7,7 @@
 
 mod analysis;
 mod audio;
+mod clip;
 mod coco;
 mod decoder;
 mod deferred;
@@ -20,6 +21,7 @@ mod matcher;
 mod model_store;
 mod motion;
 mod ort_arcface;
+mod ort_clip;
 mod ort_face;
 mod ort_plate;
 mod ort_retinaface;
@@ -44,6 +46,7 @@ pub use audio::{
     AudioBatchScheduler, AudioClass, AudioClassifier, AudioStreamSpec, BatchAudioScorer,
     ClassScores, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
+pub use clip::ClipEmbedder;
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
@@ -65,6 +68,7 @@ pub use motion::{
     MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
+pub use ort_clip::OrtClip;
 pub use ort_face::{FaceDetectorFamily, load_face_detector};
 pub use ort_plate::OrtPlateReader;
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};

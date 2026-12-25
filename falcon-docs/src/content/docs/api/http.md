@@ -61,6 +61,7 @@ one `Probes`, so their probe answers are identical.
 | `/api/faces/unassigned` | main | `falcon-api/src/routes/faces/unassigned.rs` | `admin` | faces kept to enroll people from; see [cv/face](../cv/face.md) |
 | `GET /api/cameras/{id}/activity` | main | `camera_activity` | `view`; granted cameras only | how much moved and what was active over a range; see [Motion activity](#motion-activity-adr0070) |
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
+| `GET /api/search` | main | `search_events` | `view`; granted cameras only | event thumbnails that match a text, best first; see [Event search](#event-search-adr0081) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0076) |
@@ -263,6 +264,15 @@ received.
 | 503 | the camera is not running, has sent no keyframe for a minute, or ten seconds passed waiting for other snapshots: one is decoded at a time |
 
 A keyframe is decoded once; requests before the next one share its JPEG.
+
+### Event search (adr/0081)
+
+**`/api/search?query=`** ranks events by how well their thumbnails match an
+English text ([cv/search](../cv/search.md)), narrowed by `camera_id`,
+`group_id`, `since` and `until`. Each match is a `score` and a `still`, whose
+`review_item_id` names the event. The best matches come back however poor they
+are: `score` ranks within one answer and has no threshold. It answers 503
+while search is off or a model is missing.
 
 ### Motion activity (adr/0070)
 

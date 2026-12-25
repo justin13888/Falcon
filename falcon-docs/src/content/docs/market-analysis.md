@@ -40,8 +40,8 @@ What genuinely remains: there is **no hardware decode** by design
 from analysis entirely ([cv/pipeline](cv/pipeline.md) D7). **AI models are
 still unpackaged**, so a default install has inert detection. **Events carry
 no link to their footage**, so detections cannot be resolved to video.
-Object tracking, spatial detection zones and semantic search do not
-exist; LPR does, [off by default](cv/pipeline.md#licence-plates). Live latency is plain HLS, not low-latency. Email/push/SMS
+Object tracking and spatial detection zones do not exist;
+[LPR](cv/pipeline.md#licence-plates) and [semantic search](cv/search.md) do, off by default. Live latency is plain HLS, not low-latency. Email/push/SMS
 notification delivery is a **pinned boundary** Falcon will not close.
 
 Frigate is the strongest AI-first local alternative: it combines tracking,
@@ -82,7 +82,7 @@ Sources: [Frigate introduction](https://docs.frigate.video/), [Frigate restreami
 | Face recognition | RetinaFace + ArcFace + cosine identity matching | Local face recognition enrichment | Built-in/external face identification and known/unknown face workflow | TensorFlow facial-recognition plugin |
 | Face alignment | Five-point landmark alignment | Packaged enrichment workflow | Provider-managed | Plugin-dependent |
 | License-plate recognition | Opt-in (`plates.enabled = false` by default): local YOLO plate detection plus a CCT reader on tracked vehicles; one-line Latin plates, no plate lists | Local YOLO plate detection plus PaddleOCR | Built-in/external ALPR with known/bad/custom plate lists | Plugin/custom-detector dependent; not a comparable core workflow in cited docs |
-| Semantic search | None | Local Jina AI embeddings; text/image search and similarity triggers | None documented as a core feature | None documented as a core feature |
+| Semantic search | Opt-in, by API: CLIP over event thumbnails, English text | Local Jina AI embeddings; text/image search and similarity triggers | None documented as a core feature | None documented as a core feature |
 | Generative AI | None | Object descriptions and review summaries through local/remote providers | None documented as a core feature | None documented as a core feature |
 | Audio/sound event detection | Implemented, opt-in (`audio.enabled = false` by default): four-class YAMNet-derived ONNX classification (`sharp_sound`, `alarm`, `glass_break`, `speech`) with per-class debounce, persisted events, GraphQL query and subscription, and audio-triggered recording. No speech transcription designed or planned | Audio event detection over an AudioSet-derived vocabulary, plus optional speech transcription | Audio triggers can start recording and feed alert rules; no comparable classification vocabulary documented | Audio/event capabilities exist via plugins; no comparable first-party classification workflow documented |
 | Audio AI (transcription) | None | Audio event detection and optional speech transcription | Audio sensing, but no comparable transcription workflow documented | Audio/event capabilities, but no comparable transcription workflow documented |
@@ -180,8 +180,8 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
    workflow. Detections are also not zone-filtered. Delivery is planned as a
    built-in alert engine (adr/0004).
 4. **AI packaging and breadth.** Frigate is far ahead in accelerator coverage,
-   tracking, zones, semantic search, and GenAI, and its LPR does more than
-   Falcon's opt-in one. Blue Iris packages AI into
+   tracking, zones, and GenAI, and its LPR and semantic search do more than
+   Falcon's opt-in ones. Blue Iris packages AI into
    the commercial product. Shinobi provides a broad plugin ecosystem.
 5. **Capacity confidence.** Competitors publish at least minimum requirements or
    concrete sizing examples. Falcon has a benchmark harness with committed
@@ -207,7 +207,7 @@ and none of them overrides a T1 boundary.
 | 4 | Spatial detection zones and object tracking | Zones today gate *recording*, not *detections*; without tracking, an object crossing a scene emits repeated independent events. Both are what make detection events reviewable rather than noisy. |
 | 5 | Reachable camera discovery and a tested-device table with entries in it | WS-Discovery and ONVIF stream-URI resolution are implemented but reachable from nothing; the compatibility table has zero rows. Buyers evaluate on device support they can verify. |
 | 6 | Publish measured sizing, not derived targets | The harness and baselines exist; what is missing is measurement on representative hardware, including a GPU. |
-| 7 | Expand AI selectively | LPR, the more direct surveillance need, exists as an opt-in; semantic search can follow once event/clip UX is sound. |
+| 7 | Expand AI selectively | LPR and semantic search exist as opt-ins; what follows depends on event/clip UX being sound. |
 
 *Shipped since the previous revision, and struck from this table:* runtime
 camera lifecycle management (S70); historical playback, export, and the

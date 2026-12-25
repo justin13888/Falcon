@@ -70,6 +70,17 @@ reader_model_path = "/app/models/plate-reader.onnx"
 # min_confidence = 0.9     # of the character the reader is least sure of
 # match_frames = 3         # reads that must agree before a plate is stored
 
+# Searching events in words, "a person with a red umbrella", by CLIP
+# (adr/0081). OFF BY DEFAULT: both models stay in memory, up to 800 MB. It
+# reads English, and ranks thumbnails: the best match may still be a poor one.
+[search]
+enabled = false
+# Not in the image: `falcon models fetch --dir /app/models --model clip-image
+# --model clip-text --model clip-vocabulary` installs them, 300 MB together.
+image_model_path = "/app/models/clip-image.onnx"
+text_model_path = "/app/models/clip-text.onnx"
+vocabulary_path = "/app/models/clip-vocabulary.txt"
+
 # Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
 # cameras have no microphone, and audio recording is legally restricted in
 # many jurisdictions in ways video is not — opting in is a deliberate act.
