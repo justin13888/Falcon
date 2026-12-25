@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Who Falcon knows, enrolling and renaming them, and when each was seen
-  // (docs/cv/face.md). Every write is an administrator's and is audited.
+  // Who Falcon knows, enrolling and renaming them, and when each was seen.
+  // Every write is an administrator's and is audited.
   import { onMount } from "svelte";
 
   import EnrollForm from "../components/EnrollForm.svelte";

@@ -1,7 +1,7 @@
 // Entry point. Every path under /ui serves this same shell via the server's
 // SPA fallback; client-side routing lives in lib/router.ts. The one path
 // handled before the app mounts is /ui/auth/callback — the PKCE redirect
-// target, a static route no axum handler parses (api/auth.md D5).
+// target, a static route no axum handler parses.
 import { mount } from "svelte";
 
 import App from "./App.svelte";

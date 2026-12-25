@@ -1,5 +1,5 @@
-// The enrollment form of the faces screen (docs/cv/face.md "Enrollment"):
-// reads the chosen photos and posts them to `POST /api/faces/enrollments`.
+// The enrollment form of the faces screen: reads the chosen photos and posts
+// them to `POST /api/faces/enrollments`.
 import type { components } from "../api/client";
 import { apiFetch, failureMessage, type Problem } from "./auth";
 

@@ -28,8 +28,7 @@ impl CameraRegistry {
     pub(crate) async fn start(&self, cfg: &CameraConfig, revision: i64) -> Result<(), WiringError> {
         // Fallible construction first: nothing is registered until the ingest
         // exists, so an error here leaves no trace. Ingest audio demux is on
-        // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames`
-        // exists, [stream/ingest] "Audio demux").
+        // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames` exists).
         let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
         let analysed = self.deps.analysis.is_some() && cfg.detection_enabled;
         let substream = build_substream_ingest(cfg, &self.deps.ingest)?;
@@ -113,15 +112,13 @@ impl CameraRegistry {
         )
         .with_meter(meter.clone());
 
-        // Per-camera keyframe tee ([server/wiring] keyframe-tee row): every
-        // camera holds its latest keyframe for snapshots (adr/0065); a
-        // motion-mode camera's keyframes feed the decode pump, since
-        // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
-        // "Two consumers") and an unfed gate would mark no chunk as motion;
-        // an analysed camera without a substream is analysed on its
-        // main-stream keyframes (adr/0011). Backpressure from a busy pump
-        // surfaces as lag on this camera's broadcast ring, degrading
-        // `cv:keyframes:{id}`.
+        // Per-camera keyframe tee: every camera holds its latest keyframe for
+        // snapshots (adr/0065); a motion-mode camera's keyframes feed the
+        // decode pump, since `LumaDeltaGate` consumes its decoded keyframes
+        // and an unfed gate would mark no chunk as motion; an analysed camera
+        // without a substream is analysed on its main-stream keyframes
+        // (adr/0011). Backpressure from a busy pump surfaces as lag on this
+        // camera's broadcast ring, degrading `cv:keyframes:{id}`.
         let pump = self
             .deps
             .cv_keyframes
@@ -184,12 +181,9 @@ impl CameraRegistry {
                                         Some(n) => {
                                             let kf = SchedulerKeyframe {
                                                 camera_id: n.camera_id,
-                                                // Exhaustive codec mirror
-                                                // (cv/pipeline.md D1): a new
-                                                // stream codec fails to compile
-                                                // here, never silently
-                                                // misroutes past the codec
-                                                // gate (D7).
+                                                // Exhaustive codec mirror: a new stream codec fails
+                                                // to compile here, never silently misroutes past the
+                                                // codec gate.
                                                 codec: match n.codec {
                                                     VideoCodec::H264 => KeyframeCodec::H264,
                                                     VideoCodec::H265 => KeyframeCodec::H265,
@@ -219,11 +213,11 @@ impl CameraRegistry {
         }
         let supervisor = supervisor.with_keyframe_broadcaster(broadcaster);
 
-        // Audio tee ([cv/audio], [stream/recording] "Audio track"): when the
-        // audio subsystem is on, every chain's frame stream additionally
-        // fans its audio frames out to the analyzer's shared channel — a
-        // non-blocking `try_send`, so the analyzer can never backpressure
-        // recording. A camera with no audio stream produces no notices.
+        // Audio tee: when the audio subsystem is on, every chain's frame
+        // stream additionally fans its audio frames out to the analyzer's
+        // shared channel — a non-blocking `try_send`, so the analyzer can
+        // never backpressure recording. A camera with no audio stream produces
+        // no notices.
         let supervisor = match &self.deps.audio_frames {
             Some(tx) => supervisor.with_audio_tee(tx.clone()),
             None => supervisor,

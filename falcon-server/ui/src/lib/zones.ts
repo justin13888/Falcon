@@ -1,7 +1,7 @@
-// Pure logic of the zone and mask editor (ops-ui.md "Zones and masks").
-// Polygons are normalized [0, 1] with origin top-left, as the API takes them.
-// The server validates what is saved; the same first checks here only save a
-// round-trip. Unit-tested in zones.test.ts.
+// Pure logic of the zone and mask editor. Polygons are normalized [0, 1] with
+// origin top-left, as the API takes them. The server validates what is saved;
+// the same first checks here only save a round-trip. Unit-tested in
+// zones.test.ts.
 import type { components } from "../api/client";
 
 export type Point = [number, number];

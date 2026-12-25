@@ -1,7 +1,6 @@
-//! Profile and bit-depth extraction from SPS NAL units, for the
-//! compatibility report's `stream.profile` / `stream.bit_depth` fields
-//! (operations/camera-compatibility.md: parsed from the live bitstream,
-//! not from ONVIF claims).
+//! Profile and bit-depth extraction from SPS NAL units, for the compatibility
+//! report's `stream.profile` / `stream.bit_depth` fields (parsed from the live
+//! bitstream, not from ONVIF claims).
 //!
 //! H.264 parsing rides on `h264-reader` (already the ingest's NAL parser).
 //! H.265 has no equivalent crate in the tree, so the minimal prefix of the

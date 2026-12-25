@@ -65,8 +65,8 @@ impl Event {
     /// identity. Producers that write a durable row first (detection events,
     /// face matches) publish with `Event::with_identity(row.id, row.occurred_at,
     /// payload)` so a subscriber's `Event.id` is the same id the row has in the
-    /// database — letting clients correlate a live event with its row (e.g.
-    /// `acknowledgeDetection`). See [api/graphql](../../docs/api/graphql.md).
+    /// database — letting clients correlate a live event with its row, to
+    /// acknowledge it for example.
     #[must_use]
     pub fn with_identity(id: EventId, at: Timestamp, payload: EventPayload) -> Self {
         Self { id, at, payload }
@@ -113,7 +113,7 @@ pub struct FaceSeenEvent {
     pub identity_name: Option<String>,
 }
 
-/// A classified sound event ([cv/audio](../../docs/cv/audio.md)). Published
+/// A classified sound event. Published
 /// **after** the `audio_events` row insert with `Event::with_identity`, the
 /// same durable-effects-first ordering `detection_event` follows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,12 +125,12 @@ pub struct AudioEvent {
     pub confidence: f32,
 }
 
-/// Falcon's pinned sound-event taxonomy ([cv/audio](../../docs/cv/audio.md)
-/// "Class taxonomy"): four classes, stable as an API contract — they appear
-/// in `audio_events.label`, in GraphQL filters, and on the bus. The enum is
-/// canonical here (the bus payload carries it and `falcon-core` sits below
-/// every consumer); `falcon-vision` re-exports it as part of its audio surface,
-/// mirroring how `CameraState` is the one camera-lifecycle enum.
+/// Falcon's pinned sound-event taxonomy: four classes, stable as an API
+/// contract — they appear in `audio_events.label`, in API filters, and on
+/// the bus. The enum is canonical here (the bus payload carries it and
+/// `falcon-core` sits below every consumer); `falcon-vision` re-exports it as
+/// part of its audio surface, mirroring how `CameraState` is the one
+/// camera-lifecycle enum.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioClass {
@@ -141,7 +141,7 @@ pub enum AudioClass {
     /// Breaking glass, shatter.
     GlassBreak,
     /// Human speech present (presence only — no transcription, no speaker
-    /// identification; cv/audio.md D6).
+    /// identification).
     Speech,
 }
 
@@ -167,7 +167,7 @@ impl AudioClass {
     }
 
     /// Parse the pinned snake_case name; `None` for anything else (enum
-    /// validity lives in Rust, not `CHECK` constraints — db/schema.md D5).
+    /// validity lives in Rust, not `CHECK` constraints).
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {

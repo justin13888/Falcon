@@ -47,8 +47,8 @@ pub(crate) const USER_AGENT: &str = "falcon";
 /// Resolve camera credentials from a username and the env var named by
 /// `password_env`, using `lookup` to read the environment (injectable so the
 /// logic is testable without mutating process env). `Ok(None)` is anonymous; a
-/// missing password env var is a `StreamError::Ingest` (stream/ingest.md:
-/// credentials resolved at `start`, password never in config).
+/// missing password env var is a `StreamError::Ingest` (credentials resolved
+/// at `start`, password never in config).
 fn build_credentials(
     username: Option<&str>,
     password_env: Option<&str>,

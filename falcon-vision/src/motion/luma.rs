@@ -1,8 +1,6 @@
-//! Luma analysis primitives for [`super::LumaDeltaGate`]
-//! ([stream/recording](../../../docs/stream/recording.md) `LumaDeltaGate`):
-//! nearest-sampled downscale to the fixed analysis resolution, then luma
-//! conversion, per-pixel delta counting, and windowed SSIM over the changed
-//! windows.
+//! Luma analysis primitives for [`super::LumaDeltaGate`]: nearest-sampled
+//! downscale to the fixed analysis resolution, then luma conversion, per-pixel
+//! delta counting, and windowed SSIM over the changed windows.
 
 use image::DynamicImage;
 use image::imageops::FilterType;
@@ -12,7 +10,7 @@ use image::imageops::FilterType;
 const SSIM_C1: f64 = 6.5025;
 const SSIM_C2: f64 = 58.5225;
 
-/// SSIM window side ([stream/recording] `LumaDeltaGate` step 5).
+/// SSIM window side.
 const SSIM_WINDOW: u32 = 8;
 
 /// An 8-bit luma image at (or letterbox-fit inside) the fixed analysis
@@ -42,9 +40,8 @@ impl DeltaCount {
 }
 
 impl LumaFrame {
-    /// Downscale (nearest-sampled) to fit `max_w` x `max_h` preserving
-    /// aspect ratio, then convert to 8-bit luma ([stream/recording]
-    /// `LumaDeltaGate` step 1).
+    /// Downscale (nearest-sampled) to fit `max_w` x `max_h` preserving aspect
+    /// ratio, then convert to 8-bit luma.
     ///
     /// Downscale-FIRST is what makes the sink's cost contract true: nearest
     /// sampling touches one source pixel per *analysis* pixel, so the whole
@@ -107,9 +104,8 @@ impl LumaFrame {
     }
 }
 
-/// Count pixels whose absolute luma difference is `>= threshold`
-/// ([stream/recording] `LumaDeltaGate` step 2). Callers guarantee equal
-/// dimensions (`same_dimensions`).
+/// Count pixels whose absolute luma difference is `>= threshold`. Callers
+/// guarantee equal dimensions (`same_dimensions`).
 pub(super) fn pixel_delta(baseline: &LumaFrame, current: &LumaFrame, threshold: u8) -> DeltaCount {
     let changed = baseline
         .pixels
@@ -123,10 +119,9 @@ pub(super) fn pixel_delta(baseline: &LumaFrame, current: &LumaFrame, threshold: 
     }
 }
 
-/// Row-major changed-pixel flags: `true` where the absolute luma difference
-/// is `>= threshold`. One delta pass shared by every zone's count
-/// ([stream/recording] "Per-camera polygon zones" — the hot path does a
-/// bitmask test and an integer increment per zone, not a re-diff).
+/// Row-major changed-pixel flags: `true` where the absolute luma difference is
+/// `>= threshold`. One delta pass shared by every zone's count (the hot path
+/// does a bitmask test and an integer increment per zone, not a re-diff).
 pub(super) fn changed_map(baseline: &LumaFrame, current: &LumaFrame, threshold: u8) -> Vec<bool> {
     baseline
         .pixels
@@ -137,8 +132,8 @@ pub(super) fn changed_map(baseline: &LumaFrame, current: &LumaFrame, threshold: 
 }
 
 /// Mean SSIM over the full 8x8 windows that contain at least one changed
-/// pixel ([stream/recording] `LumaDeltaGate` step 5). Returns `None` when no
-/// window qualifies (then there is nothing structural to confirm).
+/// pixel. Returns `None` when no window qualifies (then there is nothing
+/// structural to confirm).
 pub(super) fn mean_ssim_changed_windows(
     baseline: &LumaFrame,
     current: &LumaFrame,
@@ -151,7 +146,7 @@ pub(super) fn mean_ssim_changed_windows(
 
 /// Mean SSIM over the full 8x8 windows containing at least one pixel that
 /// satisfies `qualifies` — the zoned generalization of
-/// [`mean_ssim_changed_windows`] ([stream/recording] step 5: "the 8x8
+/// [`mean_ssim_changed_windows`] ("the 8x8
 /// windows, restricted to the firing zones, that contain at least one
 /// changed pixel"). Returns `None` when no window qualifies.
 pub(super) fn mean_ssim_windows_matching(

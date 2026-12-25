@@ -21,9 +21,8 @@ fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
     }
 }
 
-/// Resolve the object detector per the [server/wiring] implementation-selection
-/// matrix (Object detector row). `detection.model_path` is run through
-/// [`ModelStore::ensure`] ([cv/models](../../docs/cv/models.md)), verifying
+/// Resolve the object detector.
+/// `detection.model_path` is run through [`ModelStore::ensure`], verifying
 /// `detection.model_sha256` when it is set:
 ///
 /// - **file present (and, if a hash is configured, verified)** → the production
@@ -32,7 +31,7 @@ fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
 /// - **file absent** (`CvError::ModelNotFound`) → `None` with a prominent
 ///   startup `warn!` that object detection is inert, naming the missing path;
 /// - **integrity failure** (`CvError::IntegrityFailed`) or any other error →
-///   propagated so startup aborts (fail closed, cv/models.md D2).
+///   propagated so startup aborts (fail closed).
 ///
 /// The detector keeps candidates down to the tracker's low threshold, which
 /// keeps tracks alive through weak frames (ByteTrack's second association).
@@ -79,11 +78,9 @@ pub(in crate::wiring) async fn select_object_detector(
     }
 }
 
-/// Resolve the face detector per the [server/wiring] implementation-selection
-/// matrix (Face detector row), mirroring [`select_object_detector`].
-/// `face.detector_model_path` runs through [`ModelStore::ensure`]
-/// ([cv/models](../../docs/cv/models.md)), verifying `face.detector_model_sha256`
-/// when set:
+/// Resolve the face detector, mirroring [`select_object_detector`].
+/// `face.detector_model_path` runs through [`ModelStore::ensure`], verifying
+/// `face.detector_model_sha256` when set:
 ///
 /// - **file present (and, if a hash is configured, verified)** → the production
 ///   SCRFD or RetinaFace decoder [`load_face_detector`] picks from the
@@ -93,7 +90,7 @@ pub(in crate::wiring) async fn select_object_detector(
 /// - **file absent** (`CvError::ModelNotFound`) → `None` and a prominent
 ///   startup `warn!`: faces are neither matched nor enrolled;
 /// - **integrity failure** / any other error → propagated so startup aborts
-///   (fail closed, cv/models.md D2).
+///   (fail closed).
 pub(in crate::wiring) async fn select_face_detector(
     face: &FaceConfig,
     detection: &DetectionConfig,
@@ -148,12 +145,11 @@ pub(in crate::wiring) async fn select_face_detector_with(
     }
 }
 
-/// Resolve the face embedder per the [server/wiring] matrix (Face embedder
-/// row): `face.embedder_model_path` through [`ModelStore::ensure`], verifying
+/// Resolve the face embedder: `face.embedder_model_path` through [`ModelStore::ensure`], verifying
 /// `face.embedder_model_sha256` when set:
 ///
 /// - **file present (verified)** → the production [`OrtArcFaceEmbedder`]
-///   (512-d, inputs normalized to `[-1, 1]`, cv/face.md D1);
+///   (512-d, inputs normalized to `[-1, 1]`);
 /// - **file absent** → `None` + startup `warn!`: faces are neither matched
 ///   nor enrolled;
 /// - **integrity failure** / any other error → propagated so startup aborts.

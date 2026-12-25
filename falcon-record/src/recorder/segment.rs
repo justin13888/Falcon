@@ -47,7 +47,7 @@ impl Recorder {
 
     /// Mux one segment, append it to the open chunk, index it, publish the
     /// event, and seal the chunk when it is full — bytes, then row, then
-    /// event ([stream/recording] D1), then upload.
+    /// event, then upload.
     pub(super) async fn write_segment(
         &self,
         recording_id: RecordingId,

@@ -11,9 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::observe::{AnalysisSource, Observations, Stage};
 
-/// The recorder cuts regardless of keyframes once a segment reaches this
-/// many seconds (stream/recording.md), so a longer GOP yields segments that
-/// do not start on a keyframe.
+/// The recorder cuts regardless of keyframes once a segment reaches this many
+/// seconds, so a longer GOP yields segments that do not start on a keyframe.
 pub(crate) const MAX_SEGMENT_SECONDS: f64 = 8.0;
 
 /// A check's outcome. Ordered from best to worst; `Skip` sorts first and

@@ -1,4 +1,4 @@
-# Build output. The embed-ui feature embeds dist/ (docs/server/ops-ui.md).
+# Build output. The embed-ui feature embeds dist/.
 node_modules/
 dist/
 e2e/results/

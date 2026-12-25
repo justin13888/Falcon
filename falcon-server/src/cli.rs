@@ -79,10 +79,10 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 2)]
         timeout: u64,
     },
-    /// Find ONVIF devices on the local network with a WS-Discovery
-    /// multicast probe and print what answered. With credentials it also
-    /// resolves each device's RTSP stream URI and emits ready-to-paste
-    /// `[cameras.<label>]` TOML (docs/stream/onvif.md).
+    /// Find ONVIF devices on the local network with a WS-Discovery multicast
+    /// probe and print what answered. With credentials it also resolves each
+    /// device's RTSP stream URI and emits ready-to-paste `[cameras.<label>]`
+    /// TOML.
     Discover(DiscoverArgs),
     /// Test a camera against Falcon: `falcon camera doctor` runs it
     /// through the real ingest, record, analysis and ONVIF pipeline and

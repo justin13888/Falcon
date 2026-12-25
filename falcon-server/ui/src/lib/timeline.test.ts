@@ -1,6 +1,5 @@
-// Timeline math tests (ops-ui.md "Playback timeline"): page merging,
-// wall-clock ↔ VOD-media-offset mapping, the VOD span limit (stream/hls.md),
-// and which previews and thumbnails are shown.
+// Timeline math tests: page merging, wall-clock ↔ VOD-media-offset mapping,
+// the VOD span limit, and which previews and thumbnails are shown.
 import { describe, expect, it } from "vitest";
 
 import {

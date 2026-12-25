@@ -258,7 +258,7 @@ fn without_a_part_target_a_segment_is_one_part() {
 ///
 /// Both shapes of bad interval are covered: a stutter just under the gap
 /// bar, which is absorbed into the estimate, and a real hole, which
-/// [stream/hls.md] says the estimate is "never updated from".
+/// the estimate is never updated from.
 #[test]
 fn a_stutter_does_not_permanently_destroy_the_part_cadence() {
     // 30 fps with a 2 s segment target and a 0.5 s part target. The

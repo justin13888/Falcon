@@ -1,6 +1,6 @@
-//! Five-point face alignment (cv/face.md D4): the similarity transform that
-//! puts a detector's landmarks on the template ArcFace was trained on, and
-//! the 112x112 crop it cuts.
+//! Five-point face alignment: the similarity transform that puts a detector's
+//! landmarks on the template ArcFace was trained on, and the 112x112 crop it
+//! cuts.
 //!
 //! Every embedding is computed from this crop, enrolled and live alike. A
 //! plain box crop embeds differently, so the two are never compared.

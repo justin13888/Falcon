@@ -180,8 +180,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
             camera_registry.ingest().clone(),
         )),
         credentials,
-        // WS-Discovery behind the admin-gated `POST /api/discovery`
-        // (stream/onvif.md).
+        // WS-Discovery behind the admin-gated `POST /api/discovery`.
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
         camera_checker: Arc::new(crate::camera_check_backend::DoctorChecker::default()),
         feed: journal_feed,
@@ -208,10 +207,10 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         probes: probes.clone(),
         metrics: None,
     });
-    // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
-    // (empty ⇒ no CORS headers) and request tracing on every route
-    // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
-    // HLS takes the API's credentials and camera grants (adr/0039).
+    // Middleware: an exact-origin CORS allowlist from
+    // `server.cors_allow_origins` (empty ⇒ no CORS headers) and request
+    // tracing on every route. HLS takes the API's credentials and camera
+    // grants (adr/0039).
     let hls = hls_registry
         .clone()
         .router()
@@ -220,9 +219,9 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
             require_stream_access,
         ));
     let mut router: Router = health.merge(hls);
-    // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
-    // The auth section feeds the shell's static PKCE configuration and the
-    // issuer entries of the UI's Content-Security-Policy ([server/ops-ui]).
+    // Ops UI mounted only when enabled — absent routes 404. The auth section
+    // feeds the shell's static PKCE configuration and the issuer entries of
+    // the UI's Content-Security-Policy.
     if config.server.enable_ui {
         router = router.merge(crate::ui::ui_router(&config.auth));
     }
@@ -230,11 +229,11 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     // paths included (adr/0033).
     let router = with_api(router, service);
     // Client-IP resolution through the trusted-proxy allowlist
-    // (`server.trusted_proxies`, [api/http]): every main-bind request gets a
-    // `ClientIp` extension resolved from the connection's peer address and —
-    // only for allowlisted peers — `X-Forwarded-For`. Load-time validation
-    // already proved the entries parse, so a failure here is a bug.
-    // Inside the client's resolution, which it passes on.
+    // (`server.trusted_proxies`): every main-bind request gets a `ClientIp`
+    // extension resolved from the connection's peer address and — only for
+    // allowlisted peers — `X-Forwarded-For`. Load-time validation already
+    // proved the entries parse, so a failure here is a bug. Inside the
+    // client's resolution, which it passes on.
     let router = if cluster.is_shared() {
         let relay = Relay::new(cluster.clone())
             .map_err(|e| eyre::eyre!("the client for the other servers: {e}"))?;

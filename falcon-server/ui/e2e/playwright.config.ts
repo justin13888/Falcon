@@ -1,5 +1,5 @@
-// The screen tests (docs/server/ops-ui.md "Tests"): every screen on a phone
-// and on a desktop, over the built app. `mise run ui:e2e`.
+// The screen tests: every screen on a phone and on a desktop, over the built
+// app. `mise run ui:e2e`.
 import { defineConfig, devices } from "playwright/test";
 
 export default defineConfig({

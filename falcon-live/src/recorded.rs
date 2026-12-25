@@ -1,6 +1,5 @@
-//! Recorded footage over HLS: a time range as a VOD playlist, and the
-//! segments and init segments it names (stream/hls.md "Time-range VOD
-//! playlists").
+//! Recorded footage over HLS: a time range as a VOD playlist, and the segments
+//! and init segments it names.
 
 use std::sync::Arc;
 
@@ -13,9 +12,9 @@ use jiff::Timestamp;
 use crate::cache::FragmentCache;
 use crate::error::LiveError;
 
-/// Cap on the VOD generator's segment-row query (stream/hls.md). Six hours at
-/// the fastest plausible segment cadence (~0.33 s) still fits; this is a
-/// defense against a pathological duration config, not a pagination surface.
+/// Cap on the VOD generator's segment-row query. Six hours at the fastest
+/// plausible segment cadence (~0.33 s) still fits; this is a defense against a
+/// pathological duration config, not a pagination surface.
 const VOD_SEGMENT_LIMIT: u32 = 65_536;
 
 /// One camera's recorded footage.
@@ -56,9 +55,8 @@ impl RecordedHls {
     }
 
     /// Render the time-range VOD playlist for `[start, end)` — historical
-    /// playback (stream/hls.md "Time-range VOD playlists", D6): the range's
-    /// segment rows in media order, with a discontinuity and a fresh
-    /// `#EXT-X-MAP` at every recording switch.
+    /// playback: the range's segment rows in media order, with a discontinuity
+    /// and a fresh `#EXT-X-MAP` at every recording switch.
     pub async fn vod_playlist(
         &self,
         start: Timestamp,
@@ -104,9 +102,9 @@ impl RecordedHls {
         Ok(out)
     }
 
-    /// Fetch the bytes for the segment identified by the exact
-    /// `(recording_id, sequence)` pair (stream/hls.md D8 — per-recording
-    /// sequences restart at 0, so a bare sequence does not name a segment).
+    /// Fetch the bytes for the segment identified by the exact `(recording_id,
+    /// sequence)` pair (per-recording sequences restart at 0, so a bare
+    /// sequence does not name a segment).
     ///
     /// A segment is one fragment of a chunk (adr/0008), so its bytes are a
     /// byte range of the chunk that only its index row knows, and every
@@ -145,7 +143,7 @@ impl RecordedHls {
     ) -> Result<Option<(String, FragmentRange)>, LiveError> {
         // Point read on the unique (recording_id, sequence) index — bounded
         // query cost at any playback depth, so VOD seeks arbitrarily far back
-        // resolve without a window-style scan cap (stream/hls.md D6).
+        // resolve without a window-style scan cap.
         Ok(self
             .segments_repo
             .get_by_recording_and_sequence(recording_id, sequence)
@@ -165,12 +163,12 @@ impl RecordedHls {
     /// none.
     async fn init_key_for(&self, rid: RecordingId) -> Result<Option<String>, LiveError> {
         match self.recordings_repo.get(rid).await? {
-            // Camera ownership is checked exactly as on the segment path
-            // (stream/hls.md D8 / init resolution): a recording belonging to
-            // a different camera than this route names is a 404 — one
-            // camera's URL space must never serve another camera's bytes,
-            // and an init is the decoder configuration, so a 200 here would
-            // have players decode against foreign parameter sets.
+            // Camera ownership is checked exactly as on the segment path: a
+            // recording belonging to a different camera than this route names
+            // is a 404 — one camera's URL space must never serve another
+            // camera's bytes, and an init is the decoder configuration, so a
+            // 200 here would have players decode against foreign parameter
+            // sets.
             Some(rec) if rec.camera_id == self.camera_id => {
                 if let Some(key) = rec.init_storage_key {
                     return Ok(Some(key));
@@ -184,7 +182,7 @@ impl RecordedHls {
         // Rows older than migration 0004 name no init key. It is beside the
         // recording's segments, so the prefix comes from one of them, and
         // never from another recording's: that is another decoder
-        // configuration (stream/hls.md init resolution).
+        // configuration.
         let first = self.segments_repo.list_for_recording(rid, 1, 0).await?;
         Ok(first
             .first()
@@ -219,7 +217,7 @@ fn render_segments(out: &mut String, segments: &[Segment]) {
             previous = Some(rec);
         }
         // Sequences restart at 0 per recording, so the URI must carry the
-        // recording to be unambiguous across a switch (stream/hls.md D8).
+        // recording to be unambiguous across a switch.
         out.push_str(&format!(
             "#EXTINF:{:.3},\nsegments/{}.m4s?rec={rec}\n",
             segment.duration_seconds, segment.sequence

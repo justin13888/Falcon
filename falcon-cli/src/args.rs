@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
 use url::Url;
 
-/// Arguments for `falcon discover` (server/runtime.md, stream/onvif.md).
+/// Arguments for `falcon discover`.
 #[derive(Debug, Args)]
 pub struct DiscoverArgs {
     /// How long to listen for replies, in seconds. WS-Discovery has no

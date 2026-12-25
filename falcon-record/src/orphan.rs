@@ -9,7 +9,6 @@
 //! references. A database restored from a backup knows none of the footage
 //! recorded since, so no pass runs until the primary store is verified to
 //! match it (adr/0061). One pass runs shortly after boot, then on a slow interval.
-//! Design: [stream/retention](../../docs/stream/retention.md).
 
 use std::str::FromStr as _;
 use std::sync::Arc;
@@ -25,7 +24,7 @@ use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::RecordError;
 
-/// The storage prefix the sweep reconciles ([storage/interface] layout v1).
+/// The storage prefix the sweep reconciles.
 const SWEEP_PREFIX: &str = "cameras/";
 /// Listing page size per storage round-trip.
 const LIST_PAGE: usize = 1000;
@@ -268,8 +267,8 @@ mod tests {
         k
     }
 
-    /// S51: a row-less chunk object is deleted; a rowed one is kept; an
-    /// init of a live recording is kept while a dead recording's init goes.
+    /// A row-less chunk object is deleted; a rowed one is kept; an init of a
+    /// live recording is kept while a dead recording's init goes.
     #[tokio::test]
     async fn sweep_deletes_only_unreferenced_objects() {
         let f = fixture(100).await;
@@ -339,8 +338,8 @@ mod tests {
         assert!(!head(&dead_init).await, "dead init deleted");
     }
 
-    /// S51: objects inside the grace window are never touched, even without
-    /// a row — that is the in-flight-put window.
+    /// Objects inside the grace window are never touched, even without a row —
+    /// that is the in-flight-put window.
     #[tokio::test]
     async fn fresh_objects_survive_the_grace_window() {
         let mut f = fixture(100).await;
@@ -362,7 +361,7 @@ mod tests {
         );
     }
 
-    /// S51: the per-pass cap bounds deletions across listing pages.
+    /// The per-pass cap bounds deletions across listing pages.
     #[tokio::test]
     async fn deletion_cap_bounds_a_pass() {
         let f = fixture(2).await;
@@ -384,8 +383,8 @@ mod tests {
         assert_eq!(deleted, 2);
     }
 
-    /// S51: the readiness sentinel and other out-of-prefix objects are
-    /// untouched, and a completed recording's rowed objects survive.
+    /// The readiness sentinel and other out-of-prefix objects are untouched,
+    /// and a completed recording's rowed objects survive.
     #[tokio::test]
     async fn out_of_prefix_and_completed_recordings_survive() {
         let f = fixture(100).await;

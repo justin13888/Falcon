@@ -9,8 +9,8 @@ use tracing::warn;
 
 /// Map an SDP stream's `(media, encoding_name)` to the codec Falcon ingests,
 /// or `None` for anything unsupported. H.264 and H.265 are equally preferred
-/// (ingest.md: the first video stream in SDP order wins); everything else —
-/// audio, MJPEG, proprietary — is not a video candidate.
+/// (the first video stream in SDP order wins); everything else — audio, MJPEG,
+/// proprietary — is not a video candidate.
 pub(super) fn supported_video_codec(media: &str, encoding_name: &str) -> Option<VideoCodec> {
     if media != "video" {
         return None;
@@ -22,15 +22,15 @@ pub(super) fn supported_video_codec(media: &str, encoding_name: &str) -> Option<
     }
 }
 
-/// Select the first supported SDP audio stream (stream/ingest.md "Audio
-/// demux"): AAC per RFC 3640 (`mpeg4-generic`, AAC-hbr — the only mode
-/// retina's depacketizer accepts) or G.711 PCM (RFC 3551 `pcmu`/`pcma`).
-/// Returns the stream index plus the session-lifetime [`AudioParameters`]
-/// the muxer needs for the audio sample entry. Unsupported or malformed
-/// audio streams are skipped with a warn naming the codec — never fatal to
-/// video. Opus (RFC 7587) is recognized but skipped: the pinned retina 0.4
-/// series ships no Opus depacketizer, and SETting UP a stream retina cannot
-/// depacketize would fail the whole session at `demuxed()`.
+/// Select the first supported SDP audio stream: AAC per RFC 3640
+/// (`mpeg4-generic`, AAC-hbr — the only mode retina's depacketizer accepts) or
+/// G.711 PCM (RFC 3551 `pcmu`/`pcma`). Returns the stream index plus the
+/// session-lifetime [`AudioParameters`] the muxer needs for the audio sample
+/// entry. Unsupported or malformed audio streams are skipped with a warn
+/// naming the codec — never fatal to video. Opus (RFC 7587) is recognized but
+/// skipped: the pinned retina 0.4 series ships no Opus depacketizer, and
+/// SETting UP a stream retina cannot depacketize would fail the whole session
+/// at `demuxed()`.
 pub(super) fn select_audio_stream(
     camera_id: CameraId,
     streams: &[retina::client::Stream],
@@ -44,7 +44,7 @@ pub(super) fn select_audio_stream(
                 // The depacketizer only builds for AAC-hbr with the standard
                 // sizeLength=13/indexLength=3/indexDeltaLength=3 fmtp; any
                 // other mode leaves the stream without parameters and it is
-                // ignored (stream/ingest.md "Audio demux": AAC).
+                // ignored (AAC).
                 let Some(ParametersRef::Audio(ap)) = s.parameters() else {
                     warn!(camera_id = %camera_id,
                         "AAC audio stream has unsupported fmtp (non-hbr mode?); \

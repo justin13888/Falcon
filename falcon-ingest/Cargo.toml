@@ -27,7 +27,7 @@ url = { workspace = true }
 retina = { workspace = true }
 h264-reader = { workspace = true }
 async-stream = "0.3"
-# ONVIF Profile S client (stream/onvif.md)
+# ONVIF Profile S client
 quick-xml = { workspace = true }
 sha1 = { workspace = true }
 reqwest = { workspace = true }

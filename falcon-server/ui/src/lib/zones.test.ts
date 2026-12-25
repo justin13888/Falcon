@@ -1,6 +1,6 @@
-// Zone-editor logic tests (ops-ui.md "Zones and masks"): normalized
-// coordinate mapping, polygon-close detection, and the checks that mirror the
-// server's (which remains the authority).
+// Zone-editor logic tests: normalized coordinate mapping, polygon-close
+// detection, and the checks that mirror the server's (which remains the
+// authority).
 import { describe, expect, it } from "vitest";
 
 import {

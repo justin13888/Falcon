@@ -3,12 +3,10 @@
 use serde::{Deserialize, Serialize};
 use validator::ValidationError;
 
-/// One named zone: a polygon in normalized `[0, 1]` frame coordinates
-/// (origin top-left, resolution-independent) with an optional per-zone
-/// motion sensitivity override ([stream/recording] "Per-camera polygon
-/// zones", [configuration](../../docs/configuration.md)
-/// `cameras.<label>.zones`), and the object filters that decide which
-/// tracked objects in it make a review item an alert (adr/0038).
+/// One named zone: a polygon in normalized `[0, 1]` frame coordinates (origin
+/// top-left, resolution-independent) with an optional per-zone motion
+/// sensitivity override, and the object filters that decide which tracked
+/// objects in it make a review item an alert (adr/0038).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneConfig {
@@ -53,19 +51,17 @@ pub struct MaskConfig {
     pub polygon: Vec<[f64; 2]>,
 }
 
-/// Load-time motion-zone validation ([stream/recording] "Per-camera polygon
-/// zones", [configuration](../../docs/configuration.md)
-/// `cameras.<label>.zones`): names non-empty and
-/// unique, polygons non-degenerate with in-range coordinates, sensitivities
-/// in `(0.0, 1.0]`, and — the rasterization rule — every polygon must cover
-/// at least one pixel at the analysis resolution. A zone that can never fire
-/// means a camera that never records, so an empty mask is a load error, not
-/// a silently dead zone. The offending camera key is prepended by
+/// Load-time motion-zone validation: names non-empty and unique, polygons
+/// non-degenerate with in-range coordinates, sensitivities in `(0.0, 1.0]`,
+/// and — the rasterization rule — every polygon must cover at least one pixel
+/// at the analysis resolution. A zone that can never fire means a camera that
+/// never records, so an empty mask is a load error, not a silently dead zone.
+/// The offending camera key is prepended by
 /// [`FalconConfig::load`](super::FalconConfig::load)'s per-camera wrapper.
 ///
-/// Public because the GraphQL zone mutations (api/graphql.md) apply exactly
-/// this validation — same rules, same pinned messages — to zones arriving
-/// over the wire before persisting them.
+/// Public because the API's zone operations apply exactly this validation —
+/// same rules, same pinned messages — to zones arriving over the wire before
+/// persisting them.
 pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for zone in zones {

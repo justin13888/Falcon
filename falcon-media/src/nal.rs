@@ -19,7 +19,7 @@ pub fn annex_b_framed(nal: &[u8]) -> Bytes {
 
 /// Convert one AVC-format access unit (each NAL a 4-byte big-endian length
 /// followed by its bytes — retina's `VideoFrame::data()` form) into a single
-/// Annex-B buffer with `0x00000001` start codes (frame contract D1).
+/// Annex-B buffer with `0x00000001` start codes.
 pub fn avc_to_annex_b(avc: &[u8]) -> Result<Bytes, StreamError> {
     let mut out = BytesMut::with_capacity(avc.len() + 16);
     let mut i = 0usize;
@@ -45,13 +45,12 @@ pub fn avc_to_annex_b(avc: &[u8]) -> Result<Bytes, StreamError> {
 }
 
 /// Collect in-band parameter-set NALs from an Annex-B access unit by the
-/// stream codec's NAL types — SPS (7) / PPS (8) for H.264, VPS (32) / SPS
-/// (33) / PPS (34) for H.265 — each re-framed with a 4-byte start code (the
+/// stream codec's NAL types — SPS (7) / PPS (8) for H.264, VPS (32) / SPS (33)
+/// / PPS (34) for H.265 — each re-framed with a 4-byte start code (the
 /// `StreamParameters` form, so they compare byte-exact against SDP-derived
 /// sets). Returns `None` unless the full set for the codec is present (for
 /// H.265 that means all of VPS, SPS, and PPS) — only a complete codec
-/// configuration can be compared meaningfully
-/// ([recording](../../docs/stream/recording.md) parameter rollover).
+/// configuration can be compared meaningfully.
 pub fn extract_inband_parameter_sets(codec: VideoCodec, annex_b: &[u8]) -> Option<ParameterSets> {
     let mut sets = ParameterSets::default();
     for nal in AnnexBNals::new(annex_b) {
@@ -90,10 +89,10 @@ pub fn trim_trailing_zeros(nal: &[u8]) -> &[u8] {
 }
 
 /// True if an Annex-B access unit is a keyframe, decided from its NAL unit
-/// types rather than guessed from RTP markers (D3). The rule is
-/// codec-symmetric: an IDR slice (NAL type 5, via `h264-reader`) for H.264,
-/// an IRAP NAL (type 16..=23, read from the 2-byte NAL header's 6-bit
-/// `nal_unit_type`) for H.265.
+/// types rather than guessed from RTP markers. The rule is codec-symmetric: an
+/// IDR slice (NAL type 5, via `h264-reader`) for H.264, an IRAP NAL (type
+/// 16..=23, read from the 2-byte NAL header's 6-bit `nal_unit_type`) for
+/// H.265.
 pub fn access_unit_is_keyframe(codec: VideoCodec, annex_b: &[u8]) -> bool {
     AnnexBNals::new(annex_b).any(|nal| {
         nal.first().is_some_and(|&hdr| match codec {

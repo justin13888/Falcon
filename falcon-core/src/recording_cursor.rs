@@ -1,11 +1,11 @@
 //! Where each camera's recording currently is, shared with the analysis path.
 //!
 //! Detection, face and audio events are written by the CV pipeline, which is
-//! **strictly decoupled** from recording (architecture.md dataflow 2). That
+//! **strictly decoupled** from recording. That
 //! decoupling is why every such event historically carried
 //! `recording_id: None, segment_id: None`: the analyzer simply had no way to
 //! name the footage a keyframe came from, so the columns that have existed
-//! since migration 0001 were always null and the GraphQL fields that expose
+//! since migration 0001 were always null and the API fields that expose
 //! them could never be anything else.
 //!
 //! This module is the one-way, non-blocking edge that closes that gap. The
@@ -16,8 +16,7 @@
 //! 1. **Reads never block the recorder and writes never block an analyzer.**
 //!    The critical section is a map lookup and a pointer copy.
 //! 2. **The analysis path can only read.** Nothing here lets an analyzer
-//!    influence recording, so architecture.md D4's "recording never waits
-//!    for analysis" is untouched.
+//!    influence recording, so recording never waits for analysis.
 //! 3. **Absence is always a legal answer.** A camera that is not recording,
 //!    or whose cursor was never wired, yields `None`, and the event is
 //!    written unlinked exactly as before. Linkage is an enrichment, never a
@@ -32,12 +31,12 @@
 //! here. The analyzer therefore names the segment that will contain the
 //! frame, and the recorder writes the row under that same id.
 //!
-//! The cost is honest and bounded: if the process dies, or a cut is
-//! discarded, an event can reference a segment row that never lands. That is
-//! already the schema's world — `detection_events` and `audio_events` carry
-//! no foreign keys precisely because metadata and bytes are two planes that
-//! tolerate one leading the other (db/schema.md) — so consumers must treat a
-//! segment id as a hint to resolve, never as a guarantee of existence.
+//! The cost is honest and bounded: if the process dies, or a cut is discarded,
+//! an event can reference a segment row that never lands. That is already the
+//! schema's world — `detection_events` and `audio_events` carry no foreign
+//! keys precisely because metadata and bytes are two planes that tolerate one
+//! leading the other — so consumers must treat a segment id as a hint to
+//! resolve, never as a guarantee of existence.
 
 use std::collections::HashMap;
 use std::sync::Arc;

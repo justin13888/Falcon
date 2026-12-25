@@ -54,7 +54,7 @@ fn at(seconds: i64) -> Timestamp {
 /// How the rig stores its footage.
 #[derive(Debug, Clone, Copy, Default)]
 struct Stored {
-    /// Seal fragments and init segments (D9), as an encrypted deployment does.
+    /// Seal fragments and init segments, as an encrypted deployment does.
     encrypted: bool,
     /// Leave each recording's last chunk open, its fragments still in the
     /// spool, as a recording in progress does.

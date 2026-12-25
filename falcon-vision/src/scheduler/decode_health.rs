@@ -8,14 +8,13 @@ use super::{CAUSE_CODEC, CAUSE_VIDEO_DECODE, DetectionScheduler};
 use crate::decoder::KeyframeCodec;
 
 impl DetectionScheduler {
-    /// Codec gate (cv/pipeline.md "Codec capability", D7): a keyframe whose
-    /// codec the active backend cannot decode at all. NOT a decode failure —
-    /// it never reaches the decoder, never counts toward
-    /// `detection.decode_failure_threshold`, and never increments
-    /// `falcon_cv_keyframe_errors_total`. The first such keyframe excludes
-    /// the camera loudly: one `WARN` naming the camera, the codec, the
-    /// backend, and the remedy, plus a single `cv:camera:{id}` degradation.
-    /// Every subsequent keyframe is skipped silently and only counted
+    /// Codec gate: a keyframe whose codec the active backend cannot decode at
+    /// all. NOT a decode failure — it never reaches the decoder, never counts
+    /// toward `detection.decode_failure_threshold`, and never increments
+    /// `falcon_cv_keyframe_errors_total`. The first such keyframe excludes the
+    /// camera loudly: one `WARN` naming the camera, the codec, the backend,
+    /// and the remedy, plus a single `cv:camera:{id}` degradation. Every
+    /// subsequent keyframe is skipped silently and only counted
     /// (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`).
     pub(super) fn note_unsupported_codec(&self, camera_id: CameraId, codec: KeyframeCodec) {
         counter!("falcon_cv_unsupported_codec_keyframes_total",
@@ -35,9 +34,9 @@ impl DetectionScheduler {
             "camera excluded from CV analysis: the active decode backend cannot decode this \
              codec. The camera still records and streams (passthrough is codec-agnostic), but \
              it will produce no detections or face matches; a motion-mode camera's gate, \
-             starved of analysis, fails open and marks every chunk as motion rather than none \
-             (stream/recording.md D11 fail-open latch). Remedy: configure the camera's stream \
-             as H.264, the only codec analysis decodes (adr/0013)"
+             starved of analysis, fails open and marks every chunk as motion rather than none. \
+             Remedy: configure the camera's stream as H.264, the only codec analysis decodes \
+             (adr/0013)"
         );
         self.camera_health(camera_id).degrade_cause(
             CAUSE_CODEC,
@@ -49,15 +48,14 @@ impl DetectionScheduler {
     }
 
     /// A supported-codec keyframe arrived for `camera_id`: if the camera was
-    /// excluded by the codec gate (e.g. it was since reconfigured from
-    /// H.265 to H.264), recover its `cv:camera:{id}` component and resume
-    /// analysis. The active backend never changes in-process (A5), so this
-    /// is the only in-process path out of an exclusion.
+    /// excluded by the codec gate (e.g. it was since reconfigured from H.265
+    /// to H.264), recover its `cv:camera:{id}` component and resume analysis.
+    /// The active backend never changes in-process, so this is the only
+    /// in-process path out of an exclusion.
     pub(super) fn note_codec_supported(&self, camera_id: CameraId) {
         if self.codec_exclusions.lock().remove(&camera_id) {
             // Clears only the codec cause: if the decode-failure cause still
-            // holds on the shared signal, the component stays Degraded
-            // (core/event-bus.md `HealthSignal` cause aggregation).
+            // holds on the shared signal, the component stays Degraded.
             self.camera_health(camera_id).recover_cause(
                 CAUSE_CODEC,
                 "camera now delivers a codec the active decode backend supports; \

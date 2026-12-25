@@ -8,9 +8,8 @@ use validator::{Validate, ValidationError};
 
 use super::humantime_serde_compat;
 
-/// `[audio]` — sound-event classification ([cv/audio](../../docs/cv/audio.md),
-/// [configuration](../../docs/configuration.md)). The whole subsystem is
-/// **off by default** (cv/audio.md D7): with `enabled = false` nothing is
+/// `[audio]` — sound-event classification. The whole subsystem is
+/// **off by default**: with `enabled = false` nothing is
 /// demuxed, no model is loaded, and every other key in this section is inert.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
@@ -21,7 +20,7 @@ pub struct AudioConfig {
     /// Path to the YAMNet ONNX model.
     pub model_path: PathBuf,
     /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at
-    /// startup; a mismatch aborts (cv/models.md D2).
+    /// startup; a mismatch aborts.
     pub model_sha256: Option<String>,
     /// Minimum mapped-class score to emit a sound event.
     #[validate(range(min = 0.0, max = 1.0))]
@@ -30,8 +29,8 @@ pub struct AudioConfig {
     /// batch. The default is one camera's 4.8 s buffer.
     #[validate(range(min = 1, max = 64))]
     pub max_batch: u32,
-    /// Debounce per (camera, class) — longer than detection's because a
-    /// siren is continuous for minutes (cv/audio.md D2).
+    /// Debounce per (camera, class) — longer than detection's because a siren
+    /// is continuous for minutes.
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
     /// Let a sound event force the motion gate open; inert while
@@ -56,8 +55,8 @@ impl Default for AudioConfig {
             max_batch: 9,
             event_debounce: Duration::from_secs(30),
             trigger_recording: true,
-            // `speech` deliberately excluded: far too common to gate
-            // recording on (cv/audio.md "Audio-triggered recording").
+            // `speech` deliberately excluded: far too common to gate recording
+            // on.
             trigger_classes: vec![
                 "sharp_sound".to_string(),
                 "alarm".to_string(),
@@ -69,8 +68,8 @@ impl Default for AudioConfig {
 }
 
 /// A misspelled trigger class must be a startup error, not a silently dead
-/// trigger — a class that can never fire means a sound that never records
-/// (the `deny_unknown_fields` spirit, configuration.md D2).
+/// trigger — a class that can never fire means a sound that never records (the
+/// `deny_unknown_fields` spirit).
 fn validate_audio_config(cfg: &AudioConfig) -> Result<(), ValidationError> {
     for class in &cfg.trigger_classes {
         if crate::event_bus::AudioClass::parse(class).is_none() {

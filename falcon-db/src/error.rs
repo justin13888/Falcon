@@ -17,7 +17,7 @@ pub enum DbError {
 
     #[error(
         "sqlite integrity check failed: {detail}. The database file is corrupt; \
-         restore it from a backup (docs/operations/backup-restore.md) — the \
+         restore it from a backup (docs/operations/backup.md) — the \
          segment bytes in object storage are unaffected."
     )]
     IntegrityCheck { detail: String },

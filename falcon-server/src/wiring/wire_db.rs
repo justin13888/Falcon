@@ -18,8 +18,8 @@ use super::WiringError;
 use crate::cluster::Cluster;
 
 /// Interval between `falcon_db_pool_connections` gauge samples for the
-/// `db-pool-metrics` task ([core/observability] catalog). Two atomic reads;
-/// cadence matches the other samplers.
+/// `db-pool-metrics` task. Two atomic reads; cadence matches the other
+/// samplers.
 const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The database, and this server's place among the ones on it.
@@ -60,8 +60,7 @@ pub(super) async fn open(
         }
     };
 
-    // Pool gauge sampler ([core/observability] catalog,
-    // `falcon_db_pool_connections{state}`).
+    // Pool gauge sampler (`falcon_db_pool_connections{state}`).
     let pool_for_metrics = pool.clone();
     let pool_metrics_cancel = shutdown.child_token();
     let pool_metrics_handle = spawn_supervised("db-pool-metrics", shutdown.clone(), move || {
@@ -125,8 +124,7 @@ pub(super) fn spawn_health_recorder(
 ) -> JoinHandle<()> {
     // Health recorder: persists every `SystemHealth` bus event into
     // `system_events`, which is what `GET /api/system/health-events` reads —
-    // without this task the query would only ever see rows written by hand
-    // ([core/event-bus] degradation-signaling convention).
+    // without this task the query would only ever see rows written by hand.
     let bus = event_bus.clone();
     let mut first = Some(bus.subscribe());
     let health_repo = repos.system_events.clone();

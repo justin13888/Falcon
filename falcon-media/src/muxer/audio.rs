@@ -1,13 +1,12 @@
-//! The audio track's boxes in the init segment (stream/recording.md "Audio
-//! track"): passthrough only, D6.
+//! The audio track's boxes in the init segment: passthrough only.
 
 use super::AUDIO_TRACK_ID;
 use super::boxes::{close_box, open_box, write_full_box_with, write_unity_matrix};
 use crate::frame::{AudioCodec, AudioParameters, PcmLaw};
 
-/// Second `trak` for the camera's audio stream. Timescale is the stream's
-/// own sample rate (48000 for Opus, the AAC stream's rate for `mp4a`, 8000
-/// for G.711) — never 90 kHz (stream/recording.md "Audio track").
+/// Second `trak` for the camera's audio stream. Timescale is the stream's own
+/// sample rate (48000 for Opus, the AAC stream's rate for `mp4a`, 8000 for
+/// G.711) — never 90 kHz.
 pub(super) fn write_audio_trak(buf: &mut Vec<u8>, audio: &AudioParameters) {
     let start = open_box(buf, b"trak");
     write_audio_tkhd(buf);
@@ -90,9 +89,9 @@ fn write_audio_mdia(buf: &mut Vec<u8>, audio: &AudioParameters) {
     close_box(buf, start);
 }
 
-/// The audio sample entry pinned in stream/recording.md "Audio track":
-/// `mp4a` + `esds` for AAC, `Opus` + `dOps` for Opus, `ulaw`/`alaw` for
-/// G.711 PCM. Passthrough only — nothing here transcodes (D6).
+/// The audio sample entry: `mp4a`
+/// + `esds` for AAC, `Opus` + `dOps` for Opus, `ulaw`/`alaw` for G.711 PCM.
+/// Passthrough only — nothing here transcodes.
 pub(super) fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameters) {
     let (fourcc, sample_size): (&[u8; 4], u16) = match audio.codec {
         AudioCodec::Aac => (b"mp4a", 16),
@@ -128,8 +127,7 @@ pub(super) fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameter
 
 /// `esds` (MP4ES_DescriptorBox): ES_Descriptor > DecoderConfigDescriptor
 /// (ObjectTypeIndication 0x40, AAC) > DecSpecificInfo carrying the
-/// AudioSpecificConfig verbatim from the SDP fmtp `config`
-/// (stream/recording.md "Audio track").
+/// AudioSpecificConfig verbatim from the SDP fmtp `config`.
 fn write_esds(buf: &mut Vec<u8>, asc: &[u8]) {
     let start = open_box(buf, b"esds");
     buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
@@ -163,9 +161,9 @@ fn write_esds(buf: &mut Vec<u8>, asc: &[u8]) {
     close_box(buf, start);
 }
 
-/// `dOps` (OpusSpecificBox, Opus-in-ISOBMFF §4.3.2). PreSkip is pinned 0:
-/// the RTP passthrough has no access to the encoder's lookahead, and 0 never
-/// discards audible samples (stream/recording.md "Audio track").
+/// `dOps` (OpusSpecificBox, Opus-in-ISOBMFF §4.3.2). PreSkip is pinned 0: the
+/// RTP passthrough has no access to the encoder's lookahead, and 0 never
+/// discards audible samples.
 fn write_dops(buf: &mut Vec<u8>, audio: &AudioParameters) {
     let start = open_box(buf, b"dOps");
     buf.push(0); // Version

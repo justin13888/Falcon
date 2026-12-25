@@ -38,7 +38,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 ort = { workspace = true }
 ndarray = { workspace = true }
-# PCM extraction for sound-event classification (cv/audio.md): AAC-LC decode
+# PCM extraction for sound-event classification: AAC-LC decode
 # + windowed-sinc resample to the classifier's 16 kHz mono contract.
 symphonia = { workspace = true }
 rubato = { workspace = true }

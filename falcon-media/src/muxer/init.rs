@@ -8,10 +8,9 @@ use super::{AUDIO_TRACK_ID, MOVIE_TIMESCALE, TRACK_ID, VIDEO_TIMESCALE, hevc};
 use crate::error::StreamError;
 use crate::frame::{AudioParameters, StreamParameters, VideoCodec};
 
-/// Video sample description for the init segment's `stsd`: which sample
-/// entry (`avc1`/`hvc1`) is written and from which parameter sets
-/// (stream/recording.md "fMP4 muxing"). Parameter-set slices are bare NALs
-/// (start codes stripped).
+/// Video sample description for the init segment's `stsd`: which sample entry
+/// (`avc1`/`hvc1`) is written and from which parameter sets. Parameter-set
+/// slices are bare NALs (start codes stripped).
 enum VideoSampleDesc<'a> {
     Avc {
         sps: &'a [&'a [u8]],
@@ -46,9 +45,9 @@ pub(super) fn build_init_segment(params: &StreamParameters) -> Result<Vec<u8>, S
         ensure_16_16("audio sample_rate", audio.sample_rate)?;
     }
 
-    // Dispatch on the recording's codec (stream/recording.md Design: "the
-    // sample-entry choice follows `StreamParameters.video_codec`"). Anything
-    // that is not explicitly H.265 takes the H.264 path unchanged.
+    // Dispatch on the recording's codec ("the sample-entry choice follows
+    // `StreamParameters.video_codec`"). Anything that is not explicitly H.265
+    // takes the H.264 path unchanged.
     if params.video_codec == Some(VideoCodec::H265) {
         let vps: Vec<&[u8]> = params.vps.iter().map(|n| strip_start_code(n)).collect();
         let (width, height) = hevc::track_dimensions_hevc(params, &sps);
@@ -102,8 +101,7 @@ fn write_moov(
 ) {
     let start = open_box(buf, b"moov");
     // A camera with no audio produces exactly the audio-free bytes: the only
-    // moov differences with audio are the extra trak/trex and next_track_ID
-    // (stream/recording.md "Audio track").
+    // moov differences with audio are the extra trak/trex and next_track_ID.
     write_mvhd(buf, if audio.is_some() { 3 } else { 2 });
     write_trak(buf, desc, width, height);
     if let Some(audio) = audio {
@@ -238,8 +236,8 @@ fn write_avc1(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, heigh
     close_box(buf, start);
 }
 
-/// `hvc1` sample entry embedding an `hvcC` (stream/recording.md D10: `hvc1`,
-/// not `hev1` — parameter sets live only in the `hvcC`).
+/// `hvc1` sample entry embedding an `hvcC` (`hvc1`, not `hev1` — parameter
+/// sets live only in the `hvcC`).
 fn write_hvc1(
     buf: &mut Vec<u8>,
     vps: &[&[u8]],

@@ -1,6 +1,4 @@
-//! Motion-zone polygon rasterization
-//! ([stream/recording](../../docs/stream/recording.md) "Per-camera polygon
-//! zones").
+//! Motion-zone polygon rasterization.
 //!
 //! A zone is a polygon in normalized `[0, 1]` frame coordinates (origin
 //! top-left), resolution-independent by construction. It is rasterized to a
@@ -14,9 +12,8 @@
 //! mask is empty at the analysis resolution — a zone that can never fire
 //! means a camera that never records — and config loading lives here.
 
-/// Fixed analysis-buffer width the motion gate diffs at
-/// ([stream/recording](../../docs/stream/recording.md) `LumaDeltaGate`
-/// step 1); zone masks are validated against this resolution at config load.
+/// Fixed analysis-buffer width the motion gate diffs at; zone masks are
+/// validated against this resolution at config load.
 pub const ZONE_ANALYSIS_WIDTH: u32 = 320;
 /// Fixed analysis-buffer height (16:9 companion of [`ZONE_ANALYSIS_WIDTH`]).
 pub const ZONE_ANALYSIS_HEIGHT: u32 = 180;
@@ -51,9 +48,7 @@ impl ZoneMask {
     }
 
     /// A mask no pixel center falls inside. At the load-time analysis
-    /// resolution this is a configuration error
-    /// ([configuration](../../docs/configuration.md) zone rasterization
-    /// rule).
+    /// resolution this is a configuration error.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inside_count == 0
@@ -80,10 +75,9 @@ impl ZoneMask {
     }
 }
 
-/// Rasterize `polygon` (normalized `[0, 1]` coordinates, origin top-left) to
-/// a `width` x `height` [`ZoneMask`] using even-odd fill sampled at pixel
-/// centers ([stream/recording](../../docs/stream/recording.md) "Rasterized
-/// once at config load").
+/// Rasterize `polygon` (normalized `[0, 1]` coordinates, origin top-left) to a
+/// `width` x `height` [`ZoneMask`] using even-odd fill sampled at pixel
+/// centers.
 ///
 /// Fewer than 3 vertices rasterizes to an empty mask (a degenerate polygon
 /// has no interior); config validation rejects that case before it gets
@@ -206,7 +200,7 @@ mod tests {
     }
 
     /// A sub-pixel polygon contains no pixel center: the empty mask config
-    /// validation must reject ([configuration] zone rasterization rule).
+    /// validation must reject.
     #[test]
     fn sub_pixel_polygon_rasterizes_empty() {
         let sliver = [[0.5, 0.5], [0.5005, 0.5], [0.5, 0.5005]];

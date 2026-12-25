@@ -1,6 +1,6 @@
 //! The workspace's crate topology (adr/0077): every production dependency
 //! edge between workspace crates is on the allowlist below, and the rules the record states hold. A new edge is a reviewed
-//! change to this list, the record and `docs/architecture.md` together.
+//! change to this list, the record and `docs/concepts/architecture.md` together.
 
 #![allow(
     clippy::unwrap_used,

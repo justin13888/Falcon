@@ -1,7 +1,7 @@
 // Current-user store: `GET /api/me` drives admin gating in the UI — the UI
-// hides what the server would refuse, and the server still refuses it
-// (ops-ui.md "Talking to the server"). Under dev-noauth the server injects a
-// development admin, so the same request works in both modes.
+// hides what the server would refuse, and the server still refuses it. Under
+// dev-noauth the server injects a development admin, so the same request works
+// in both modes.
 
 import { derived, writable, type Readable } from "svelte/store";
 

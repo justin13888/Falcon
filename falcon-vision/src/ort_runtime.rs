@@ -15,11 +15,11 @@
 //! directories, through injectable paths so the failure is unit-testable on
 //! a machine that does have the runtime installed.
 //!
-//! It is a *presence* check, not a load: performing a real `dlopen` would
-//! need `unsafe`, which is forbidden workspace-wide (philosophy.md T2). A
-//! present-but-unloadable library (wrong architecture, missing transitive
-//! dependency) still reaches `ort` and still panics; what this rules out is
-//! the overwhelmingly common case of the library simply not being there.
+//! It is a *presence* check, not a load: performing a real `dlopen` would need
+//! `unsafe`, which is forbidden workspace-wide. A present-but-unloadable
+//! library (wrong architecture, missing transitive dependency) still reaches
+//! `ort` and still panics; what this rules out is the overwhelmingly common
+//! case of the library simply not being there.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

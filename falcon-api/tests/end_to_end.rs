@@ -108,10 +108,10 @@ async fn synthetic_camera_records_then_the_api_lists_its_segments() {
     h.client.assert_conformance();
 }
 
-/// The freshness contract (cv/face.md, server/wiring.md): enrolling and
-/// deleting refresh the context's `FaceMatcher` after they commit, so a
-/// just-enrolled face is matchable, and a just-deleted one is not, with no
-/// periodic tick and no restart. The test never calls `refresh()` itself.
+/// The freshness contract: enrolling and deleting refresh the context's
+/// `FaceMatcher` after they commit, so a just-enrolled face is matchable, and
+/// a just-deleted one is not, with no periodic tick and no restart. The test
+/// never calls `refresh()` itself.
 #[tokio::test]
 async fn an_enrolled_face_is_matchable_without_restart() {
     let h = Harness::new().await;
@@ -164,14 +164,11 @@ async fn an_enrolled_face_is_matchable_without_restart() {
     h.client.assert_conformance();
 }
 
-/// S21 (stream/keyframes.md, stream/supervision.md, cv/pipeline.md,
-/// server/wiring.md, architecture.md): the keyframe tee is connected inside
-/// the supervised chain. A synthetic camera driven by a `CameraSupervisor`
-/// wrapped with a shared `KeyframeBroadcaster` feeds the same broadcaster the
-/// `DetectionScheduler` subscribes to, so keyframes flow ingest ->
-/// tee_keyframes -> broadcaster -> scheduler and detection rows land in the DB
-/// end-to-end. This is the analysis path that architecture.md V1 flagged as
-/// dead.
+/// The keyframe tee is connected inside the supervised chain. A synthetic
+/// camera driven by a `CameraSupervisor` wrapped with a shared
+/// `KeyframeBroadcaster` feeds the same broadcaster the `DetectionScheduler`
+/// subscribes to, so keyframes flow ingest -> tee_keyframes -> broadcaster ->
+/// scheduler and detection rows land in the DB end-to-end.
 #[tokio::test]
 async fn supervised_camera_feeds_scheduler_and_persists_detections() {
     use falcon_core::WallClock;

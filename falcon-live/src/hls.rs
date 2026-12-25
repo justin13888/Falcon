@@ -1,4 +1,4 @@
-//! The HLS routes, under `/streams/{camera_id}` (stream/hls.md "Routes").
+//! The HLS routes, under `/streams/{camera_id}`.
 //!
 //! Live view, from memory ([`crate::live`]); `{stream}` is `sub` or `main`:
 //! - `live/{stream}/master.m3u8` and `live/{stream}/playlist.m3u8`
@@ -7,7 +7,7 @@
 //! - `live/{stream}/parts/{msn}.{index}.m4s`
 //!
 //! Recorded footage, from storage ([`crate::recorded`]); segment sequences
-//! restart at 0 per recording, so `rec` is required (stream/hls.md D8):
+//! restart at 0 per recording, so `rec` is required:
 //! - `vod.m3u8?start=<RFC 3339>&end=<RFC 3339>`
 //! - `init.m4s?rec=<recording_id>`
 //! - `segments/{sequence}.m4s?rec=<recording_id>`
@@ -47,12 +47,12 @@ const LIVE_CACHING: &str = "no-store";
 /// Codec advertised in a master playlist whose init segment does not parse.
 /// H.264 baseline, level 3.1 — the safe common denominator most players
 /// accept. An *unknown* codec always falls back here, never to
-/// [`HEVC_FALLBACK_CODEC`]: advertising HEVC to a client that cannot decode
-/// it is worse than advertising H.264 to one that can (stream/hls.md D7).
+/// [`HEVC_FALLBACK_CODEC`]: advertising HEVC to a client that cannot decode it
+/// is worse than advertising H.264 to one that can.
 const FALLBACK_CODEC: &str = "avc1.42001f";
 /// Codec advertised when the init segment is *known* to be HEVC (its sample
 /// entry is `hvc1`) but its `hvcC` is unparsable: HEVC Main profile, main
-/// tier, level 3.1 (stream/hls.md, pinned fallback constant).
+/// tier, level 3.1 (pinned fallback constant).
 const HEVC_FALLBACK_CODEC: &str = "hvc1.1.6.L93.B0";
 /// Bandwidth advertised alongside the fallback codec strings when the real
 /// resolution is unknown.
@@ -133,9 +133,9 @@ impl HlsRegistry {
         self.cameras.insert(assembler.camera_id, assembler);
     }
 
-    /// Remove a camera's assembler (runtime camera removal,
-    /// server/wiring.md runtime lifecycle). Subsequent `/streams/{id}/*`
-    /// requests 404; returns the assembler if one was registered.
+    /// Remove a camera's assembler (runtime camera removal). Subsequent
+    /// `/streams/{id}/*` requests 404; returns the assembler if one was
+    /// registered.
     pub fn deregister(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
         self.cameras
             .remove(&camera_id)
@@ -237,9 +237,9 @@ impl Token {
 fn master_playlist(init: &[u8]) -> String {
     let (codec, bandwidth) = match falcon_media::codec_info_from_init(init) {
         Some(info) => (info.codec.clone(), info.bandwidth()),
-        // The HEVC fallback is used only when the stream is KNOWN to be
-        // H.265 (the init's sample entry is hvc1) and the hvcC is
-        // unparsable; anything else falls back to H.264 (stream/hls.md D7).
+        // The HEVC fallback is used only when the stream is KNOWN to be H.265
+        // (the init's sample entry is hvc1) and the hvcC is unparsable;
+        // anything else falls back to H.264.
         None if falcon_media::init_video_codec(init) == Some(falcon_media::VideoCodec::H265) => {
             (HEVC_FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH)
         }

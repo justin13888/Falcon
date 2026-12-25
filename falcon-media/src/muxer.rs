@@ -5,9 +5,8 @@
 //!
 //! - [`Mp4SegmentMuxer`] is the production implementation: it emits valid
 //!   fragmented ISO-BMFF (fMP4) in-process — no `ffmpeg`, no external
-//!   process, no transcoding (see stream/recording.md D3). The init
-//!   segment is `ftyp + moov` with an `avcC` (H.264) or `hvcC` (H.265)
-//!   built from the stream's parameter sets, dispatched on
+//!   process, no transcoding. The init segment is `ftyp + moov` with an
+//!   `avcC` (H.264) or `hvcC` (H.265) built from the stream's parameter sets, dispatched on
 //!   `StreamParameters.video_codec`; each media segment is
 //!   `styp + moof + mdat` with the Annex-B access units repackaged as
 //!   4-byte length-prefixed NALs (AVCC/HVCC form).
@@ -62,8 +61,7 @@ pub trait SegmentMuxer: Send + Sync + 'static {
         duration: Duration,
     ) -> Result<Bytes, StreamError>;
 
-    /// Build one **partial fragment** of a segment — an LL-HLS part
-    /// ([stream/hls.md] `EXT-X-PART`).
+    /// Build one **partial fragment** of a segment — an LL-HLS part.
     ///
     /// A segment is the byte-exact concatenation of its parts, in order, so
     /// a part is a self-contained `moof`+`mdat` continuing the same track
@@ -94,18 +92,17 @@ pub trait SegmentMuxer: Send + Sync + 'static {
 }
 
 // ===========================================================================
-// Mp4SegmentMuxer — the production fMP4 muxer (stream/recording.md D3)
+// Mp4SegmentMuxer — the production fMP4 muxer
 // ===========================================================================
 
 /// Movie timescale (for `mvhd`); the media (video) timescale is 90 kHz.
 const MOVIE_TIMESCALE: u32 = 1000;
-/// Video media timescale in ticks per second (stream/recording.md Design).
+/// Video media timescale in ticks per second.
 const VIDEO_TIMESCALE: u32 = 90_000;
 /// The video track's id.
 const TRACK_ID: u32 = 1;
-/// The audio track's id, when the camera supplies audio
-/// (stream/recording.md "Audio track"). The audio track's timescale is the
-/// stream's own sample rate, never 90 kHz.
+/// The audio track's id, when the camera supplies audio. The audio track's
+/// timescale is the stream's own sample rate, never 90 kHz.
 const AUDIO_TRACK_ID: u32 = 2;
 /// Fallback per-sample duration (in 90 kHz ticks) when a segment carries a
 /// single sample and thus has no inter-sample DTS delta to reuse: 1/30 s.
@@ -123,13 +120,12 @@ const SAMPLE_FLAG_SYNC: u32 = 0x0200_0000;
 const SAMPLE_FLAG_NON_SYNC: u32 = 0x0101_0000;
 
 /// Production fMP4 muxer. Repackages Annex-B access units into fragmented
-/// ISO-BMFF entirely in-process (stream/recording.md D3): no decode, no
-/// re-encode, no external binary — just `avcC` construction and `moof`
-/// bookkeeping.
+/// ISO-BMFF entirely in-process: no decode, no re-encode, no external binary —
+/// just `avcC` construction and `moof` bookkeeping.
 ///
-/// The `mfhd.sequence_number` must equal `recorder segment sequence + 1`
-/// (stream/recording.md Design), but the [`SegmentMuxer`] trait does not
-/// hand the recorder's sequence to `build_segment`. Since the recorder calls
+/// The `mfhd.sequence_number` must equal `recorder segment sequence + 1`, but
+/// the [`SegmentMuxer`] trait does not hand the recorder's sequence to
+/// `build_segment`. Since the recorder calls
 /// [`init_segment`](SegmentMuxer::init_segment) exactly once at the start of
 /// each recording (before any `build_segment`), we reset an internal counter
 /// there and increment it per media segment — recovering the pinned
@@ -142,16 +138,15 @@ pub struct Mp4SegmentMuxer {
     /// The recording's tfdt origin: the first dts (90 kHz ticks) seen since
     /// the last `init_segment` (a fresh init segment == a new recording).
     /// `tfdt.baseMediaDecodeTime` is pinned relative to the RECORDING's first
-    /// frame (stream/recording.md), not the stream origin — after a parameter
-    /// rollover the stream dts keeps climbing but the new recording restarts
-    /// at 0. [`UNSET_BASE_DTS`] marks "no frame seen yet".
+    /// frame, not the stream origin — after a parameter rollover the stream
+    /// dts keeps climbing but the new recording restarts at 0.
+    /// [`UNSET_BASE_DTS`] marks "no frame seen yet".
     base_dts: Arc<AtomicU64>,
     /// The same recording origin kept in nanoseconds, set together with
-    /// [`base_dts`](Self::base_dts). The audio track's `tfdt` is derived
-    /// from this shared origin, expressed in the audio timescale
-    /// (stream/recording.md "Audio track": both tracks' `tfdt`s share the
-    /// ingest PTS origin), without the 90 kHz rounding the video field
-    /// carries.
+    /// [`base_dts`](Self::base_dts). The audio track's `tfdt` is derived from
+    /// this shared origin, expressed in the audio timescale (both tracks'
+    /// `tfdt`s share the ingest PTS origin), without the 90 kHz rounding the
+    /// video field carries.
     base_dts_nanos: Arc<AtomicU64>,
 }
 
@@ -181,10 +176,9 @@ impl Mp4SegmentMuxer {
     /// first part of each segment carries it and concatenating a segment's
     /// parts reproduces a single-fragment segment's structure.
     ///
-    /// `mfhd.sequence_number` comes from one monotonic per-recording
-    /// fragment counter shared by both callers ([stream/recording.md]
-    /// "Media segment"): with one part per segment it reproduces the
-    /// `recorder_seq + 1` numbering exactly, and with several it keeps
+    /// `mfhd.sequence_number` comes from one monotonic per-recording fragment
+    /// counter shared by both callers: with one part per segment it reproduces
+    /// the `recorder_seq + 1` numbering exactly, and with several it keeps
     /// climbing rather than repeating.
     fn build_fragment(
         &self,
@@ -193,9 +187,9 @@ impl Mp4SegmentMuxer {
         duration: Duration,
         with_styp: bool,
     ) -> Result<Bytes, StreamError> {
-        // Audio frames ride in the same batch (stream/recording.md "Audio
-        // track"); the video path below sees only the video frames, so a
-        // camera without audio is byte-identical to the audio-free muxer.
+        // Audio frames ride in the same batch; the video path below sees only
+        // the video frames, so a camera without audio is byte-identical to the
+        // audio-free muxer.
         let video: Vec<MediaFrame> = frames
             .iter()
             .filter(|f| matches!(f.kind, FrameKind::Video(_)))
@@ -232,9 +226,9 @@ impl Mp4SegmentMuxer {
             Err(existing) => existing,
         };
         let base_media_decode_time = first_dts.saturating_sub(origin);
-        // A segment only carries an audio traf when the session declared
-        // audio AND this batch holds audio frames — an empty trun would be
-        // structurally invalid (stream/recording.md "Audio track").
+        // A segment only carries an audio traf when the session declared audio
+        // AND this batch holds audio frames — an empty trun would be
+        // structurally invalid.
         let audio_run = match (&params.audio, audio_frames.is_empty()) {
             (Some(audio), false) => Some(build_audio_run(audio, &audio_frames, origin_nanos)),
             _ => None,
@@ -253,9 +247,8 @@ impl Mp4SegmentMuxer {
 #[async_trait]
 impl SegmentMuxer for Mp4SegmentMuxer {
     async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
-        // A fresh recording restarts the fragment sequence and the tfdt
-        // origin (stream/recording.md: baseMediaDecodeTime is relative to the
-        // recording's first frame).
+        // A fresh recording restarts the fragment sequence and the tfdt origin
+        // (baseMediaDecodeTime is relative to the recording's first frame).
         self.next_sequence.store(0, Ordering::SeqCst);
         self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
         self.base_dts_nanos.store(UNSET_BASE_DTS, Ordering::SeqCst);

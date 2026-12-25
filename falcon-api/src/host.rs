@@ -145,9 +145,8 @@ pub fn cors_layer(origins: &[Url]) -> CorsLayer {
 }
 
 /// Record one request in `falcon_http_requests_total{route, status}` and
-/// `falcon_http_request_seconds{route}` ([core/observability] catalog).
-/// `route` is always a path template, never the raw URI, so label
-/// cardinality stays bounded.
+/// `falcon_http_request_seconds{route}`. `route` is always a path template,
+/// never the raw URI, so label cardinality stays bounded.
 fn record_http_metrics(route: String, status: StatusCode, elapsed: std::time::Duration) {
     metrics::counter!(
         "falcon_http_requests_total",

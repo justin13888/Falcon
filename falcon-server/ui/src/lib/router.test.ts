@@ -1,6 +1,5 @@
-// Route-table tests: every documented client route (ops-ui.md "Serving")
-// resolves, and unknown paths fall back to the dashboard rather than a blank
-// page.
+// Route-table tests: every documented client route resolves, and unknown paths
+// fall back to the dashboard rather than a blank page.
 import { describe, expect, it } from "vitest";
 
 import { matchRoute } from "./router";

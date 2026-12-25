@@ -39,10 +39,9 @@ impl Default for CutConfig {
 pub struct SegmentCutter {
     cfg: CutConfig,
     frames: Vec<MediaFrame>,
-    /// Parallel audio buffer (stream/recording.md "Audio track"): audio
-    /// frames accumulate here and, at a cut, whichever fall inside the
-    /// emitted segment's PTS span ride out with it. Audio never influences
-    /// the cut decision.
+    /// Parallel audio buffer: audio frames accumulate here and, at a cut,
+    /// whichever fall inside the emitted segment's PTS span ride out with it.
+    /// Audio never influences the cut decision.
     audio: Vec<MediaFrame>,
     started_at: Option<Timestamp>,
     started_on_keyframe: bool,
@@ -54,14 +53,13 @@ pub struct SegmentCutter {
     part_independent: bool,
     /// PTS of the last video frame accepted into the open segment.
     ///
-    /// Two things need it, both of them about the part row Falcon publishes.
-    /// A part's media duration runs to where the *next* part begins, so the
-    /// cut has to be taken one frame early to keep that span inside
-    /// `PART-TARGET` ([stream/hls.md] `EXT-X-PART-INF`, RFC 8216bis
-    /// §4.4.4.9); predicting where the next frame lands needs the previous
-    /// interval. And a motion gate that skips frames leaves a hole in PTS
-    /// that is not media this part contains, so a part must be closed at the
-    /// last frame it actually holds rather than stretched across the gap.
+    /// Two things need it, both of them about the part row Falcon publishes. A
+    /// part's media duration runs to where the *next* part begins, so the cut
+    /// has to be taken one frame early to keep that span inside `PART-TARGET`
+    /// (RFC 8216bis §4.4.4.9); predicting where the next frame lands needs the
+    /// previous interval. And a motion gate that skips frames leaves a hole in
+    /// PTS that is not media this part contains, so a part must be closed at
+    /// the last frame it actually holds rather than stretched across the gap.
     last_pts: Option<Duration>,
     /// Largest inter-frame interval seen so far in this recording.
     ///
@@ -91,9 +89,8 @@ pub struct SegmentCutter {
 }
 
 /// One fragment to mux: the frames accumulated since the previous part
-/// boundary, and where the part sits in its segment ([stream/hls.md]
-/// `EXT-X-PART`). Without a part target every cut is a whole segment, which
-/// both opens and closes.
+/// boundary, and where the part sits in its segment. Without a part target
+/// every cut is a whole segment, which both opens and closes.
 #[derive(Debug)]
 pub struct PartCut {
     pub frames: Vec<MediaFrame>,
@@ -141,8 +138,7 @@ impl SegmentCutter {
     /// Buffer an audio frame alongside the open video segment. Audio is
     /// carried by video segments; while no segment is open (before the first
     /// video frame of a recording, or after a stall closed one) the frame is
-    /// dropped — there is nowhere durable for it (stream/recording.md
-    /// "Audio track").
+    /// dropped — there is nowhere durable for it.
     pub fn push_audio(&mut self, frame: MediaFrame) {
         if !self.segment_open {
             return;
@@ -153,8 +149,8 @@ impl SegmentCutter {
     /// Split the audio buffer at the cut boundary: frames with `pts <
     /// boundary` belong to the emitted fragment, the rest to the next one. An
     /// audio frame straddling the boundary belongs to the fragment containing
-    /// its `pts` (stream/recording.md "Audio track"). Parts partition audio
-    /// by the same rule segments do, only at a finer boundary.
+    /// its `pts`. Parts partition audio by the same rule segments do, only at
+    /// a finer boundary.
     fn take_audio_before(&mut self, boundary: Duration) -> Vec<MediaFrame> {
         let (out, keep) = std::mem::take(&mut self.audio)
             .into_iter()
@@ -329,18 +325,17 @@ impl SegmentCutter {
         // starts, so cutting once the span has already reached the target
         // always overshoots by whatever the frame interval is — invisible at
         // 20/25/30 fps where 0.5 s divides evenly, a violation at 15 fps
-        // (0.533) or 12.5 fps (0.560). So the cut is taken one frame early:
-        // if landing another frame would carry the span past the target,
-        // this part ends here instead.
-        // Outside a discontinuity the cut always lands on `frame.pts`, so
-        // consecutive parts abut and their durations sum to the segment's.
-        // Clamping a contiguous part back to its last frame would keep the
-        // ceiling but silently drop the media time between them, and an
-        // LL-HLS player derives the live edge from parts tiling the segment.
-        // Conformance is not this function's to guarantee alone: the
-        // assembler advertises a `PART-TARGET` that covers what was actually
-        // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
-        // outruns the estimate widens the promise instead of breaking it.
+        // (0.533) or 12.5 fps (0.560). So the cut is taken one frame early: if
+        // landing another frame would carry the span past the target, this
+        // part ends here instead. Outside a discontinuity the cut always lands
+        // on `frame.pts`, so consecutive parts abut and their durations sum to
+        // the segment's. Clamping a contiguous part back to its last frame
+        // would keep the ceiling but silently drop the media time between
+        // them, and an LL-HLS player derives the live edge from parts tiling
+        // the segment. Conformance is not this function's to guarantee alone:
+        // the assembler advertises a `PART-TARGET` that covers what was
+        // actually published, so an interval that outruns the estimate widens
+        // the promise instead of breaking it.
         if let Some(part_target) = self.cfg.part {
             // Clamped to the target: an estimate at or above it makes
             // `predicted` exceed the target for every frame past the first,
@@ -374,7 +369,7 @@ impl SegmentCutter {
         self.last_pts = Some(frame.pts);
         // Both sites are reached only when this frame is not a hole — a hole
         // returns above, having closed the segment — so the estimate is
-        // already never learned from one, as [stream/hls.md] says.
+        // already never learned from one.
         self.last_interval = interval;
         self.max_interval = self.max_interval.max(interval);
         self.frames.push(frame);

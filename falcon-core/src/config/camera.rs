@@ -42,16 +42,15 @@ pub struct CameraConfig {
     pub password: Option<CameraPassword>,
     /// Optional ONVIF device-service endpoint for this camera
     /// (conventionally `http://<host>/onvif/device_service`), consumed by
-    /// the pull-point event subscription (`onvif_events`, [stream/onvif]).
+    /// the pull-point event subscription (`onvif_events`).
     /// **ONVIF is opt-in per camera**: absent means Falcon never speaks
     /// ONVIF to it. ONVIF requests authenticate with the same `username`/`password_env`
-    /// pair as RTSP (stream/onvif.md D3).
+    /// pair as RTSP.
     #[serde(default)]
     pub onvif_url: Option<Url>,
     /// Subscribe to the camera's ONVIF pull-point event stream and feed its
-    /// motion notifications into recording ([stream/recording] "ONVIF
-    /// -triggered force-open"). Requires `onvif_url`: capability is declared,
-    /// never guessed from the RTSP host ([stream/onvif] D7).
+    /// motion notifications into recording. Requires `onvif_url`: capability
+    /// is declared, never guessed from the RTSP host.
     ///
     /// When the recording settings use `motion` mode the device's motion
     /// reinforces Falcon's own visual gate and takes over if that analysis
@@ -87,19 +86,17 @@ pub struct CameraConfig {
     #[serde(default = "default_segment_duration_seconds")]
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
-    /// Serve this camera's live streams as Low-Latency HLS
-    /// ([stream/hls] "Live"). On by default: `mise run e2e:live` holds it to
-    /// two seconds from camera to screen in a real browser (adr/0068). Off
-    /// serves plain HLS, several seconds behind; what is recorded is the
-    /// same either way.
+    /// Serve this camera's live streams as Low-Latency HLS. On by default:
+    /// `mise run e2e:live` holds it to two seconds from camera to screen in a
+    /// real browser (adr/0068). Off serves plain HLS, several seconds behind;
+    /// what is recorded is the same either way.
     #[serde(default = "default_llhls")]
     pub llhls: bool,
-    /// Target length of one LL-HLS partial segment, in seconds
-    /// ([stream/hls] `EXT-X-PART`). The live-edge latency floor: a player
-    /// can start playing a part as soon as it is muxed rather than waiting
-    /// for the whole segment. Parts are held in memory and never written to
-    /// storage, so lowering this costs CPU and RAM, never disk writes
-    /// ([operations/host-setup] "Write budget").
+    /// Target length of one LL-HLS partial segment, in seconds. The live-edge
+    /// latency floor: a player can start playing a part as soon as it is muxed
+    /// rather than waiting for the whole segment. Parts are held in memory and
+    /// never written to storage, so lowering this costs CPU and RAM, never
+    /// disk writes.
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
@@ -109,26 +106,26 @@ pub struct CameraConfig {
     /// window's mode, is `motion`.
     #[serde(default)]
     pub recording: RecordingSettings,
-    /// Fraction of the analysis pixels that must change before the gate
-    /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
-    /// with motion zones; today this is the whole-frame sensitivity.
+    /// Fraction of the analysis pixels that must change before the gate fires.
+    /// Per-zone overrides arrive with motion zones; today this is the
+    /// whole-frame sensitivity.
     #[serde(default = "default_motion_sensitivity")]
     #[validate(range(exclusive_min = 0.0, max = 1.0))]
     pub motion_sensitivity: f32,
-    /// Per-pixel absolute luma delta (of 0..255) counted as changed; below
-    /// it is sensor noise ([stream/recording] `LumaDeltaGate`, and the
-    /// analysis pipeline's motion regions, adr/0011).
+    /// Per-pixel absolute luma delta (of 0..255) counted as changed; below it
+    /// is sensor noise. The analysis pipeline's motion regions use it too
+    /// (adr/0011).
     #[serde(default = "default_motion_luma_threshold")]
     #[validate(range(min = 1, max = 255))]
     pub motion_luma_threshold: u8,
     /// Media time that must pass with no confirmed motion before the gate
-    /// returns to idle ([stream/recording] cooldown & hysteresis).
+    /// returns to idle.
     #[serde(default = "default_motion_cooldown_seconds")]
     #[validate(range(min = 0.0, max = 3600.0))]
     pub motion_cooldown_seconds: f64,
-    /// Named polygon motion zones ([stream/recording] "Per-camera polygon
-    /// zones"). Empty (the default) = one implicit zone covering the whole
-    /// frame at `motion_sensitivity`; zones are opt-in refinement.
+    /// Named polygon motion zones. Empty (the default) = one implicit zone
+    /// covering the whole frame at `motion_sensitivity`; zones are opt-in
+    /// refinement.
     #[serde(default)]
     pub zones: Vec<ZoneConfig>,
     /// Named polygons analysis never sees (adr/0038): their pixels are

@@ -4,8 +4,8 @@ use super::config::AudioStreamSpec;
 use crate::error::CvError;
 use crate::pcm::{AacPcmDecoder, AnalysisAccumulator, G711Law, MonoResampler};
 
-/// Per-camera PCM chain state (decode → downmix → resample → accumulate,
-/// cv/audio.md "Per-camera flow" step 1), built lazily from the first
+/// Per-camera PCM chain state (decode → downmix → resample → accumulate),
+/// built lazily from the first
 /// frame's [`AudioStreamSpec`].
 pub(super) enum PcmDecoder {
     Aac(AacPcmDecoder),
@@ -19,9 +19,8 @@ pub(super) struct CameraAudioState {
 }
 
 /// Outcome of a camera's PCM chain construction: a failed construction
-/// (unsupported AAC configuration) disables analysis for that camera with
-/// one WARN — it never fails the camera and never touches recording
-/// (cv/audio.md D3).
+/// (unsupported AAC configuration) disables analysis for that camera with one
+/// WARN — it never fails the camera and never touches recording.
 pub(super) enum CameraSlot {
     /// Boxed: the PCM chain (decoder + resampler + accumulator) is large
     /// next to the unit `Disabled` variant, and the map holds one slot per

@@ -1,6 +1,6 @@
-// The players and the stream tokens they carry (docs/api/auth.md "Stream
-// tokens"). The players run on fake timers against a stand-in for hls.js that
-// records what it was given, and a stubbed API that numbers its tokens.
+// The players and the stream tokens they carry. The players run on fake timers
+// against a stand-in for hls.js that records what it was given, and a stubbed
+// API that numbers its tokens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_RESTARTS, playLive, playRecorded, renewalDelay, withToken } from "./live";

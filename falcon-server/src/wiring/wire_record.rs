@@ -107,9 +107,9 @@ pub(super) fn spawn_orphan_sweeper(
     repos: &Repositories,
     shutdown: &GracefulShutdown,
 ) -> Option<JoinHandle<()>> {
-    // Orphan reconciliation ([stream/retention]): collects storage objects
-    // under `cameras/` that no DB row references (crash-mid-put garbage).
-    // One pass shortly after boot, then every `storage.orphan_sweep_interval`.
+    // Orphan reconciliation: collects storage objects under `cameras/` that no
+    // DB row references (crash-mid-put garbage). One pass shortly after boot,
+    // then every `storage.orphan_sweep_interval`.
     if config.storage.orphan_sweep_enabled {
         let orphan_cancel = shutdown.child_token();
         let orphan_sweeper = Arc::new(orphan_sweeper(config, storage, stores, repos));

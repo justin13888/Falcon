@@ -3,7 +3,7 @@
 //! Each [`CameraSupervisor`] wraps a single [`CameraIngest`] and a
 //! [`Recorder`] and keeps them alive across upstream disconnects, with
 //! exponential backoff between restarts and DB state updates so the
-//! GraphQL API can show the right camera state.
+//! API can show the right camera state.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ pub struct SupervisorConfig {
     pub camera_id: CameraId,
     pub backoff: BackoffConfig,
     /// After this many *consecutive* failures, mark the camera unhealthy
-    /// in the DB so the GraphQL API can surface it.
+    /// in the DB so the API can surface it.
     pub unhealthy_after_failures: u32,
     /// Frames the write queue between the pull and the recorder holds
     /// (#31): how far a stalled recorder may fall behind the camera before
@@ -84,13 +84,12 @@ pub struct CameraSupervisor {
     clock: Arc<dyn Clock>,
     /// When present, every frame stream is wrapped with [`tee_keyframes`]
     /// between ingest and recorder so keyframes fan out to the CV pipeline
-    /// without touching the recording path (stream/keyframes.md,
-    /// stream/supervision.md).
+    /// without touching the recording path.
     keyframe_broadcaster: Option<Arc<KeyframeBroadcaster>>,
     /// When present, the stream is additionally wrapped with
     /// [`falcon_ingest::tee_audio`] so audio frames fan out to the sound
-    /// classification consumer — non-blocking `try_send`, so the analyzer
-    /// can never backpressure recording (cv/audio.md D3).
+    /// classification consumer — non-blocking `try_send`, so the analyzer can
+    /// never backpressure recording.
     audio_tee: Option<tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
     /// Told of every session and frame the camera delivers (adr/0060).
     meter: Option<Arc<CameraMeter>>,
@@ -137,8 +136,7 @@ impl CameraSupervisor {
     /// Install the keyframe tee: every ingest frame stream is wrapped with
     /// [`tee_keyframes`] before it reaches the recorder, republishing each
     /// keyframe on `broadcaster` for the CV pipeline. Without this the chain
-    /// records but broadcasts nothing (stream/supervision.md Design,
-    /// stream/keyframes.md).
+    /// records but broadcasts nothing.
     #[must_use]
     pub fn with_keyframe_broadcaster(mut self, broadcaster: Arc<KeyframeBroadcaster>) -> Self {
         self.keyframe_broadcaster = Some(broadcaster);
@@ -147,10 +145,9 @@ impl CameraSupervisor {
 
     /// Install the audio tee: every ingest frame stream is additionally
     /// wrapped with [`falcon_ingest::tee_audio`], republishing each audio
-    /// frame to the sound-event classification consumer (cv/audio.md;
-    /// [stream/recording] "Audio track" — a separate tee, structurally
-    /// isolated from recording). A camera with no audio stream simply
-    /// produces no notices.
+    /// frame to the sound-event classification consumer (a separate tee,
+    /// structurally isolated from recording). A camera with no audio stream
+    /// simply produces no notices.
     #[must_use]
     pub fn with_audio_tee(
         mut self,
@@ -167,11 +164,11 @@ impl CameraSupervisor {
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), RecordError> {
         let mut consecutive_failures: u32 = 0;
         let mut backoff = self.config.backoff.start();
-        // Edge-triggered `camera:{id}` health component (core/event-bus.md):
-        // one Degraded on crossing `unhealthy_after_failures`, one Up on the
-        // reconnect that follows — never a repeat per retry iteration.
-        // The write queue degrades the same signal under its own cause while
-        // it drops frames, so the reconnect recovery below never masks it.
+        // Edge-triggered `camera:{id}` health component: one Degraded on
+        // crossing `unhealthy_after_failures`, one Up on the reconnect that
+        // follows — never a repeat per retry iteration. The write queue
+        // degrades the same signal under its own cause while it drops frames,
+        // so the reconnect recovery below never masks it.
         let health = Arc::new(HealthSignal::new(
             format!("camera:{}", self.config.camera_id),
             self.event_bus.clone(),
@@ -218,8 +215,7 @@ impl CameraSupervisor {
                     // ingest -> tee_keyframes -> recorder. The tee publishes
                     // every keyframe on the shared broadcaster (feeding the CV
                     // scheduler) and passes all frames through untouched, so
-                    // recording is never blocked or altered
-                    // (stream/keyframes.md Design, stream/supervision.md).
+                    // recording is never blocked or altered.
                     let stream: FrameStream = match &self.keyframe_broadcaster {
                         Some(broadcaster) => Box::pin(tee_keyframes(
                             self.config.camera_id,
@@ -229,9 +225,9 @@ impl CameraSupervisor {
                         )),
                         None => stream,
                     };
-                    // Audio tee (cv/audio.md): fan audio frames out to the
-                    // classification consumer. Composes with the keyframe
-                    // tee; both pass every frame through untouched.
+                    // Audio tee: fan audio frames out to the classification
+                    // consumer. Composes with the keyframe tee; both pass
+                    // every frame through untouched.
                     let stream: FrameStream = match &self.audio_tee {
                         Some(tx) => Box::pin(falcon_ingest::tee_audio(
                             self.config.camera_id,
@@ -478,10 +474,10 @@ mod tests {
         assert_eq!(final_state.state, CameraState::Disabled);
     }
 
-    /// S43: crossing `unhealthy_after_failures` publishes exactly one
+    /// Crossing `unhealthy_after_failures` publishes exactly one
     /// `SystemHealth{Degraded}` for `camera:{id}`, and the reconnect that
     /// follows publishes exactly one `SystemHealth{Up}` — the edge-triggered
-    /// `HealthSignal` contract (core/event-bus.md).
+    /// `HealthSignal` contract.
     #[tokio::test]
     async fn supervisor_emits_degraded_then_recovery_health_events() {
         use futures::StreamExt as _;
@@ -565,10 +561,9 @@ mod tests {
         assert_eq!(health, vec![HealthStatus::Degraded, HealthStatus::Up]);
     }
 
-    /// S21: the supervised chain installs `tee_keyframes` between ingest and
+    /// The supervised chain installs `tee_keyframes` between ingest and
     /// recorder, so a subscriber to the shared `KeyframeBroadcaster` observes
-    /// every keyframe the camera produces while the recorder still runs
-    /// (stream/keyframes.md Design, stream/supervision.md Design).
+    /// every keyframe the camera produces while the recorder still runs.
     #[tokio::test]
     async fn supervised_chain_broadcasts_keyframes() {
         use futures::StreamExt as _;

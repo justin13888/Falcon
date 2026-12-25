@@ -10,7 +10,7 @@ use crate::error::StreamError;
 use crate::frame::{MediaFrame, StreamParameters};
 
 // ===========================================================================
-// ConcatSegmentMuxer — test fixture (stream/recording.md)
+// ConcatSegmentMuxer — test fixture
 // ===========================================================================
 
 /// Test fixture that emits Annex-B NALs back to back.

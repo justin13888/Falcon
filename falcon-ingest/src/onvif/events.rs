@@ -2,15 +2,13 @@
 //! `http://www.onvif.org/ver10/events/wsdl` and the WS-BaseNotification /
 //! WS-Addressing dialects it builds on).
 //!
-//! A pull-point subscription is a device-side queue: `CreatePullPointSubscription`
-//! opens it, `PullMessages` long-polls it, `Renew` keeps it from expiring, and
-//! `Unsubscribe` closes it. Falcon consumes exactly one thing from that queue —
-//! whether the device currently sees motion — because that is the one signal it
-//! has a consumer for ([stream/recording.md] "ONVIF-triggered force-open").
+//! A pull-point subscription is a device-side queue:
+//! `CreatePullPointSubscription` opens it, `PullMessages` long-polls it,
+//! `Renew` keeps it from expiring, and `Unsubscribe` closes it. Falcon
+//! consumes exactly one thing from that queue — whether the device currently
+//! sees motion — because that is the one signal it has a consumer for.
 //! Everything else the device publishes (tampering, storage, relay outputs) is
-//! parsed past, not modelled: an unconsumed event type is speculation, and
-//! stream/onvif.md D6 was explicit that the shelf gets stocked only when
-//! something is there to eat.
+//! parsed past, not modelled: an unconsumed event type is speculation.
 //!
 //! Two topics carry motion in Profile S devices, and both are accepted
 //! because vendors split roughly evenly between them:
@@ -46,7 +44,7 @@ pub(crate) const ACTION_UNSUBSCRIBE: &str =
 /// query. `reference_parameters` is the raw XML the device asked to have
 /// echoed in the SOAP header of those calls; it is captured and replayed
 /// **verbatim from the response bytes** rather than re-serialized from the
-/// parsed tree, because the parsed tree keeps local names only (D2) and a
+/// parsed tree, because the parsed tree keeps local names only and a
 /// re-serialized parameter would lose the namespace binding the device
 /// matches on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,10 +207,10 @@ pub(crate) fn parse_subscription(
 /// Lift the inner XML of the first `ReferenceParameters` element out of a raw
 /// response body, preserving it byte for byte.
 ///
-/// Deliberately a byte-level slice rather than a re-serialization: WS-Addressing
-/// requires reference parameters be echoed *as the device wrote them*, and the
-/// parsed [`XmlNode`] tree has already discarded namespace prefixes by design
-/// (stream/onvif.md D2). Returns `None` for an absent, empty, or unterminated
+/// Deliberately a byte-level slice rather than a re-serialization:
+/// WS-Addressing requires reference parameters be echoed *as the device wrote
+/// them*, and the parsed [`XmlNode`] tree has already discarded namespace
+/// prefixes by design. Returns `None` for an absent, empty, or unterminated
 /// element — a device that sends none is the common case, not an error.
 fn extract_reference_parameters(raw: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(raw).ok()?;
@@ -319,7 +317,7 @@ fn motion_from_notification(message: &XmlNode) -> Option<MotionNotification> {
 
 /// Whether a topic expression names one of the two motion topics Falcon
 /// consumes. Matched on the path segments, prefix-agnostically, because the
-/// `tns1:` binding is a document-local prefix like every other (D2).
+/// `tns1:` binding is a document-local prefix like every other.
 fn topic_is_motion(topic: &str) -> bool {
     let path: Vec<&str> = topic
         .split('/')
@@ -379,9 +377,9 @@ mod tests {
     }
 
     /// Reference parameters must survive verbatim, namespace declaration and
-    /// all — the device matches on the binding, and the parsed tree has
-    /// thrown prefixes away (D2). This is why the extraction reads the raw
-    /// bytes rather than re-serializing.
+    /// all — the device matches on the binding, and the parsed tree has thrown
+    /// prefixes away. This is why the extraction reads the raw bytes rather
+    /// than re-serializing.
     #[test]
     fn reference_parameters_are_captured_byte_for_byte() {
         let raw = CREATE_RESPONSE.replace(

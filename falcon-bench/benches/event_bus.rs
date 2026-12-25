@@ -1,7 +1,6 @@
-//! Event-bus fan-out: publish cost and end-to-end delivery to N subscribers
-//! ([operations/benchmarks](../../docs/operations/benchmarks.md)). Every
-//! segment, detection, and state change crosses this bus; subscribers are
-//! HLS assemblers and GraphQL subscriptions.
+//! Event-bus fan-out: publish cost and end-to-end delivery to N subscribers.
+//! Every segment, detection, and state change crosses this bus; subscribers
+//! are HLS assemblers and API event streams.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

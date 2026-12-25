@@ -41,10 +41,10 @@ fn ops_bind_must_differ_from_the_main_bind() {
     assert!(server.validate().is_ok());
 }
 
-/// The WAL checkpoint policy is a pinned durability contract
-/// ([db/repositories] D9), not an incidental default: `1000` reproduces
-/// SQLite's implicit auto-checkpoint, `journal_size_limit_bytes` caps a
-/// `-wal` that would otherwise never shrink, and shutdown truncates.
+/// The WAL checkpoint policy is a pinned durability contract, not an
+/// incidental default: `1000` reproduces SQLite's implicit auto-checkpoint,
+/// `journal_size_limit_bytes` caps a `-wal` that would otherwise never shrink,
+/// and shutdown truncates.
 #[test]
 fn database_checkpoint_defaults_are_pinned() {
     let db = DatabaseConfig::default();
@@ -124,7 +124,7 @@ fn sample_camera() -> CameraConfig {
     }
 }
 
-/// The two cross-field rules S78-S80 introduced must fail at load rather
+/// The two cross-field rules between playlists and segments must fail at load rather
 /// than produce a playlist that promises what the recorder cannot cut, or
 /// a subscription with nowhere to connect.
 #[test]
@@ -402,13 +402,12 @@ fn execution_provider_parses_lowercase() {
     });
 }
 
-/// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
-/// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
-/// non-speech trigger classes.
+/// The `[audio]` defaults are the pinned ones — off by default, 30s
+/// debounce/cooldown, and the three non-speech trigger classes.
 #[test]
 fn audio_defaults_are_pinned() {
     let audio = AudioConfig::default();
-    assert!(!audio.enabled, "audio must be off by default (D7)");
+    assert!(!audio.enabled, "audio must be off by default");
     assert_eq!(audio.model_path, PathBuf::from("models/yamnet.onnx"));
     assert!((audio.confidence_threshold - 0.60).abs() < f32::EPSILON);
     assert_eq!(audio.event_debounce, Duration::from_secs(30));
@@ -434,8 +433,7 @@ fn audio_batch_bounds_are_validated() {
     }
 }
 
-/// S68: a misspelled trigger class is a load error, not a silently dead
-/// trigger.
+/// A misspelled trigger class is a load error, not a silently dead trigger.
 #[test]
 fn audio_rejects_unknown_trigger_class() {
     let audio = AudioConfig {
@@ -1008,9 +1006,9 @@ fn rejects_invalid_camera_url() {
     });
 }
 
-/// S64 (configuration.md `[cameras.<label>]`): the motion-gate keys are
-/// optional with the documented defaults — an existing config without
-/// them keeps loading, and the defaults match the pinned gate thresholds.
+/// The motion-gate keys are optional with the documented defaults — an
+/// existing config without them keeps loading, and the defaults match the
+/// pinned gate thresholds.
 #[test]
 fn motion_keys_default_to_documented_values() {
     Jail::expect_with(|jail| {
@@ -1104,9 +1102,9 @@ fn only_device_sources_use_onvif() {
     assert!(MotionSource::Both.uses_onvif());
 }
 
-/// S64: out-of-range motion keys are load errors, not silently clamped —
-/// `motion_sensitivity` must be in `(0.0, 1.0]` (0 would mean "every
-/// keyframe is motion") and `motion_luma_threshold` in `[1, 255]`.
+/// Out-of-range motion keys are load errors, not silently clamped —
+/// `motion_sensitivity` must be in `(0.0, 1.0]` (0 would mean "every keyframe
+/// is motion") and `motion_luma_threshold` in `[1, 255]`.
 #[test]
 fn out_of_range_motion_keys_are_rejected() {
     Jail::expect_with(|jail| {
@@ -1134,7 +1132,7 @@ fn out_of_range_motion_keys_are_rejected() {
 }
 
 /// A camera used by the zone tests below; `motion` mode with two
-/// documented-shape zones ([configuration] `cameras.<label>.zones`).
+/// documented-shape zones.
 fn zoned_camera_toml(zones: &str) -> String {
     format!(
         r#"
@@ -1154,9 +1152,8 @@ fn zoned_camera_toml(zones: &str) -> String {
     )
 }
 
-/// S65 (configuration.md `cameras.<label>.zones`): the documented
-/// `[[cameras.X.zones]]` shape parses — `name` + `polygon` + optional
-/// `sensitivity`, with an absent sensitivity inheriting
+/// The documented `[[cameras.X.zones]]` shape parses — `name` + `polygon` +
+/// optional `sensitivity`, with an absent sensitivity inheriting
 /// `motion_sensitivity` (represented as `None` until wiring resolves it).
 #[test]
 fn zones_parse_with_documented_shape() {
@@ -1191,8 +1188,8 @@ fn zones_parse_with_documented_shape() {
     });
 }
 
-/// S65: an absent `zones` key stays the empty list — the implicit
-/// whole-frame zone; existing zoneless configs keep loading unchanged.
+/// An absent `zones` key stays the empty list — the implicit whole-frame zone;
+/// existing zoneless configs keep loading unchanged.
 #[test]
 fn absent_zones_default_to_empty() {
     Jail::expect_with(|jail| {
@@ -1203,9 +1200,9 @@ fn absent_zones_default_to_empty() {
     });
 }
 
-/// S65: degenerate (< 3 vertices), out-of-range, bad-sensitivity,
-/// duplicate-name, and empty-name zones are load errors with messages
-/// naming the camera and the zone — never silently dead zones.
+/// Degenerate (< 3 vertices), out-of-range, bad-sensitivity, duplicate-name,
+/// and empty-name zones are load errors with messages naming the camera and
+/// the zone — never silently dead zones.
 #[test]
 fn invalid_zones_are_load_errors_with_pinned_messages() {
     let cases = [
@@ -1271,10 +1268,9 @@ fn invalid_zones_are_load_errors_with_pinned_messages() {
     }
 }
 
-/// S65 (configuration.md zone rasterization rule): a polygon that
-/// rasterizes to an empty mask at the 320x180 analysis resolution — too
-/// small or too degenerate to contain any pixel center — is a load
-/// error naming the camera and zone, not a silently dead zone.
+/// A polygon that rasterizes to an empty mask at the 320x180 analysis
+/// resolution — too small or too degenerate to contain any pixel center — is a
+/// load error naming the camera and zone, not a silently dead zone.
 #[test]
 fn sub_pixel_zone_is_a_load_error() {
     Jail::expect_with(|jail| {
@@ -1437,8 +1433,8 @@ fn zone_and_mask_names_are_independent() {
 }
 
 /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
-/// ingest exists, and pre-S31 such URLs silently recorded a synthetic test
-/// pattern (configuration.md `[cameras.<label>]`).
+/// ingest exists, and such URLs once silently recorded a synthetic test
+/// pattern.
 #[test]
 fn rejects_http_camera_url() {
     Jail::expect_with(|jail| {
@@ -1533,8 +1529,7 @@ fn rejects_unknown_or_out_of_range_synthetic_parameters() {
     }
 }
 
-/// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
-/// ONVIF device-service endpoint parses from TOML and defaults to
+/// The optional ONVIF device-service endpoint parses from TOML and defaults to
 /// absent — ONVIF is opt-in per camera.
 #[test]
 fn onvif_url_parses_and_defaults_to_absent() {
@@ -1576,8 +1571,8 @@ fn onvif_url_parses_and_defaults_to_absent() {
     });
 }
 
-/// S75: a non-HTTP(S) `onvif_url` is a load error with the pinned
-/// message — ONVIF device services speak SOAP over HTTP(S) only.
+/// A non-HTTP(S) `onvif_url` is a load error with the pinned message — ONVIF
+/// device services speak SOAP over HTTP(S) only.
 #[test]
 fn onvif_url_rejects_non_http_schemes() {
     let mut camera = CameraConfig {
@@ -1683,7 +1678,7 @@ fn removed_mqtt_section_is_a_load_error() {
     });
 }
 
-/// `server.enable_playground` is gone with the GraphQL Playground: a
+/// `server.enable_playground` is gone: a
 /// config that still sets it is a load error, never ignored.
 #[test]
 fn removed_enable_playground_key_is_a_load_error() {

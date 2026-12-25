@@ -1,5 +1,4 @@
-//! Model-gated integration test for the production ORT YOLO object detector
-//! (cv/detection.md `OrtYoloDetector`, discharges cv/detection.md V2).
+//! Model-gated integration test for the production ORT YOLO object detector.
 //!
 //! These tests are `#[ignore]` by default because they need a real YOLOv8 ONNX
 //! model artefact and a working ONNX Runtime — neither of which lives in the
@@ -41,8 +40,8 @@ async fn ort_yolo_load_exposes_full_coco_vocabulary() {
     let Some(detector) = load_detector().await else {
         return;
     };
-    // The production detector always advertises the full COCO-80 vocabulary and
-    // a stable metrics name (cv/detection.md Design).
+    // The production detector always advertises the full COCO-80 vocabulary
+    // and a stable metrics name.
     assert_eq!(detector.labels().len(), COCO_CLASSES.len());
     assert_eq!(detector.labels().len(), 80);
     assert_eq!(detector.name(), "ort-yolo");
@@ -72,8 +71,8 @@ async fn ort_yolo_runs_real_inference_and_returns_well_formed_detections() {
         .expect("inference on a valid model must not error");
 
     // Shape assertions: bounded count, valid geometry, valid confidence, and a
-    // label drawn from the COCO vocabulary — the contract every consumer relies
-    // on (cv/detection.md Design, postprocessing).
+    // label drawn from the COCO vocabulary — the contract every consumer
+    // relies on.
     assert!(
         detections.len() <= YoloConfig::default().max_detections,
         "detections must be capped at max_detections, got {}",

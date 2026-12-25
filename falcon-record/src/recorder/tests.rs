@@ -415,10 +415,10 @@ async fn a_reconnect_is_one_gap_in_the_measured_footage() {
     assert!((length - 59.0).abs() < 0.2, "{length}");
 }
 
-/// S47: a mid-stream SPS change rolls over to a fresh recording — two
-/// recording rows, each with its own init segment key, segment sequences
-/// restarting at 0, and every segment's bytes present in storage. An
-/// identical SPS/PPS re-send on the second keyframe must NOT roll over.
+/// A mid-stream SPS change rolls over to a fresh recording — two recording
+/// rows, each with its own init segment key, segment sequences restarting at
+/// 0, and every segment's bytes present in storage. An identical SPS/PPS
+/// re-send on the second keyframe must NOT roll over.
 #[tokio::test]
 async fn sps_change_rolls_over_to_new_recording() {
     use falcon_media::Mp4SegmentMuxer;
@@ -652,11 +652,10 @@ async fn rollover_start_failure_preserves_completed_status() {
     );
 }
 
-/// Rollover audio partitioning (stream/recording.md "Audio track"): the
-/// old recording's final segment carries only audio with `pts <` the
-/// rollover keyframe's; buffered audio at/past the boundary belongs to
-/// the NEW recording's first segment — the same rule every normal cut
-/// applies, previously violated by the wholesale drain.
+/// Rollover audio partitioning: the old recording's final segment carries only
+/// audio with `pts <` the rollover keyframe's; buffered audio at/past the
+/// boundary belongs to the NEW recording's first segment — the same rule every
+/// normal cut applies, previously violated by the wholesale drain.
 #[tokio::test]
 async fn rollover_partitions_audio_at_the_boundary() {
     use falcon_media::AudioCodec;
@@ -781,12 +780,12 @@ async fn rollover_partitions_audio_at_the_boundary() {
     );
 }
 
-/// S60: the rollover comparison is codec-symmetric — on an H.265 stream a
-/// mid-stream VPS change (SPS/PPS unchanged) rolls over to a fresh
-/// recording, and identical VPS/SPS/PPS re-sends never do. Runs the
-/// production `Mp4SegmentMuxer` (hvcC init construction, S61) with full
-/// parity to the H.264 sibling above: two recordings, distinct init
-/// segment keys with real bytes, sequences restarting at 0.
+/// The rollover comparison is codec-symmetric — on an H.265 stream a
+/// mid-stream VPS change (SPS/PPS unchanged) rolls over to a fresh recording,
+/// and identical VPS/SPS/PPS re-sends never do. Runs the production
+/// `Mp4SegmentMuxer` (hvcC init construction) with full parity to the
+/// H.264 sibling above: two recordings, distinct init segment keys with real
+/// bytes, sequences restarting at 0.
 #[tokio::test]
 async fn h265_vps_change_rolls_over_to_new_recording() {
     use falcon_media::Mp4SegmentMuxer;
@@ -895,10 +894,9 @@ async fn h265_vps_change_rolls_over_to_new_recording() {
     }
 }
 
-/// S67: audio frames on the stream ride into the muxed segments as a
-/// second traf, never influence cuts, and the recording completes
-/// normally. Audio arriving while no segment is open is dropped, not
-/// leaked into the next recording.
+/// Audio frames on the stream ride into the muxed segments as a second traf,
+/// never influence cuts, and the recording completes normally. Audio arriving
+/// while no segment is open is dropped, not leaked into the next recording.
 #[tokio::test]
 async fn audio_frames_ride_into_segments() {
     use falcon_media::Mp4SegmentMuxer;
@@ -1003,11 +1001,10 @@ async fn audio_frames_ride_into_segments() {
     );
 }
 
-/// An error escaping the frame loop (here: the motion gate, recording.md
-/// D5) must still finalize the recording row as `Failed`. A recording
-/// leaked `active` would claim the camera is recording forever, and its
-/// last chunk would be sealed by the chunk sweep, not the recording's
-/// end.
+/// An error escaping the frame loop (here: the motion gate) must still
+/// finalize the recording row as `Failed`. A recording leaked `active` would
+/// claim the camera is recording forever, and its last chunk would be sealed
+/// by the chunk sweep, not the recording's end.
 #[tokio::test]
 async fn motion_gate_error_ends_recording_as_failed() {
     let camera_id = CameraId::new();

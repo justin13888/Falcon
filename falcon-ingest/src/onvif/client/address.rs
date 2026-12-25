@@ -12,8 +12,8 @@ use crate::onvif::error::OnvifError;
 /// ONVIF hands the device three chances to redirect Falcon — the Capabilities
 /// XAddrs and the `SubscriptionReference/Address` of a pull point — and
 /// WS-BaseNotification legitimately permits the last of these to name a
-/// different host, so this cannot be pinned to the configured endpoint
-/// without breaking conforming devices ([stream/onvif.md] D9).
+/// different host, so this cannot be pinned to the configured endpoint without
+/// breaking conforming devices.
 ///
 /// What it does block is the shape that only ever means trouble. Before
 /// pull-point events the client ran solely on operator action; it now loops

@@ -9,9 +9,6 @@
 //! both loudly (`error!` with row identity, `falcon_cv_deferred_dropped_total`,
 //! and a `cv:persistence` degradation), never silently. Draining the queue
 //! to empty recovers the component.
-//!
-//! Design: [cv/pipeline](../../docs/cv/pipeline.md); component naming:
-//! [core/event-bus](../../docs/core/event-bus.md).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -85,10 +82,10 @@ pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,
     clock: Arc<dyn Clock>,
-    /// The `cv:persistence` component's ONE shared signal
-    /// (core/event-bus.md): every queue (motion-gate pump, analysis and audio
-    /// rows) holds the same instance, each degrading under its own [`Self::health_cause`],
-    /// so one queue draining to empty never masks the other's drops.
+    /// The `cv:persistence` component's ONE shared signal: every queue
+    /// (motion-gate pump, analysis and audio rows) holds the same instance,
+    /// each degrading under its own [`Self::health_cause`], so one queue
+    /// draining to empty never masks the other's drops.
     health: Arc<HealthSignal>,
     /// This queue's cause key on the shared signal — distinct per queue.
     health_cause: String,
@@ -111,7 +108,7 @@ impl DeferredWriteQueue {
     /// `health` is the `cv:persistence` component's shared signal;
     /// `health_cause` is this queue's own cause key on it — the CV and audio
     /// queues pass distinct causes so their episodes aggregate instead of
-    /// masking each other (core/event-bus.md `HealthSignal`).
+    /// masking each other.
     #[must_use]
     pub fn new(
         capacity: usize,
@@ -157,13 +154,11 @@ impl DeferredWriteQueue {
         }
     }
 
-    /// Retry queued writes FIFO through `sink`, stopping at the first
-    /// failure (the flush interval provides the backoff). Entries older than
-    /// `max_age` are dropped first. Draining to empty recovers
-    /// `cv:persistence`. The CV scheduler's queue holds detection/face rows
-    /// and the audio analyzer's holds audio rows
-    /// ([cv/audio](../../docs/cv/audio.md) deferred-write posture); the one
-    /// sink serves every kind.
+    /// Retry queued writes FIFO through `sink`, stopping at the first failure
+    /// (the flush interval provides the backoff). Entries older than `max_age`
+    /// are dropped first. Draining to empty recovers `cv:persistence`. The CV
+    /// scheduler's queue holds detection/face rows and the audio analyzer's
+    /// holds audio rows; the one sink serves every kind.
     pub async fn flush(&self, sink: &Arc<dyn DetectionSink>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
@@ -363,8 +358,8 @@ mod tests {
         statuses
     }
 
-    /// S49: rows enqueued during an outage land once the repo recovers, the
-    /// queue drains to empty, and the Degraded/Up pair brackets the episode.
+    /// Rows enqueued during an outage land once the repo recovers, the queue
+    /// drains to empty, and the Degraded/Up pair brackets the episode.
     #[tokio::test]
     async fn flush_retries_until_rows_land() {
         let clock = ManualClock::new();
@@ -440,8 +435,8 @@ mod tests {
         flusher.await.unwrap();
     }
 
-    /// S49: overflow drops the oldest entry loudly and degrades; draining the
-    /// queue afterwards recovers.
+    /// Overflow drops the oldest entry loudly and degrades; draining the queue
+    /// afterwards recovers.
     #[tokio::test]
     async fn overflow_drops_oldest_and_degrades() {
         let clock = ManualClock::new();
@@ -588,8 +583,7 @@ mod tests {
         assert!(!health.is_degraded());
     }
 
-    /// S49: entries older than `max_age` are dropped at flush, not retried
-    /// forever.
+    /// Entries older than `max_age` are dropped at flush, not retried forever.
     #[tokio::test]
     async fn expired_entries_drop_at_flush() {
         let clock = ManualClock::new();

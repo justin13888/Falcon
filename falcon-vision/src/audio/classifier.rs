@@ -8,7 +8,7 @@ use falcon_core::{AudioClass, CameraId};
 use crate::error::CvError;
 
 /// One classification produced by [`AudioClassifier::classify`]. Mirrors the
-/// shape of [`crate::Detection`] (cv/audio.md "Types").
+/// shape of [`crate::Detection`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundEvent {
     pub class: AudioClass,
@@ -19,8 +19,7 @@ pub struct SoundEvent {
 
 /// Sound-event classifier over one mono 16 kHz f32 PCM analysis buffer.
 /// Mirrors [`crate::ObjectDetector`] exactly in shape so the same
-/// mock/stub/ORT layering applies (cv/audio.md "The `AudioClassifier`
-/// trait").
+/// mock/stub/ORT layering applies.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait AudioClassifier: Send + Sync + 'static {
@@ -38,10 +37,10 @@ pub trait AudioClassifier: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 }
 
-/// Returns a canned event list ignoring the PCM (cv/audio.md
-/// `StubAudioClassifier`): tests, plus the wiring fallback when
-/// `audio.enabled = true` but no model file resolves — in that fallback the
-/// server logs a loud startup warning that audio classification is inert.
+/// Returns a canned event list ignoring the PCM: tests, plus the wiring
+/// fallback when `audio.enabled = true` but no model file resolves — in that
+/// fallback the server logs a loud startup warning that audio classification
+/// is inert.
 #[derive(Debug, Clone, Default)]
 pub struct StubAudioClassifier {
     pub events: Vec<SoundEvent>,

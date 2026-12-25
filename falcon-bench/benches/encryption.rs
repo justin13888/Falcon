@@ -1,9 +1,8 @@
-//! Envelope seal/open throughput at segment sizes
-//! ([operations/benchmarks](../../docs/operations/benchmarks.md)): every
-//! recorded byte passes through `seal` once (and `open` on playback), so this
-//! bounds per-camera recording overhead when encryption is enabled. The data
-//! key is cached after the first seal, so this measures XChaCha20-Poly1305
-//! under a warm data key (adr/0051).
+//! Envelope seal/open throughput at segment sizes: every recorded byte passes
+//! through `seal` once (and `open` on playback), so this bounds per-camera
+//! recording overhead when encryption is enabled. The data key is cached after
+//! the first seal, so this measures XChaCha20-Poly1305 under a warm data key
+//! (adr/0051).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

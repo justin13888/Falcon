@@ -55,7 +55,7 @@ fn a_nonsense_target_is_a_usage_error() {
 
 /// Some cameras answer GetStreamUri with `user:pass@` inline. Printing that
 /// would put a password in terminal scrollback and, under --toml, in a
-/// config file -- which configuration.md D5 keeps credentials out of.
+/// config file -- which holds no secret on purpose.
 #[test]
 fn inline_credentials_are_stripped_from_a_stream_uri() {
     let uri = Url::parse("rtsp://admin:hunter2@192.0.2.10:554/Streaming/Channels/101").unwrap();

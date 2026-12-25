@@ -9,20 +9,19 @@ use tracing::{error, warn};
 
 use super::{HlsRegistry, INIT, PLAYLIST, SEGMENT, Token, media};
 
-/// Maximum `end − start` span a single VOD playlist may cover, in seconds
-/// (6 hours — stream/hls.md "Maximum span"). A request exceeding it is a 400
-/// with [`vod_span_rejection_message`]'s pinned text, never a silent
-/// truncation.
+/// Maximum `end − start` span a single VOD playlist may cover, in seconds (6
+/// hours). A request exceeding it is a 400 with
+/// [`vod_span_rejection_message`]'s pinned text, never a silent truncation.
 pub(super) const VOD_MAX_SPAN_SECONDS: i64 = 21_600;
 
-/// Pinned 400 body for an over-long VOD range (stream/hls.md "Maximum span").
+/// Pinned 400 body for an over-long VOD range.
 fn vod_span_rejection_message() -> String {
     format!("vod range exceeds maximum span of {VOD_MAX_SPAN_SECONDS} seconds")
 }
 
 /// Query for `vod.m3u8`. Both parameters are required RFC 3339 instants with
 /// an explicit offset, bounding the half-open `[start, end)` range the
-/// playlist covers (stream/hls.md "Time-range VOD playlists").
+/// playlist covers.
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct VodQuery {
     start: String,
@@ -62,7 +61,7 @@ pub(super) async fn vod_handler(
             .into_response();
     }
     // Over-long ranges are refused with the pinned message, never silently
-    // truncated (stream/hls.md "Maximum span").
+    // truncated.
     if end.duration_since(start) > jiff::SignedDuration::from_secs(VOD_MAX_SPAN_SECONDS) {
         return (StatusCode::BAD_REQUEST, vod_span_rejection_message()).into_response();
     }

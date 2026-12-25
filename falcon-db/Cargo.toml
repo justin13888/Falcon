@@ -37,8 +37,8 @@ assert_matches = { workspace = true }
 # Camera settings carry substream and ONVIF URLs (repositories/camera.rs).
 url = { workspace = true }
 mockall = { workspace = true }
-# Asserts the WAL-checkpoint counters land with the labels the metrics
-# catalog pins (docs/core/observability.md).
+# Asserts the WAL-checkpoint counters land with the labels
+# docs/reference/metrics.md lists.
 metrics-util = { workspace = true }
 
 [lints]

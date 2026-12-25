@@ -1,12 +1,12 @@
-//! Error taxonomy for the ONVIF client (stream/onvif.md).
+//! Error taxonomy for the ONVIF client.
 //!
 //! ONVIF errors get their own enum rather than variants on
-//! [`StreamError`](falcon_media::StreamError): the media pipeline's one-enum rule
-//! (stream/ingest.md D5) is scoped to the frame path, whose sole error
-//! consumer — the supervisor — only distinguishes `Shutdown` from everything
-//! else. The ONVIF client's consumers (`falcon camera doctor` and
-//! `falcon discover`) need the opposite: granular, typed failures they can map to
-//! distinct API errors and exit codes (stream/onvif.md D4).
+//! [`StreamError`](falcon_media::StreamError): the media pipeline's one-enum
+//! rule is scoped to the frame path, whose sole error consumer — the
+//! supervisor — only distinguishes `Shutdown` from everything else. The ONVIF
+//! client's consumers (`falcon camera doctor` and `falcon discover`) need the
+//! opposite: granular, typed failures they can map to distinct API errors and
+//! exit codes.
 
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ pub enum OnvifError {
 
     /// The device rejected the request as unauthenticated or unauthorized
     /// (HTTP 401/403). Usually wrong WS-UsernameToken credentials, or a
-    /// device that insists on HTTP-level auth (out of scope, D3).
+    /// device that insists on HTTP-level auth (out of scope).
     #[error("onvif device refused credentials (http {status})")]
     Unauthorized {
         /// The HTTP status code the device answered with (401 or 403).
@@ -53,8 +53,8 @@ pub enum OnvifError {
     Parse(String),
 
     /// Credentials could not be resolved: `username` set without
-    /// `password_env`, or the named env var is missing/unreadable. Mirrors
-    /// the RTSP ingest's credential scheme (configuration.md D5).
+    /// `password_env`, or the named env var is missing/unreadable. Mirrors the
+    /// RTSP ingest's credential scheme.
     #[error("onvif credentials: {0}")]
     Credentials(String),
 

@@ -272,7 +272,7 @@ fn drive_edges(edges: &[(Edge, i64)]) -> (Vec<(bool, bool)>, bool, usize) {
     (decided, stepped, edges_seen)
 }
 
-/// #110 review D2: motion opened before a backward step and closed after
+/// Motion opened before a backward step and closed after
 /// it, by more than the motion plus the cooldown, with a recorder that
 /// decides nothing until after the close.
 #[test]

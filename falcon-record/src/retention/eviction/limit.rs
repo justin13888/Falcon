@@ -21,7 +21,7 @@ pub(super) enum Space {
 pub(in crate::retention) struct StoreLimit {
     pub(super) space: Space,
     pub(super) config: EvictionConfig,
-    /// The limit's own component (core/event-bus.md), edge-triggered.
+    /// The limit's own component, edge-triggered.
     pub(super) health: HealthSignal,
     pub(super) bus: Arc<dyn EventBus>,
     /// Mirrors the `falcon_storage_eviction_active` gauge.

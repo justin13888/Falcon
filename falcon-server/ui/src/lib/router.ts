@@ -1,7 +1,7 @@
-// Hand-rolled history-API router (ops-ui.md "Serving"): every client route
-// lives under /ui and resolves on hard reload through the server's SPA
-// fallback, so all this module does is map pathnames to views and push
-// history entries. No dependency: the route table is short.
+// Hand-rolled history-API router: every client route lives under /ui and
+// resolves on hard reload through the server's SPA fallback, so all this
+// module does is map pathnames to views and push history entries. No
+// dependency: the route table is short.
 
 import { writable, type Readable } from "svelte/store";
 
@@ -31,9 +31,9 @@ const PAGES = [
 export type PageView = (typeof PAGES)[number];
 
 /**
- * Map a pathname under /ui to a view. Unknown paths fall back to the
- * dashboard — the SPA fallback already served the shell for them, and a
- * blank page helps nobody (ops-ui.md).
+ * Map a pathname under /ui to a view. Unknown paths fall back to the dashboard
+ * — the SPA fallback already served the shell for them, and a blank page helps
+ * nobody.
  */
 export function matchRoute(url: string): Route {
   // Accept a full path with query string: whatever names a moment links to

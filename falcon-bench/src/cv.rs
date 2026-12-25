@@ -10,17 +10,17 @@ use super::Args;
 use super::scrape::{histogram_percentiles, metric_sum};
 use super::server::Server;
 
-/// Environment variable that gates the model-dependent `cv` scenario (A2):
-/// it must point at a real ONNX file, else `cv` is skipped and reported so.
+/// Environment variable that gates the model-dependent `cv` scenario: it must
+/// point at a real ONNX file, else `cv` is skipped and reported so.
 pub(super) const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
 
-/// Model-gated CV throughput scenario (A2). Drives the release binary with
+/// Model-gated CV throughput scenario. Drives the release binary with
 /// detection enabled against the ONNX model in `FALCON_BENCH_YOLO_MODEL`, then
 /// reads Falcon's own `falcon_cv_*` counters over the recording window. If the
-/// env var is unset or does not point at a file the scenario is **skipped** and
-/// reported as such — no server is spawned and the harness still exits 0. Per
-/// D3 the harness stays a thin driver: throughput/latency numbers come straight
-/// from Falcon's Prometheus histograms.
+/// env var is unset or does not point at a file the scenario is **skipped**
+/// and reported as such — no server is spawned and the harness still exits 0.
+/// The harness stays a thin driver: throughput/latency numbers come
+/// straight from Falcon's Prometheus histograms.
 pub(super) async fn cv(args: &Args, data_dir: &Path) -> serde_json::Value {
     let model = match resolve_yolo_model(std::env::var_os(YOLO_MODEL_ENV)) {
         Ok(path) => path,
@@ -88,9 +88,10 @@ pub(super) async fn cv(args: &Args, data_dir: &Path) -> serde_json::Value {
     report
 }
 
-/// Resolve `FALCON_BENCH_YOLO_MODEL` (raw value) to a real ONNX file, or return
-/// the human-readable skip reason recorded in the report (A2). Taking the value
-/// as an argument keeps the gate unit-testable without touching process env.
+/// Resolve `FALCON_BENCH_YOLO_MODEL` (raw value) to a real ONNX file, or
+/// return the human-readable skip reason recorded in the report. Taking the
+/// value as an argument keeps the gate unit-testable without touching process
+/// env.
 pub(super) fn resolve_yolo_model(raw: Option<OsString>) -> Result<PathBuf, String> {
     match raw {
         None => Err(format!("{YOLO_MODEL_ENV} is unset")),

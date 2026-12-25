@@ -1,8 +1,8 @@
 //! ArcFace embedding via `ort`.
 //!
 //! Inputs:  `(1, 3, 112, 112)` f32 RGB CHW normalized to `[-1, 1]` via the
-//!          pinned ArcFace/InsightFace convention `(x/255 − 0.5)/0.5`
-//!          (cv/face.md D1). Standard `arcface.onnx` exports are trained with
+//!          pinned ArcFace/InsightFace convention `(x/255 − 0.5)/0.5`.
+//!          Standard `arcface.onnx` exports are trained with
 //!          mean/std 127.5; feeding `[0, 1]` silently degrades embeddings.
 //! Outputs: `(1, 512)` f32 embedding, L2-normalized here before return.
 
@@ -69,7 +69,7 @@ impl FaceEmbedder for OrtArcFaceEmbedder {
             self.config.input_size,
             image::imageops::FilterType::Triangle,
         );
-        // Pinned ArcFace normalization: (x/255 − 0.5)/0.5 ⇒ [-1, 1] (D1).
+        // Pinned ArcFace normalization: (x/255 − 0.5)/0.5 ⇒ [-1, 1].
         let input_tensor: Array4<f32> = rgb_to_tensor_arcface(&resized, self.config.input_size)?;
         let session = self.session.clone();
         let dim = self.config.dimension;

@@ -203,7 +203,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         id,
         name: format!("synthetic-{id}"),
         // The explicit `synthetic://` scheme selects the test-pattern ingest
-        // in wiring (server/wiring.md matrix); cadence stays at the defaults.
+        // in wiring; cadence stays at the defaults.
         url: Url::parse("synthetic://test-pattern/stream").expect("static url"),
         substream_url: None,
         username: None,

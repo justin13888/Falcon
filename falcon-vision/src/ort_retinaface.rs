@@ -1,14 +1,13 @@
 //! RetinaFace ONNX face detector backed by `ort`.
 //!
-//! This is the production [`FaceDetector`] implementation (cv/face.md
-//! `OrtRetinaFaceDetector`). Like [`crate::ort_yolo`] it is not exercised by
-//! `cargo test` (which would need a vendored ONNX model and a working ONNX
-//! Runtime); the model-gated integration test in `tests/ort_retinaface_arcface.rs`
-//! drives it end-to-end against a real model file.
+//! This is the production [`FaceDetector`] implementation. Like
+//! [`crate::ort_yolo`] it is not exercised by `cargo test` (which would need a
+//! vendored ONNX model and a working ONNX Runtime); the model-gated
+//! integration test in `tests/ort_retinaface_arcface.rs` drives it end-to-end
+//! against a real model file.
 //!
 //! Inputs:  `(1, 3, S, S)` f32 RGB CHW in `[0, 1]`, letterboxed to a square
-//!          `S` (default 640), same convention as the YOLO detector
-//!          (cv/detection.md, cv/face.md).
+//!          `S` (default 640), same convention as the YOLO detector.
 //! Outputs: the canonical three-head RetinaFace layout — box regressions
 //!          `(1, N, 4)`, class scores `(1, N, 2)`, and 5-point landmark
 //!          regressions `(1, N, 10)`, where `N` is the number of anchor priors
@@ -38,7 +37,7 @@ pub struct RetinaFaceConfig {
     /// so it must match the model's expected input.
     pub input_size: u32,
     /// Minimum face score (post-softmax) to keep a candidate. Wired from
-    /// `face.detector_confidence` (cv/face.md).
+    /// `face.detector_confidence`.
     pub confidence_threshold: f32,
     /// IoU threshold for single-class NMS over face boxes.
     pub iou_threshold: f32,
@@ -105,8 +104,8 @@ impl FaceDetector for OrtRetinaFaceDetector {
         let input_tensor: Array4<f32> = rgb_to_tensor(&lb, size)?;
         let session = self.session.clone();
         let config = self.config.clone();
-        // Inference is CPU-blocking; offload (cv/face.md, same rationale as the
-        // other ORT impls — single in-flight run behind a Mutex).
+        // Inference is CPU-blocking; offload (same rationale as the other ORT
+        // impls — single in-flight run behind a Mutex).
         let faces = tokio::task::spawn_blocking(move || {
             let mut guard = session.lock();
             run_inference(

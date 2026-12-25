@@ -5,10 +5,9 @@
 //! The host forwards each request into the Kynos service inside
 //! [`RequestMeta::scope`], so code that runs while the service serves it --
 //! the authenticator logging a rejected token, a handler writing an audit
-//! entry -- reads it back with [`RequestMeta::current`]. Telemetry only,
-//! never an authorization input (api/http.md D7). A request that did not
-//! come through the host (an in-process test client) has none, and the
-//! consumers omit the fields.
+//! entry -- reads it back with [`RequestMeta::current`]. Telemetry only, never
+//! an authorization input. A request that did not come through the host (an
+//! in-process test client) has none, and the consumers omit the fields.
 
 use std::future::Future;
 use std::net::IpAddr;

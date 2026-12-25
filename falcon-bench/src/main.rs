@@ -1,5 +1,4 @@
-//! Falcon e2e benchmark harness
-//! ([operations/benchmarks](../../docs/operations/benchmarks.md) Layer 2).
+//! Falcon e2e benchmark harness.
 //!
 //! Spawns the **compiled `falcon` binary** as a child process with a
 //! generated config of `synthetic://` cameras, measures via wall clock,
@@ -30,10 +29,7 @@ use scrape::metric_sum;
 use server::Server;
 
 #[derive(Parser, Debug)]
-#[command(
-    name = "falcon-bench",
-    about = "Falcon end-to-end benchmark harness (docs/operations/benchmarks.md)"
-)]
+#[command(name = "falcon-bench", about = "Falcon end-to-end benchmark harness")]
 struct Args {
     /// Scenario: record-throughput | api-search | boot-to-ready | cv |
     /// crash-recovery | all (`cv` is model-gated: skipped unless
@@ -55,7 +51,7 @@ struct Args {
     /// Measured recording window in seconds.
     #[arg(long, default_value_t = 60)]
     duration: u64,
-    /// GraphQL query iterations for latency percentiles.
+    /// API query iterations for latency percentiles.
     #[arg(long, default_value_t = 200)]
     queries: u32,
     /// Data directory (database + segments). Defaults to a temp dir; point
@@ -119,8 +115,8 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
             results.insert("api_search".into(), search);
         }
     }
-    // `cv` always contributes a result under `all`; it resolves to a skip
-    // stub when no model is available (A2) so `all` never fails on its account.
+    // `cv` always contributes a result under `all`; it resolves to a skip stub
+    // when no model is available so `all` never fails on its account.
     if all || args.scenario == "cv" {
         results.insert("cv".into(), cv(args, data_dir).await);
     }
@@ -190,7 +186,7 @@ async fn boot_to_ready(args: &Args, data_dir: &Path) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
-/// One recording window over N synthetic cameras, then GraphQL latency
+/// One recording window over N synthetic cameras, then API latency
 /// percentiles against the rows it produced. Shares a server so the search
 /// scenario queries realistic data.
 async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, serde_json::Value) {

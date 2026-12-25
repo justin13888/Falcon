@@ -8,14 +8,13 @@ use falcon_core::CameraConfig;
 use falcon_media::{AlwaysRecord, MotionGate, VideoCodec};
 use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 
-/// Select a camera's motion gate from its recording settings (adr/0044,
-/// [server/wiring](../../docs/server/wiring.md) matrix): a camera whose
-/// mode, or any schedule window's mode, is `motion` gets the production
-/// `LumaDeltaGate` built from its `motion_*` thresholds; any other the
-/// neutral `AlwaysRecord`. The gate never drops a frame: its verdict only
-/// marks the chunk as having motion, which retention reads. `PayloadDeltaGate` is a
-/// dev/test stand-in and is never selected here. Pure so it is unit-testable
-/// without standing up the whole camera chain.
+/// Select a camera's motion gate from its recording settings (adr/0044): a
+/// camera whose mode, or any schedule window's mode, is `motion` gets the
+/// production `LumaDeltaGate` built from its `motion_*` thresholds; any other
+/// the neutral `AlwaysRecord`. The gate never drops a frame: its verdict only
+/// marks the chunk as having motion, which retention reads. `PayloadDeltaGate`
+/// is a dev/test stand-in and is never selected here. Pure so it is
+/// unit-testable without standing up the whole camera chain.
 ///
 /// The second element is the same luma gate as a concrete handle for the
 /// decoded-keyframe feed ([`MotionGateDirectory`]); `None` for
@@ -23,11 +22,11 @@ use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 ///
 /// `analysis` is the keyframe decoder's codec capability
 /// ([`analysis_capability_from_decoder`]): the gate uses it to fail open on
-/// the first frame of a stream whose codec the backend cannot decode at all
-/// — the camera's codec is only known post-connect, so the check lives in
-/// the gate, not here ([stream/recording] D11).
-/// What [`select_motion_gate`] built for one camera: the gate the recorder
-/// consults, plus the pieces the composition root has to keep wiring.
+/// the first frame of a stream whose codec the backend cannot decode at all —
+/// the camera's codec is only known post-connect, so the check lives in the
+/// gate, not here. What [`select_motion_gate`] built for one camera: the gate
+/// the recorder consults, plus the pieces the composition root has to keep
+/// wiring.
 pub(crate) struct SelectedMotion {
     /// The gate handed to the `Recorder`.
     pub(crate) gate: Arc<dyn MotionGate>,
@@ -64,10 +63,10 @@ pub(crate) fn select_motion_gate(
     });
 
     // Four combinations, and the interesting one is the first: with both
-    // sensors the visual gate leads and the device covers for it if its
-    // codec turns out to be undecodable ([stream/recording] D11) — which is
-    // only knowable after connect, so the handover is a runtime property of
-    // the composite rather than a choice made here.
+    // sensors the visual gate leads and the device covers for it if its codec
+    // turns out to be undecodable — which is only knowable after connect, so
+    // the handover is a runtime property of the composite rather than a choice
+    // made here.
     let gate: Arc<dyn MotionGate> = match (&luma, &onvif) {
         (Some(luma), Some(onvif)) => Arc::new(falcon_vision::OnvifBackedGate::new(
             luma.clone(),
@@ -81,9 +80,8 @@ pub(crate) fn select_motion_gate(
     SelectedMotion { gate, luma, onvif }
 }
 
-/// Delivers a pull-point subscription's motion into a camera's visual gate
-/// as the same one-way force-open a qualifying sound event uses
-/// ([cv/audio] "Audio-triggered recording").
+/// Delivers a pull-point subscription's motion into a camera's visual gate as
+/// the same one-way force-open a qualifying sound event uses.
 ///
 /// Only the start edge is acted on. The device saying "motion ended" must
 /// never *close* a gate that Falcon's own analysis is still holding open —
@@ -197,12 +195,11 @@ pub(crate) fn onvif_motion_sink(
     }
 }
 
-/// Map the keyframe decoder's codec capability
-/// (`KeyframeDecoder::supports`, cv/pipeline.md "Codec capability" / D7)
-/// into the stream-side vocabulary the motion gates consult
-/// ([stream/recording] D11 fail-open latch). The match is exhaustive both
-/// ways: a new stream codec is a compile error here, never a codec the gate
-/// silently believes analyzable.
+/// Map the keyframe decoder's codec capability (`KeyframeDecoder::supports`)
+/// into the stream-side vocabulary the
+/// motion gates consult. The match is exhaustive both ways: a new stream codec
+/// is a compile error here, never a codec the gate silently believes
+/// analyzable.
 pub(crate) fn analysis_capability_from_decoder(
     decoder: &Arc<dyn falcon_vision::KeyframeDecoder>,
 ) -> AnalysisCapability {
@@ -221,13 +218,11 @@ pub(crate) fn analysis_capability_from_decoder(
     }
 }
 
-/// Map `cameras.<label>.zones` to the gate's zone list, resolving each
-/// zone's inherited sensitivity: a zone without an explicit `sensitivity`
-/// uses the camera's `motion_sensitivity`
-/// ([configuration](../../docs/configuration.md) `zones[].sensitivity`,
-/// [stream/recording] "Per-camera polygon zones"). Geometry and range
-/// validation (and the empty-mask rasterization rule) already ran at config
-/// load. Pure, like [`select_motion_gate`], for unit testing.
+/// Map `cameras.<label>.zones` to the gate's zone list, resolving each zone's
+/// inherited sensitivity: a zone without an explicit `sensitivity` uses the
+/// camera's `motion_sensitivity`. Geometry and range validation (and the
+/// empty-mask rasterization rule) already ran at config load. Pure, like
+/// [`select_motion_gate`], for unit testing.
 pub(super) fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_vision::MotionZone> {
     cfg.zones
         .iter()
@@ -240,11 +235,10 @@ pub(super) fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_vision::Mot
 }
 
 /// Live map from camera to its `LumaDeltaGate`, bridging the CV scheduler's
-/// decoded-keyframe feed ([`falcon_vision::DecodedKeyframeSink`]) to the per-camera
-/// gates the recorders consult ([stream/recording] D8,
-/// [stream/keyframes] "Two consumers"). The camera registry inserts a gate
-/// when it starts a chain using motion mode and removes it on stop, so
-/// runtime add/rebuild/remove keep the feed correct.
+/// decoded-keyframe feed ([`falcon_vision::DecodedKeyframeSink`]) to the
+/// per-camera gates the recorders consult. The camera registry inserts a gate
+/// when it starts a chain using motion mode and removes it on stop, so runtime
+/// add/rebuild/remove keep the feed correct.
 #[derive(Debug, Default)]
 pub(crate) struct MotionGateDirectory {
     gates:
@@ -275,10 +269,9 @@ impl falcon_vision::DecodedKeyframeSink for MotionGateDirectory {
     }
 }
 
-/// The audio analyzer's one-way gate-open signal (cv/audio.md
-/// "Audio-triggered recording") rides the same directory: a qualifying
-/// sound event forces the camera's `LumaDeltaGate` open for the cooldown.
-/// A camera with no registered gate — no motion mode, i.e.
+/// The audio analyzer's one-way gate-open signal rides the same directory: a
+/// qualifying sound event forces the camera's `LumaDeltaGate` open for the
+/// cooldown. A camera with no registered gate — no motion mode, i.e.
 /// `AlwaysRecord` — already marks every chunk as motion, so the no-op is
 /// correct, not a loss.
 impl falcon_vision::RecordingTrigger for MotionGateDirectory {

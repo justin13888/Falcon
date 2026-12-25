@@ -11,7 +11,7 @@ pub struct RecorderConfig {
     pub camera_id: CameraId,
     /// Target segment length, measured in media time (PTS delta, not wall
     /// clock): we cut on the first keyframe once `frame.pts - first_pts`
-    /// reaches this. See recording.md D2.
+    /// reaches this.
     pub target_segment_duration: Duration,
     /// Maximum segment length before we cut anyway, even without a keyframe.
     /// Acts as a safety net against bad ingest streams.

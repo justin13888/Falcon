@@ -1,10 +1,9 @@
 //! Motion gating.
 //!
-//! A camera in motion mode marks each chunk by whether anything is
-//! "happening" in the scene, and retention keeps or discards the chunk on
-//! that mark (adr/0044); the recorder writes every frame either way.
-//! [`LumaDeltaGate`] is the production gate
-//! ([stream/recording](../../docs/stream/recording.md) Design).
+//! A camera in motion mode marks each chunk by whether anything is "happening"
+//! in the scene, and retention keeps or discards the chunk on that mark
+//! (adr/0044); the recorder writes every frame either way. [`LumaDeltaGate`]
+//! is the production gate.
 
 mod compare;
 mod config;
@@ -34,17 +33,14 @@ use compare::rebuild_masks_if_stale;
 pub use config::{AnalysisCapability, LumaDeltaConfig, MotionZone};
 pub use payload::PayloadDeltaGate;
 
-/// Fixed analysis-buffer width ([stream/recording] `LumaDeltaGate` step 1):
-/// resolution-independent, so a 4K and a 720p camera share one threshold
-/// scale. Shared with `falcon-core`, where config validation rasterizes zone
-/// polygons at the same resolution
-/// ([configuration](../../docs/configuration.md) zone rasterization rule).
+/// Fixed analysis-buffer width: resolution-independent, so a 4K and a 720p
+/// camera share one threshold scale. Shared with `falcon-core`, where config
+/// validation rasterizes zone polygons at the same resolution.
 pub const ANALYSIS_WIDTH: u32 = falcon_core::ZONE_ANALYSIS_WIDTH;
 /// Fixed analysis-buffer height (16:9 companion of [`ANALYSIS_WIDTH`]).
 pub const ANALYSIS_HEIGHT: u32 = falcon_core::ZONE_ANALYSIS_HEIGHT;
 
-/// While `Idle`, a candidate confirms only below this mean SSIM
-/// ([stream/recording] `LumaDeltaGate` step 5).
+/// While `Idle`, a candidate confirms only below this mean SSIM.
 const SSIM_CONFIRM_IDLE: f64 = 0.90;
 /// While `Active`, the confirm bound relaxes to this — half of the
 /// hard-to-arm / easy-to-stay-armed hysteresis.
@@ -54,16 +50,15 @@ const SSIM_CONFIRM_ACTIVE: f64 = 0.95;
 const ACTIVE_SENSITIVITY_FACTOR: f32 = 0.5;
 
 /// Video keyframes decided before their own analysis arrived — with **no**
-/// analysis verdict having *ever* arrived on this gate — after which the
-/// gate latches permanently open ([stream/recording] D11 fail-open latch).
-/// A gated camera
-/// whose analysis feed never delivers a single verdict (a codec the selected
-/// decode backend cannot decode, a crash-looping decoder, CV
-/// misconfiguration) would otherwise hold its initial `Idle` verdict forever
-/// and record **nothing** — the silent zero-footage failure a surveillance
-/// recorder must never exhibit. Ten keyframes is seconds of stream at
-/// realistic GOPs: long enough that a slow-starting CV feed doesn't trip it,
-/// short enough that the footage lost before the latch is negligible.
+/// analysis verdict having *ever* arrived on this gate — after which the gate
+/// latches permanently open. A gated camera whose analysis feed never delivers
+/// a single verdict (a codec the selected decode backend cannot decode, a
+/// crash-looping decoder, CV misconfiguration) would otherwise hold its
+/// initial `Idle` verdict forever and record **nothing** — the silent
+/// zero-footage failure a surveillance recorder must never exhibit. Ten
+/// keyframes is seconds of stream at realistic GOPs: long enough that a
+/// slow-starting CV feed doesn't trip it, short enough that the footage lost
+/// before the latch is negligible.
 pub const STARVATION_FAIL_OPEN_KEYFRAMES: u32 = 10;
 
 #[derive(Debug)]
@@ -84,21 +79,19 @@ struct GateState {
     /// smaller than the analysis buffer, or a resolution rollover). Empty
     /// when no zones are configured. Never rebuilt per frame.
     masks: Vec<ZoneMask>,
-    /// Audio force-open windows ([stream/recording] "Audio-triggered
-    /// force-open"; cv/audio.md "Audio-triggered recording"): `decide`
-    /// returns `Record` unconditionally for a frame whose `received_at`
-    /// falls inside one. Arrival time, not media time — the sound event that
-    /// arms it carries no PTS on this camera's media timeline — and not the
-    /// instant of the decision, which trails arrival by the recorder's lag
-    /// (#110).
+    /// Audio force-open windows: `decide` returns `Record` unconditionally for
+    /// a frame whose `received_at` falls inside one. Arrival time, not media
+    /// time — the sound event that arms it carries no PTS on this camera's
+    /// media timeline — and not the instant of the decision, which trails
+    /// arrival by the recorder's lag (#110).
     forced_open: ArrivalWindows,
-    /// Fail-open latch ([stream/recording] D11): `true` once the gate has
-    /// concluded its analysis feed can never (or does never) deliver a
-    /// verdict — the camera's codec is un-analyzable on the selected decode
-    /// backend, or [`STARVATION_FAIL_OPEN_KEYFRAMES`] keyframe rendezvous
-    /// timed out with no verdict ever arriving. While set, `decide` returns
-    /// `Record` unconditionally. One-way for the gate's lifetime: a chain
-    /// rebuild or reconnect-supervisor restart builds a fresh gate.
+    /// Fail-open latch: `true` once the gate has concluded its analysis feed
+    /// can never (or does never) deliver a verdict — the camera's codec is
+    /// un-analyzable on the selected decode backend, or
+    /// [`STARVATION_FAIL_OPEN_KEYFRAMES`] keyframe rendezvous timed out with
+    /// no verdict ever arriving. While set, `decide` returns `Record`
+    /// unconditionally. One-way for the gate's lifetime: a chain rebuild or
+    /// reconnect-supervisor restart builds a fresh gate.
     fail_open: bool,
     /// Video keyframes decided before their analysis while no analysis
     /// verdict has ever arrived; drives the starvation half of the
@@ -115,19 +108,17 @@ struct GateState {
     late_motion: Option<Duration>,
 }
 
-/// The production motion gate ([stream/recording] Design): downscaled
-/// decoded-keyframe luma delta with SSIM refinement and cooldown hysteresis.
+/// The production motion gate: downscaled decoded-keyframe luma delta with
+/// SSIM refinement and cooldown hysteresis.
 ///
-/// The gate never decodes (recording.md D8). The CV keyframe path decodes
-/// every keyframe once and hands the image to [`Self::observe_keyframe`]
-/// unconditionally — upstream of the CV sampling throttle
-/// ([stream/keyframes] "Two consumers") — while the recorder consults
+/// The gate never decodes. The CV keyframe path decodes every keyframe once
+/// and hands the image to [`Self::observe_keyframe`] unconditionally —
+/// upstream of the CV sampling throttle — while the recorder consults
 /// [`MotionGate::decide`] per frame. `decide` never waits for analysis
 /// (adr/0053): it answers with the verdict the gate holds. A trigger that
-/// analysis confirms at a keyframe `decide` has already answered `Skip` for
-/// is reported through [`MotionGate::take_late_motion`], so the recorder
-/// marks the footage from the triggering keyframe on, however late the
-/// analysis was.
+/// analysis confirms at a keyframe `decide` has already answered `Skip` for is
+/// reported through [`MotionGate::take_late_motion`], so the recorder marks
+/// the footage from the triggering keyframe on, however late the analysis was.
 pub struct LumaDeltaGate {
     camera: String,
     config: LumaDeltaConfig,
@@ -151,10 +142,8 @@ impl std::fmt::Debug for LumaDeltaGate {
 impl LumaDeltaGate {
     #[must_use]
     pub fn new(camera_id: falcon_core::CameraId, config: LumaDeltaConfig) -> Self {
-        // Rasterize the zone masks once, up front ([stream/recording]
-        // "Rasterized once at config load, never per frame"). Config
-        // validation already rejected any polygon whose mask is empty at
-        // this resolution.
+        // Rasterize the zone masks once, up front. Config validation already
+        // rejected any polygon whose mask is empty at this resolution.
         let masks = config
             .zones
             .iter()
@@ -180,21 +169,20 @@ impl LumaDeltaGate {
         }
     }
 
-    /// Install the selected CV decode backend's codec capability
-    /// ([stream/recording] D11): a frame whose codec the backend cannot
-    /// decode at all latches the gate open immediately — the analysis feed
-    /// can never deliver a verdict for it, so waiting out the starvation
-    /// latch would only lose the first keyframes' footage.
+    /// Install the selected CV decode backend's codec capability: a frame
+    /// whose codec the backend cannot decode at all latches the gate open
+    /// immediately — the analysis feed can never deliver a verdict for it, so
+    /// waiting out the starvation latch would only lose the first keyframes'
+    /// footage.
     #[must_use]
     pub fn with_analysis_capability(mut self, capability: AnalysisCapability) -> Self {
         self.analysis_capability = Some(capability);
         self
     }
 
-    /// Analyze one decoded keyframe ([stream/recording] `LumaDeltaGate`
-    /// pipeline). Called by the CV keyframe path for **every** decoded
-    /// keyframe, unconditionally — never by the recorder, and never behind
-    /// the CV sampling throttle.
+    /// Analyze one decoded keyframe. Called by the CV keyframe path for
+    /// **every** decoded keyframe, unconditionally — never by the recorder,
+    /// and never behind the CV sampling throttle.
     pub fn observe_keyframe(&self, pts: Duration, image: &DynamicImage) {
         let current = LumaFrame::from_image(image, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
         let mut guard = self.state.lock();
@@ -224,7 +212,7 @@ impl LumaDeltaGate {
             confirmed = if self.config.zones.is_empty() {
                 // No zones configured: one implicit zone covering the whole
                 // frame at the camera's `motion_sensitivity`, reported as
-                // `zone="frame"` — the pre-zone (S64) behavior, unchanged.
+                // `zone="frame"` — the pre-zone behavior, unchanged.
                 self.analyze_whole_frame(baseline, &current, state.active)
             } else {
                 rebuild_masks_if_stale(&self.config.zones, &mut state.masks, current.dimensions());

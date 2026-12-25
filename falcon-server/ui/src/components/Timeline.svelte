@@ -1,10 +1,9 @@
 <script lang="ts">
-  // The scrub bar (ops-ui.md "Playback timeline"): footage as bars, how much
-  // moved and what was seen above it, a preview of the moment pointed at, and
-  // thumbnails of what happened below. A hole means "no footage", not "a
-  // fault". Click to seek, drag to select a range; with the keyboard the
-  // arrow keys seek. All geometry is SVG presentation attributes, as the CSP
-  // allows no style attribute.
+  // The scrub bar: footage as bars, how much moved and what was seen above it,
+  // a preview of the moment pointed at, and thumbnails of what happened below.
+  // A hole means "no footage", not "a fault". Click to seek, drag to select a
+  // range; with the keyboard the arrow keys seek. All geometry is SVG
+  // presentation attributes, as the CSP allows no style attribute.
   import type { Schemas } from "../lib/api";
   import { clock, dateTime, words } from "../lib/format";
   import { stillPath } from "../lib/images";

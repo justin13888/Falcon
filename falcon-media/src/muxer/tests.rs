@@ -166,7 +166,7 @@ async fn base_media_decode_time_tracks_first_dts() {
     assert_eq!(read_base_media_decode_time(&seg1), 180_000);
 }
 
-/// recording.md pins `tfdt.baseMediaDecodeTime` relative to the
+/// `tfdt.baseMediaDecodeTime` is relative to the
 /// RECORDING's first frame. A parameter rollover starts a new recording on
 /// the same muxer (`init_segment` is called again, sequence restarts), but
 /// the stream dts keeps climbing — the new recording's first segment must
@@ -222,7 +222,7 @@ async fn tfdt_rebases_to_zero_after_rollover() {
     assert_eq!(read_base_media_decode_time(&seg3), 180_000);
 }
 
-/// stream/recording.md pins the media segment as `styp + moof + mdat`;
+/// The media segment is `styp + moof + mdat`;
 /// `styp` must not advertise the `msix` compatible brand, which promises
 /// a `sidx` box the muxer never writes.
 #[tokio::test]
@@ -388,12 +388,11 @@ fn muxer_is_total_on_synthetic_fake_nals() {
     assert_eq!(sboxes[0].0, *b"styp");
 }
 
-/// Parts must be **concatenable**: exactly one `styp` across the run,
-/// each part a self-contained fragment, and every access unit present
-/// once in order. That is what lets the recorder store a segment as the
-/// concatenation of its parts ([stream/hls.md] `EXT-X-PART`) — the
-/// byte-equality of *that* is asserted in `recorder.rs`, against the
-/// object actually written.
+/// Parts must be **concatenable**: exactly one `styp` across the run, each
+/// part a self-contained fragment, and every access unit present once in
+/// order. That is what lets the recorder store a segment as the concatenation
+/// of its parts — the byte-equality of *that* is asserted in `recorder.rs`,
+/// against the object actually written.
 ///
 /// Note the concatenation is deliberately **not** compared against a
 /// single-fragment `build_segment` over the same frames: that form
@@ -464,10 +463,9 @@ async fn parts_concatenate_into_one_well_formed_segment() {
     );
 }
 
-/// One part per segment must reproduce the pre-LL-HLS fragment
-/// numbering exactly — `mfhd.sequence_number == recorder_seq + 1` — so
-/// the renegotiated pin ([stream/recording.md] "Media segment") is a
-/// generalization rather than a change for the common case.
+/// One part per segment must reproduce the pre-LL-HLS fragment numbering
+/// exactly — `mfhd.sequence_number == recorder_seq + 1` — so the renegotiated
+/// pin is a generalization rather than a change for the common case.
 #[tokio::test]
 async fn a_single_part_segment_keeps_the_original_fragment_numbering() {
     let params = h264_params();
@@ -547,10 +545,10 @@ async fn concat_build_segment_concatenates_frames() {
     assert_eq!(seg.as_ref(), &[10, 20, 30, 40, 50]);
 }
 
-// ---- H.264 byte-identity regression (S61) ----
+// ---- H.264 byte-identity regression ----
 //
 // Golden bytes generated from the muxer BEFORE the H.265 dispatch was
-// introduced (commit 66988d2, the S60 integration branch): the H.264
+// introduced (commit 66988d2): the H.264
 // path must remain byte-identical forever. Inputs mirror the ffprobe
 // integration fixture: the genuine 640x480 SPS/PPS, one keyframe AU
 // (SPS+PPS+IDR) at 0 ms, one inter AU at 33 ms, and a second segment at
@@ -627,7 +625,7 @@ async fn unknown_codec_takes_the_h264_path_byte_identically() {
     assert_eq!(with_codec, without);
 }
 
-// ---- H.265 (S61) ----
+// ---- H.265 ----
 
 fn annexb(nal: &[u8]) -> Bytes {
     let mut out = Vec::with_capacity(nal.len() + 4);
@@ -694,7 +692,7 @@ fn hevc_init_carries_hvc1_with_structured_hvcc() {
     for (expect_type, expect_nal) in [(32u8, &ps::VPS[..]), (33, &ps::SPS[..]), (34, &ps::PPS[..])]
     {
         assert_eq!(hvcc[i] & 0x3f, expect_type);
-        assert_eq!(hvcc[i] & 0x80, 0x80, "array_completeness (hvc1, D10)");
+        assert_eq!(hvcc[i] & 0x80, 0x80, "array_completeness (hvc1)");
         assert_eq!(u16::from_be_bytes([hvcc[i + 1], hvcc[i + 2]]), 1);
         let len = u16::from_be_bytes([hvcc[i + 3], hvcc[i + 4]]) as usize;
         assert_eq!(&hvcc[i + 5..i + 5 + len], expect_nal, "NAL bytes verbatim");
@@ -715,16 +713,16 @@ fn hevc_codec_info_roundtrips_through_init_segment() {
     let from_init = codec_info_from_init(&init).unwrap();
     assert_eq!(from_init.codec, "hvc1.1.6.L60.90");
     assert_eq!((from_init.width, from_init.height), (320, 240));
-    // The bandwidth rule is NOT halved for HEVC (stream/hls.md): floored
-    // resolution-based estimate.
+    // The bandwidth rule is NOT halved for HEVC: floored resolution-based
+    // estimate.
     assert_eq!(from_init.bandwidth(), 500_000);
 }
 
 #[test]
 fn hevc_unparsable_sps_yields_no_codec_info_but_hvc1_entry() {
-    // Garbage SPS: the init still carries an hvc1 entry (so HLS can pick
-    // the pinned HEVC fallback constant) but no codec string is derived —
-    // "hvc1.0.0.L0" would be a lie (stream/hls.md D7).
+    // Garbage SPS: the init still carries an hvc1 entry (so HLS can pick the
+    // pinned HEVC fallback constant) but no codec string is derived —
+    // "hvc1.0.0.L0" would be a lie.
     let params = StreamParameters {
         video_codec: Some(VideoCodec::H265),
         sps: vec![annexb(&[0x42, 0x01])],
@@ -744,9 +742,8 @@ fn hevc_unparsable_sps_yields_no_codec_info_but_hvc1_entry() {
 #[test]
 fn hevc_mdat_drops_parameter_sets_and_aud_keeps_slices() {
     use crate::fixtures::h265 as ps;
-    // Access unit: AUD + VPS + SPS + PPS + prefix SEI + IDR head. Only
-    // the SEI and the slice may reach mdat (recording.md D10); their
-    // bytes are untouched.
+    // Access unit: AUD + VPS + SPS + PPS + prefix SEI + IDR head. Only the SEI
+    // and the slice may reach mdat; their bytes are untouched.
     let mut au = Vec::new();
     for nal in [
         &[0x46, 0x01, 0x50][..], // AUD (type 35)
@@ -803,7 +800,7 @@ async fn hevc_media_segment_is_wellformed_and_filtered() {
     assert_eq!(boxes[2].1, &expected[..]);
 }
 
-// ---- Audio track (S67) ----
+// ---- Audio track ----
 
 use crate::frame::{AudioCodec, AudioParameters, PcmLaw};
 

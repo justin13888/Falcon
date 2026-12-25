@@ -1,5 +1,5 @@
-//! The ONVIF client: one HTTP/SOAP request cycle shared by the Device,
-//! Media, and Events services (stream/onvif.md).
+//! The ONVIF client: one HTTP/SOAP request cycle shared by the Device, Media,
+//! and Events services.
 
 mod address;
 mod pull_point;
@@ -32,9 +32,9 @@ enum Service {
 /// Construction is I/O-free: `new` captures the device-service URL and
 /// [`with_credentials`](Self::with_credentials) the camera-config credential
 /// pair (`username` + `password_env`, the same env-indirect scheme the RTSP
-/// ingest uses — configuration.md D5). The password is resolved from the
-/// environment per request, and every authenticated request carries a fresh
-/// WS-UsernameToken digest header (stream/onvif.md D3).
+/// ingest uses). The password is resolved from the environment per request,
+/// and every authenticated request carries a fresh WS-UsernameToken digest
+/// header.
 ///
 /// Media and Events requests default to the device-service URL; call
 /// [`resolve_service_endpoints`](Self::resolve_service_endpoints) (or the
@@ -92,9 +92,9 @@ impl OnvifClient {
         self
     }
 
-    /// Authenticate as `username`, reading the password from the env var
-    /// named by `password_env` at request time — the password itself never
-    /// sits in config or in this struct (configuration.md D5).
+    /// Authenticate as `username`, reading the password from the env var named
+    /// by `password_env` at request time — the password itself never sits in
+    /// config or in this struct.
     #[must_use]
     pub fn with_credentials(
         mut self,
@@ -181,8 +181,7 @@ impl OnvifClient {
     /// ONVIF Device `GetScopes`: the device's scope URIs (e.g.
     /// `onvif://www.onvif.org/Profile/Streaming`). The `Profile/…` scopes are
     /// how a device declares which ONVIF profiles it conforms to — the
-    /// compatibility report's `onvif.profiles` source
-    /// (operations/camera-compatibility.md).
+    /// compatibility report's `onvif.profiles` source.
     pub async fn get_scopes(&self) -> Result<Vec<String>, OnvifError> {
         let doc = self.call(Service::Device, device::GET_SCOPES).await?;
         device::parse_scopes(&doc)
@@ -229,8 +228,7 @@ impl OnvifClient {
     }
 
     /// ONVIF Media `GetStreamUri` for one profile, requesting an RTSP
-    /// (`RTP-Unicast`) URI — the transport Falcon ingests
-    /// (stream/ingest.md).
+    /// (`RTP-Unicast`) URI — the transport Falcon ingests.
     pub async fn get_stream_uri(&self, profile_token: &str) -> Result<Url, OnvifError> {
         let body = media::get_stream_uri_body(profile_token);
         let doc = self.call(Service::Media, &body).await?;
@@ -257,9 +255,9 @@ fn expect_response(doc: &XmlNode, local: &str) -> Result<(), OnvifError> {
     doc.require(local).map(|_| ())
 }
 
-/// Resolve the camera-config credential pair. `Ok(None)` means anonymous;
-/// a half-configured pair or a missing env var is a typed error (the same
-/// contract as the RTSP ingest's credential resolution, stream/ingest.md).
+/// Resolve the camera-config credential pair. `Ok(None)` means anonymous; a
+/// half-configured pair or a missing env var is a typed error (the same
+/// contract as the RTSP ingest's credential resolution).
 fn resolve_credentials(
     username: Option<&str>,
     password_env: Option<&str>,

@@ -12,9 +12,8 @@ use super::{
 };
 
 impl LumaDeltaGate {
-    /// Zoneless analysis path ([stream/recording] `LumaDeltaGate` steps
-    /// 2–5 with the implicit whole-frame zone): per-pixel delta over the
-    /// whole buffer, then SSIM refinement over the changed windows.
+    /// Zoneless analysis path: per-pixel delta over the whole buffer, then
+    /// SSIM refinement over the changed windows.
     pub(super) fn analyze_whole_frame(
         &self,
         baseline: &LumaFrame,
@@ -50,13 +49,12 @@ impl LumaDeltaGate {
         ssim.is_some_and(|s| s < confirm_below)
     }
 
-    /// Zoned analysis path ([stream/recording] "Per-camera polygon zones"):
-    /// one per-pixel delta pass, then per-zone counting against the
-    /// precomputed masks. A pixel outside every zone is ignored entirely —
-    /// not counted as changed and not counted in any denominator. Each
-    /// zone's `changed_fraction` is its changed in-mask pixels over its mask
-    /// size; a zone fires at its own sensitivity, any firing zone makes the
-    /// frame a candidate, and SSIM refinement is restricted to the changed
+    /// Zoned analysis path: one per-pixel delta pass, then per-zone counting
+    /// against the precomputed masks. A pixel outside every zone is ignored
+    /// entirely — not counted as changed and not counted in any denominator.
+    /// Each zone's `changed_fraction` is its changed in-mask pixels over its
+    /// mask size; a zone fires at its own sensitivity, any firing zone makes
+    /// the frame a candidate, and SSIM refinement is restricted to the changed
     /// windows inside firing zones.
     pub(super) fn analyze_zones(
         &self,
@@ -116,18 +114,16 @@ impl LumaDeltaGate {
 
     /// The verdict for `frame`, without waiting for its analysis.
     pub(super) fn verdict_for(&self, frame: &MediaFrame) -> MotionDecision {
-        // Fail-open latch ([stream/recording] D11): a gate whose analysis
-        // feed can never (or does never) deliver a verdict records
-        // unconditionally, so a starved gated camera degrades to continuous
-        // recording, never to zero footage.
+        // Fail-open latch: a gate whose analysis feed can never (or does
+        // never) deliver a verdict records unconditionally, so a starved gated
+        // camera degrades to continuous recording, never to zero footage.
         if self.check_fail_open(frame) {
             return MotionDecision::Record;
         }
-        // Audio force-open ([stream/recording] "Audio-triggered
-        // force-open"): a frame that arrived inside a window records
-        // unconditionally, with no visual consultation, however far the
-        // write queue has let the recorder lag behind its arrival. Outside
-        // every window it falls through to the normal decision below.
+        // Audio force-open: a frame that arrived inside a window records
+        // unconditionally, with no visual consultation, however far the write
+        // queue has let the recorder lag behind its arrival. Outside every
+        // window it falls through to the normal decision below.
         if self.forced_open(frame) {
             return MotionDecision::Record;
         }
@@ -147,11 +143,10 @@ impl LumaDeltaGate {
     }
 }
 
-/// Rebuild the per-zone masks iff the analysis dimensions changed since
-/// they were rasterized — a source smaller than the standard analysis
-/// buffer, or a mid-stream resolution rollover. Both are rare, edge-
-/// triggered events; steady state never re-rasterizes ([stream/recording]
-/// "Rasterized once at config load, never per frame").
+/// Rebuild the per-zone masks iff the analysis dimensions changed since they
+/// were rasterized — a source smaller than the standard analysis buffer, or a
+/// mid-stream resolution rollover. Both are rare, edge-triggered events;
+/// steady state never re-rasterizes.
 pub(super) fn rebuild_masks_if_stale(
     zones: &[MotionZone],
     masks: &mut Vec<ZoneMask>,

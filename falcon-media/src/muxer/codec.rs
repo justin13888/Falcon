@@ -1,5 +1,4 @@
-//! The codec, size and bandwidth a playlist states for a stream
-//! (stream/hls.md).
+//! The codec, size and bandwidth a playlist states for a stream.
 
 use super::annexb::strip_start_code;
 use super::dimensions::parse_sps_dimensions;
@@ -18,9 +17,9 @@ pub struct StreamCodecInfo {
 }
 
 impl StreamCodecInfo {
-    /// Resolution-based bandwidth estimate (stream/hls.md): the pixel count
-    /// scaled by a lumped bits-per-pixel factor of 2, floored so tiny/unknown
-    /// resolutions still advertise a plausible variant.
+    /// Resolution-based bandwidth estimate: the pixel count scaled by a lumped
+    /// bits-per-pixel factor of 2, floored so tiny/unknown resolutions still
+    /// advertise a plausible variant.
     #[must_use]
     pub fn bandwidth(&self) -> u64 {
         (u64::from(self.width) * u64::from(self.height) * 2).max(500_000)
@@ -44,10 +43,10 @@ pub fn avc_codec_string(sps_annexb: &[u8]) -> Option<String> {
 /// dimensions, then to a default resolution; returns `None` when the SPS is
 /// unusable for a codec string.
 ///
-/// Test-only since the HLS master playlist moved to init-segment-derived
-/// codec info (`codec_info_from_init`, stream/hls.md D7): it survives as the
-/// params-side cross-check in the init round-trip tests below — no
-/// production path derives codec info without an init segment anymore.
+/// Test-only since the HLS master playlist moved to init-segment-derived codec
+/// info (`codec_info_from_init`): it survives as the params-side cross-check
+/// in the init round-trip tests below — no production path derives codec info
+/// without an init segment anymore.
 #[cfg(test)]
 pub(super) fn codec_info_from_params(params: &StreamParameters) -> Option<StreamCodecInfo> {
     let sps: Vec<&[u8]> = params.sps.iter().map(|n| strip_start_code(n)).collect();
@@ -84,8 +83,8 @@ pub(super) fn stsd_entries(init: &[u8]) -> Option<&[u8]> {
 
 /// The video codec an fMP4 init segment declares, by its sample entry's
 /// four-character code (`avc1` → H.264, `hvc1` → H.265). Used by the HLS
-/// fallback selection (stream/hls.md D7): only a stream *known* to be HEVC
-/// may fall back to the HEVC codec string.
+/// fallback selection: only a stream *known* to be HEVC may fall back to the
+/// HEVC codec string.
 #[must_use]
 pub fn init_video_codec(init: &[u8]) -> Option<VideoCodec> {
     let entries = stsd_entries(init)?;
@@ -99,8 +98,8 @@ pub fn init_video_codec(init: &[u8]) -> Option<VideoCodec> {
 }
 
 /// Derive codec + resolution from an fMP4 init segment produced by
-/// [`Mp4SegmentMuxer`](super::Mp4SegmentMuxer), dispatching on the sample entry's four-character
-/// code (`avc1` → `avcC`, `hvc1` → `hvcC`; stream/hls.md D7). Returns
+/// [`Mp4SegmentMuxer`](super::Mp4SegmentMuxer), dispatching on the sample
+/// entry's four-character code (`avc1` → `avcC`, `hvc1` → `hvcC`). Returns
 /// `None` on any structural surprise.
 #[must_use]
 pub fn codec_info_from_init(init: &[u8]) -> Option<StreamCodecInfo> {
@@ -156,12 +155,11 @@ pub(super) fn find_child<'a>(data: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]>
     None
 }
 
-/// Choose the track's pixel dimensions (stream/recording.md Design: from the
-/// SPS). The stream parameters carry the ingest's own SPS-derived resolution
-/// (retina's `pixel_dimensions`, the synthetic source's configured size), so
-/// they are preferred; a direct SPS parse is the fallback when they are
-/// absent, and a default keeps the muxer total on garbage input. Always
-/// returns a non-zero resolution.
+/// Choose the track's pixel dimensions (from the SPS). The stream parameters
+/// carry the ingest's own SPS-derived resolution (retina's `pixel_dimensions`,
+/// the synthetic source's configured size), so they are preferred; a direct
+/// SPS parse is the fallback when they are absent, and a default keeps the
+/// muxer total on garbage input. Always returns a non-zero resolution.
 pub(super) fn track_dimensions(params: &StreamParameters, sps: &[&[u8]]) -> (u32, u32) {
     match (params.width, params.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),

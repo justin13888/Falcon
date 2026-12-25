@@ -1,5 +1,5 @@
 //! YAMNet ONNX sound-event classifier backed by `ort` — the production
-//! [`AudioClassifier`] implementation (cv/audio.md `OrtYamnetClassifier`).
+//! [`AudioClassifier`] implementation.
 //!
 //! Like the other ORT models it is not exercised by plain `cargo test`
 //! (which would require a real ONNX artefact); the model-gated integration
@@ -30,18 +30,17 @@ use crate::pcm::{ANALYSIS_HOP_SAMPLES, ANALYSIS_SAMPLE_RATE, ANALYSIS_WINDOW_SAM
 /// Number of AudioSet classes YAMNet scores.
 pub const YAMNET_CLASS_COUNT: usize = 521;
 
-/// The pinned 521 → 4 mapping (cv/audio.md "Mapping"): each Falcon class
+/// The pinned 521 → 4 mapping: each Falcon class
 /// owns a fixed set of AudioSet class indices, and the class score is the
 /// **maximum** over its member indices — not the sum, because AudioSet
 /// labels within a group are highly correlated and summing manufactures
 /// confidence. Indices outside every group are discarded.
 ///
-/// Indices and names come from `yamnet_class_map.csv` as shipped **inside
-/// the TensorFlow Model Garden under Apache-2.0** — never from the
-/// CC BY-SA 4.0 AudioSet ontology JSON (cv/audio.md "Model licensing and
-/// provenance"). Pinned in the same spirit as [`crate::COCO_CLASSES`].
-/// Verified against `yamnet_class_map.csv`
-/// sha256 `cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2`.
+/// Indices and names come from `yamnet_class_map.csv` as shipped **inside the
+/// TensorFlow Model Garden under Apache-2.0** — never from the CC BY-SA 4.0
+/// AudioSet ontology JSON. Pinned in the same spirit as
+/// [`crate::COCO_CLASSES`]. Verified against `yamnet_class_map.csv` sha256
+/// `cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2`.
 pub const YAMNET_CLASS_GROUPS: [(AudioClass, &[usize]); 4] = [
     // Gunshot/gunfire (421), Explosion (420), Bang (460), Slam (352),
     // Thump/thud (454), Breaking (464).
@@ -72,9 +71,9 @@ pub fn map_yamnet_scores(scores: &[f32]) -> ClassScores {
     })
 }
 
-/// YAMNet inference parameters (cv/audio.md `YamnetConfig`). The framing
-/// values default to the pinned pcm.rs constants and exist as fields so a
-/// differently-framed export stays a config change, not a code fork.
+/// YAMNet inference parameters. The framing values default to the pinned
+/// pcm.rs constants and exist as fields so a differently-framed export stays a
+/// config change, not a code fork.
 #[derive(Debug, Clone)]
 pub struct YamnetConfig {
     /// Input rate the model requires.
@@ -99,8 +98,8 @@ impl Default for YamnetConfig {
 }
 
 impl YamnetConfig {
-    /// The start sample of every full window in a buffer of `len` samples
-    /// (cv/audio.md "Audio framing"). A trailing partial window is skipped.
+    /// The start sample of every full window in a buffer of `len` samples. A
+    /// trailing partial window is skipped.
     pub fn window_starts(&self, len: usize) -> impl Iterator<Item = usize> + use<> {
         let (window, hop) = (self.window_samples, self.hop_samples.max(1));
         (0..)
@@ -148,9 +147,8 @@ impl std::fmt::Debug for OrtYamnetClassifier {
 impl OrtYamnetClassifier {
     /// Load the model from the given handle. The caller is expected to have
     /// already run [`crate::ModelStore::ensure`] for integrity verification
-    /// (the models.md contract, identical to `OrtYoloDetector::load`). Fails
-    /// with `CvError` — never panics — on a bad model (cv/audio.md
-    /// `StubAudioClassifier` contract).
+    /// (identical to `OrtYoloDetector::load`). Fails
+    /// with `CvError` — never panics — on a bad model.
     pub fn load(handle: &ModelHandle, config: YamnetConfig) -> Result<Self, CvError> {
         let session = Session::builder(crate::ort_runtime::ort_environment()?)?
             .commit_from_file(&handle.path)?;
@@ -256,7 +254,7 @@ impl AudioClassifier for OrtYamnetClassifier {
         let session = self.session.clone();
         let config = self.config.clone();
         // Inference is CPU-blocking; offload — one in-flight classification
-        // per classifier, the detection.md D1 concurrency model. A panic in
+        // per classifier, as for detection. A panic in
         // the blocking task surfaces as CvError::Scheduler.
         // Each window runs on its own; `AudioBatchScheduler` is the path
         // that shares runs across windows and cameras.

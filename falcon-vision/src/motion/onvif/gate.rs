@@ -129,7 +129,7 @@ impl OnvifMotionSink for OnvifMotionGate {
             camera = %self.camera,
             "MOTION GATE FAIL-OPEN: the ONVIF event subscription this camera gates on is not \
              delivering, so the gate can never receive a verdict. Recording continuously until \
-             it returns (stream/recording.md D11). Remedy: check the camera's event service and \
+             it returns. Remedy: check the camera's event service and \
              `cameras.*.onvif_url`, or use motion mode with a decodable codec to gate \
              on Falcon's own analysis instead"
         );
@@ -155,7 +155,7 @@ impl OnvifMotionSink for OnvifMotionGate {
             );
             return;
         }
-        // Deliberately recoverable, unlike D11's latch. That latch covers a
+        // Deliberately recoverable, unlike the fail-open latch. That latch covers a
         // permanent condition decided once at startup — a codec this backend
         // will never decode. A subscription is transient by nature: a camera
         // reboot or a switch blip must not disable gating for the process

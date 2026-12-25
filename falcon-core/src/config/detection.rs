@@ -8,7 +8,7 @@ use validator::{Validate, ValidationError};
 
 use super::humantime_serde_compat;
 
-/// Global RTSP ingest tuning ([stream/ingest](../../docs/stream/ingest.md)).
+/// Global RTSP ingest tuning.
 ///
 /// These bound how long a camera session may sit in an undetectable-failure
 /// state: without them, a half-open TCP connection or a camera that stops
@@ -25,9 +25,8 @@ pub struct IngestConfig {
     /// declared dead and torn down for supervisor-driven reconnect.
     #[serde(with = "humantime_serde_compat")]
     pub read_timeout: Duration,
-    /// Consecutive malformed access units tolerated (each skipped and
-    /// counted) before the session is torn down
-    /// ([stream/ingest](../../docs/stream/ingest.md) invalid-frame gate).
+    /// Consecutive malformed access units tolerated (each skipped and counted)
+    /// before the session is torn down.
     pub max_consecutive_invalid_frames: u32,
 }
 

@@ -1,5 +1,4 @@
-//! fMP4 muxer throughput: Annex-B → AVCC repackaging + box assembly
-//! ([operations/benchmarks](../../docs/operations/benchmarks.md)).
+//! fMP4 muxer throughput: Annex-B → AVCC repackaging + box assembly.
 //!
 //! Frame sizes approximate a real 1080p H.264 camera (~40 KB keyframes,
 //! ~8 KB inter-frames) so the bytes/second throughput is meaningful; the

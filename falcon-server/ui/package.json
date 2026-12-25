@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Falcon first-party web frontend (docs/server/ops-ui.md). Built with Vite + Svelte + TypeScript; the production dist/ is embedded into the falcon binary by its embed-ui feature.",
+  "description": "Falcon first-party web frontend. Built with Vite + Svelte + TypeScript; the production dist/ is embedded into the falcon binary by its embed-ui feature.",
   "license": "AGPL-3.0-only",
   "scripts": {
     "dev": "vite",

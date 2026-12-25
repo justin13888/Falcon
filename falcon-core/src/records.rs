@@ -238,10 +238,10 @@ impl StillRow {
     }
 }
 
-/// One classified sound event (db/schema.md migration 0005). Mirrors the
-/// `audio_events` table 1:1 — `detection_events`' structural twin without
-/// the bbox columns. `label` holds an [`crate::AudioClass`] snake_case
-/// name; validity is enforced by the writer, not `CHECK` (D5).
+/// One classified sound event. Mirrors the `audio_events` table 1:1 —
+/// `detection_events`' structural twin without the bbox columns. `label` holds
+/// an [`crate::AudioClass`] snake_case name; validity is enforced by the
+/// writer, not `CHECK`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioEventRow {
     pub id: EventId,

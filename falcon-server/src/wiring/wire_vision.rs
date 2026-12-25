@@ -22,16 +22,16 @@ use super::wire_motion::{CameraCleanupHooks, MotionGateDirectory};
 
 /// Interval between periodic face-matcher index refreshes — the safety net for
 /// out-of-band enrollment DB edits (direct SQL, backup restores) that bypass
-/// the API's face writes (cv/face.md Design, [server/wiring] matrix). The
-/// mutation-triggered refresh keeps the common enroll/delete path fresh within
-/// milliseconds; this bound caps staleness for everything else.
+/// the API's face writes. The mutation-triggered refresh keeps the common
+/// enroll/delete path fresh within milliseconds; this bound caps staleness for
+/// everything else.
 const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Capacity of the hand-off channel between the per-camera keyframe
-/// forwarders and the CV scheduler. Deliberately small: the real buffering is
-/// each camera's own broadcast ring ([stream/keyframes]), and a full channel
-/// backpressures the forwarder so lag lands on the *lagging camera's* ring —
-/// preserving per-camera loss accounting (`cv:keyframes:{id}`).
+/// Capacity of the hand-off channel between the per-camera keyframe forwarders
+/// and the CV scheduler. Deliberately small: the real buffering is each
+/// camera's own broadcast ring, and a full channel backpressures the forwarder
+/// so lag lands on the *lagging camera's* ring — preserving per-camera loss
+/// accounting (`cv:keyframes:{id}`).
 pub(super) const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
 /// The motion-gate pump's and the audio analyzer's causes on the shared
@@ -89,22 +89,21 @@ pub(super) fn spawn_detection_scheduler(
         recording_cursors,
         cv_cleanup,
     } = *shared;
-    // Decode pump: consumes keyframes from the registry's forwarder
-    // channel and decodes each exactly once for the motion gates
-    // ([stream/keyframes] "Two consumers"). Spawned only when some camera
-    // gates recording on motion; detection and faces never run here.
+    // Decode pump: consumes keyframes from the registry's forwarder channel
+    // and decodes each exactly once for the motion gates. Spawned only when
+    // some camera gates recording on motion; detection and faces never run
+    // here.
     if let Some(cv_rx) = cv_rx {
         let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
-        // Deferred-write queue: detection/face rows whose insert fails
-        // during a DB outage are retried best-effort within bounds; drops
-        // are loud and degrade `cv:persistence` ([cv/pipeline] deferred
-        // writes, [core/event-bus] component table).
+        // Deferred-write queue: detection/face rows whose insert fails during
+        // a DB outage are retried best-effort within bounds; drops are loud
+        // and degrade `cv:persistence`.
         let deferred_queue = Arc::new(falcon_vision::DeferredWriteQueue::new(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
             // The shared `cv:persistence` signal — the audio queue holds the
-            // same instance under its own cause (core/event-bus.md).
+            // same instance under its own cause.
             cv_persistence_health.clone(),
             PUMP_WRITES_CAUSE,
         ));
@@ -120,8 +119,7 @@ pub(super) fn spawn_detection_scheduler(
                     max_faces_per_frame: 8,
                     decode_failure_threshold: config.detection.decode_failure_threshold,
                 },
-                // The one shared keyframe decoder ([server/wiring] matrix,
-                // Keyframe decoder row).
+                // The one shared keyframe decoder.
                 decoder,
                 detector,
                 None,
@@ -136,20 +134,17 @@ pub(super) fn spawn_detection_scheduler(
             )
             .with_deferred_queue(deferred_queue)
             // Share the CV health registry so this scheduler and the audio
-            // analyzer degrade the same `cv:camera:{id}` signal instances
-            // (core/event-bus.md `HealthSignal`).
+            // analyzer degrade the same `cv:camera:{id}` signal instances.
             .with_health_registry(cv_health.clone())
             // Decoded keyframes flow to the per-camera luma gates BEFORE the
-            // sampling throttle ([stream/recording] D8).
+            // sampling throttle.
             .with_motion_sink(motion_gates.clone())
             // Read-only view of the recorders' positions, so detection and
-            // face events name the footage they came from
-            // ([core/recording-cursor]). Read-only by construction: nothing
-            // here can influence recording (architecture.md D4).
+            // face events name the footage they came from. Read-only by
+            // construction: nothing here can influence recording.
             .with_recording_cursors(recording_cursors.clone()),
         );
-        // Camera removal drops the scheduler's per-camera state
-        // ([cv/pipeline] camera removal).
+        // Camera removal drops the scheduler's per-camera state.
         {
             let scheduler = scheduler.clone();
             cv_cleanup.register(move |camera_id| scheduler.forget_camera(camera_id));
@@ -199,14 +194,13 @@ pub(super) fn spawn_audio_analyzer(
         recording_cursors,
         cv_cleanup,
     } = *shared;
-    // Audio analyzer ([cv/audio], [server/wiring] task inventory): one
-    // supervised consumer over the per-camera audio tees. Spawned iff
-    // `audio.enabled` produced a rig above — with audio off there is no
-    // task, no bus publisher, and no `audio_events` writer at all. Failed
-    // row inserts ride the same deferred-write posture (and the same
-    // `cv:persistence` component) as detection rows; the recording trigger
-    // is the one-way `MotionGateDirectory::force_open` signal, wired only
-    // when `audio.trigger_recording`.
+    // Audio analyzer: one supervised consumer over the per-camera audio tees.
+    // Spawned iff `audio.enabled` produced a rig above — with audio off there
+    // is no task, no bus publisher, and no `audio_events` writer at all.
+    // Failed row inserts ride the same deferred-write posture (and the same
+    // `cv:persistence` component) as detection rows; the recording trigger is
+    // the one-way `MotionGateDirectory::force_open` signal, wired only when
+    // `audio.trigger_recording`.
     audio_rig.map(|rig| {
         let AudioRig {
             classifier,
@@ -217,8 +211,7 @@ pub(super) fn spawn_audio_analyzer(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
-            // Same `cv:persistence` instance as the CV queue, own cause
-            // (core/event-bus.md `HealthSignal`).
+            // Same `cv:persistence` instance as the CV queue, own cause.
             cv_persistence_health.clone(),
             AUDIO_WRITES_CAUSE,
         ));
@@ -233,8 +226,8 @@ pub(super) fn spawn_audio_analyzer(
                     .filter_map(|s| AudioClass::parse(s))
                     .collect(),
                 trigger_cooldown: config.audio.trigger_cooldown,
-                // The one decode-failure knob governs both keyframe and
-                // audio decode health ([cv/audio] "Health").
+                // The one decode-failure knob governs both keyframe and audio
+                // decode health.
                 decode_failure_threshold: config.detection.decode_failure_threshold,
             },
             classifier,
@@ -244,17 +237,16 @@ pub(super) fn spawn_audio_analyzer(
         )
         .with_deferred_queue(audio_deferred)
         // Shared with the scheduler: one `cv:camera:{id}` signal per camera
-        // across both writers (core/event-bus.md `HealthSignal`).
+        // across both writers.
         .with_health_registry(cv_health.clone())
         // Same read-only recording positions the scheduler uses, so audio
-        // events link to footage identically ([core/recording-cursor]).
+        // events link to footage identically.
         .with_recording_cursors(recording_cursors.clone());
         if config.audio.trigger_recording {
             analyzer = analyzer.with_trigger(motion_gates.clone());
         }
         let analyzer = Arc::new(analyzer);
-        // Camera removal drops the analyzer's per-camera state
-        // ([cv/pipeline] camera removal).
+        // Camera removal drops the analyzer's per-camera state.
         {
             let analyzer = analyzer.clone();
             cv_cleanup.register(move |camera_id| analyzer.forget_camera(camera_id));
@@ -289,10 +281,10 @@ pub(super) fn register_health_cleanup(
     cv_health: &Arc<HealthRegistry>,
     cv_cleanup: &Arc<CameraCleanupHooks>,
 ) {
-    // Registered LAST, after the scheduler's and analyzer's own forget
-    // hooks: once every writer has recovered its causes for the removed
-    // camera, drop the shared `cv:camera:{id}` registry entry so a re-added
-    // camera starts from a fresh, healthy signal (core/event-bus.md).
+    // Registered LAST, after the scheduler's and analyzer's own forget hooks:
+    // once every writer has recovered its causes for the removed camera, drop
+    // the shared `cv:camera:{id}` registry entry so a re-added camera starts
+    // from a fresh, healthy signal.
     {
         let cv_health = cv_health.clone();
         cv_cleanup.register(move |camera_id| {
@@ -308,9 +300,9 @@ pub(super) fn spawn_face_refresh(
 ) -> JoinHandle<()> {
     // Face matcher periodic refresh: a supervised safety-net task that
     // reconciles the in-memory index with out-of-band DB edits (direct SQL,
-    // restores) that bypass the enrollFace/deleteFaceIdentity mutations. The
-    // interval is pinned at 60s (cv/face.md Design). Child-token `select!` so it
-    // unwinds promptly on shutdown; its handle joins the drain set.
+    // restores) that bypass the API's face operations. The
+    // interval is pinned at 60s. Child-token `select!` so it unwinds promptly
+    // on shutdown; its handle joins the drain set.
     let refresh_matcher = face_matcher.clone();
     let refresh_cancel = shutdown.child_token();
     spawn_supervised("face-matcher-refresh", shutdown.clone(), move || {

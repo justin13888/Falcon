@@ -63,8 +63,8 @@ async fn wait_for_segments(infra: &TestInfra, id: CameraId, at_least: usize) -> 
     }
 }
 
-/// S70: a camera added at runtime (no restart) begins recording — its
-/// chain writes recording + segment rows and registers an HLS assembler.
+/// A camera added at runtime (no restart) begins recording — its chain writes
+/// recording + segment rows and registers an HLS assembler.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_added_camera_begins_recording() {
     let infra = TestInfra::new().await.unwrap();
@@ -178,8 +178,8 @@ async fn a_running_camera_answers_snapshots_until_it_stops() {
     );
 }
 
-/// S70: a removed camera stops cleanly — tasks join, the HLS assembler
-/// deregisters, segment production halts, and the process keeps running.
+/// A removed camera stops cleanly — tasks join, the HLS assembler deregisters,
+/// segment production halts, and the process keeps running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removed_camera_stops_cleanly_and_releases_resources() {
     let infra = TestInfra::new().await.unwrap();
@@ -216,9 +216,9 @@ async fn removed_camera_stops_cleanly_and_releases_resources() {
     );
 }
 
-/// S70: rebuilding one camera leaves its neighbor recording throughout,
-/// and the rebuilt camera picks its new settings up (a fresh recording —
-/// the rebuild is a recording boundary).
+/// Rebuilding one camera leaves its neighbor recording throughout, and the
+/// rebuilt camera picks its new settings up (a fresh recording — the rebuild
+/// is a recording boundary).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconfigured_camera_keeps_neighbors_running() {
     let infra = TestInfra::new().await.unwrap();
@@ -273,9 +273,9 @@ async fn reconfigured_camera_keeps_neighbors_running() {
     registry.stop(b).await;
 }
 
-/// A chain construction failure (unsupported scheme) is an error that
-/// leaves the registry untouched — nothing registered, nothing spawned,
-/// process untouched (server/wiring.md pinned property).
+/// A chain construction failure (unsupported scheme) is an error that leaves
+/// the registry untouched — nothing registered, nothing spawned, process
+/// untouched.
 #[tokio::test]
 async fn failed_start_leaves_registry_untouched() {
     let infra = TestInfra::new().await.unwrap();

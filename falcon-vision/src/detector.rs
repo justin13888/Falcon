@@ -54,8 +54,8 @@ pub trait ObjectDetector: Send + Sync + 'static {
     /// the implementation's threshold.
     async fn detect(&self, image: DynamicImage) -> Result<Vec<Detection>, CvError>;
 
-    /// Stable label list this detector might output. Useful for the
-    /// GraphQL `availableLabels` query.
+    /// Stable label list this detector might output. Useful for
+    /// offering labels to filter by.
     fn labels(&self) -> &[&'static str];
 
     /// Stable name used in metrics labels.

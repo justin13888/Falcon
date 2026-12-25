@@ -344,11 +344,10 @@ pub(crate) async fn run_server(
     slot.set(None);
     drop(reload_rx);
 
-    // Drain the supervised long-running tasks with a bounded deadline
-    // ([core/shutdown] `await_with_timeout`): wait up to 30s for the
-    // generation's cameras and analysis, the sweepers and the listeners to
-    // unwind. Stragglers are reported, not aborted — the container
-    // runtime's SIGKILL is the hard deadline.
+    // Drain the supervised long-running tasks with a bounded deadline: wait up
+    // to 30s for the generation's cameras and analysis, the sweepers and the
+    // listeners to unwind. Stragglers are reported, not aborted — the
+    // container runtime's SIGKILL is the hard deadline.
     let mut handles = match runtime.into_running() {
         Some(generation) => generation.stop().await,
         None => Vec::new(),
@@ -381,14 +380,13 @@ pub(crate) async fn run_server(
         );
     }
 
-    // Checkpoint the WAL and close the pool *after* the drain
-    // ([db/repositories] D9): every writer is gone by here, so the
-    // `TRUNCATE` checkpoint takes the writer lock uncontended and the next
-    // boot's `quick_check` reads the main database file alone. Best-effort —
-    // `Pool::shutdown` logs and counts a failure rather than propagating it,
-    // because every committed transaction is already in the WAL, which a
-    // clean exit keeps under `synchronous=NORMAL` (adr/0036), and a
-    // shutdown must not fail on tidying.
+    // Checkpoint the WAL and close the pool *after* the drain: every writer is
+    // gone by here, so the `TRUNCATE` checkpoint takes the writer lock
+    // uncontended and the next boot's `quick_check` reads the main database
+    // file alone. Best-effort — `Pool::shutdown` logs and counts a failure
+    // rather than propagating it, because every committed transaction is
+    // already in the WAL, which a clean exit keeps under `synchronous=NORMAL`
+    // (adr/0036), and a shutdown must not fail on tidying.
     pool.shutdown(config.database.checkpoint_on_shutdown).await;
 
     drop(instance_lock);

@@ -62,7 +62,7 @@ async fn analyzer_with(
     (analyzer, repo, bus)
 }
 
-/// S68 verify: classification produces debounced events, and the DB row
+/// Classification produces debounced events, and the DB row
 /// lands before the bus event (identity contract — the bus envelope
 /// carries the persisted row's id).
 #[tokio::test]
@@ -111,9 +111,8 @@ async fn events_persist_before_publish_and_share_identity() {
     }
 }
 
-/// cv/audio.md D2: per-(camera, class) debounce — a continuous alarm
-/// emits once per window, and a different class on the same camera is
-/// not suppressed by it.
+/// Per-(camera, class) debounce — a continuous alarm emits once per window,
+/// and a different class on the same camera is not suppressed by it.
 #[tokio::test]
 async fn debounce_is_per_camera_class() {
     let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::new(vec![
@@ -166,7 +165,7 @@ async fn threshold_drops_low_confidence() {
     );
 }
 
-/// S68 verify: a triggering class forces the gate open for
+/// A triggering class forces the gate open for
 /// `audio.trigger_cooldown`; `speech` (not in `trigger_classes`) never
 /// does.
 #[tokio::test]
@@ -211,7 +210,7 @@ async fn trigger_fires_for_trigger_classes_only() {
     );
 }
 
-/// cv/audio.md D3 + deferred-write posture: a failing insert defers the
+/// A failing insert defers the
 /// row, the event still publishes immediately, and the trigger still
 /// fires — a DB outage can never stop a recording trigger.
 #[tokio::test]
@@ -273,8 +272,8 @@ async fn insert_failure_defers_but_still_publishes_and_triggers() {
 }
 
 /// A camera whose audio configuration the decoder rejects gets analysis
-/// disabled with one WARN — later frames are ignored, nothing errors,
-/// and other cameras are unaffected (cv/audio.md "PCM extraction").
+/// disabled with one WARN — later frames are ignored, nothing errors, and
+/// other cameras are unaffected.
 #[tokio::test]
 async fn unsupported_audio_config_disables_only_that_camera() {
     let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::new(vec![sound(
@@ -309,12 +308,11 @@ async fn unsupported_audio_config_disables_only_that_camera() {
     assert_eq!(rows[0].camera_id, good_camera);
 }
 
-/// cv/audio.md "Health": a camera streaming corrupt AAC degrades its
-/// shared `cv:camera:{id}` component exactly once at
-/// `decode_failure_threshold` consecutive failures — never an event per
-/// frame — and the first successful decode afterwards recovers it. A
-/// valid AudioSpecificConfig with junk access units exercises the
-/// per-frame decode failure (not the build-time chain disable).
+/// A camera streaming corrupt AAC degrades its shared `cv:camera:{id}`
+/// component exactly once at `decode_failure_threshold` consecutive failures —
+/// never an event per frame — and the first successful decode afterwards
+/// recovers it. A valid AudioSpecificConfig with junk access units exercises
+/// the per-frame decode failure (not the build-time chain disable).
 #[tokio::test]
 async fn corrupt_aac_degrades_camera_health_once_and_success_recovers() {
     use falcon_core::{HealthStatus, SystemHealthEvent};
@@ -391,9 +389,8 @@ async fn corrupt_aac_degrades_camera_health_once_and_success_recovers() {
 }
 
 /// `forget_camera` clears the per-camera PCM slot, debounce, and
-/// decode-failure entries, recovering any standing degradation — no
-/// stale analyzer state survives a runtime camera removal
-/// (cv/pipeline.md).
+/// decode-failure entries, recovering any standing degradation — no stale
+/// analyzer state survives a runtime camera removal.
 #[tokio::test]
 async fn forget_camera_clears_audio_state_and_recovers_health() {
     use falcon_core::{HealthStatus, SystemHealthEvent};

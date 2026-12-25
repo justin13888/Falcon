@@ -1,5 +1,4 @@
-//! Device-side motion from an ONVIF pull-point subscription
-//! ([stream/recording.md] "ONVIF-triggered force-open", [stream/onvif.md]).
+//! Device-side motion from an ONVIF pull-point subscription.
 //!
 //! The camera's own detector is a genuinely different sensor from Falcon's
 //! luma analysis: it sees the full-rate stream rather than keyframes, it
@@ -8,14 +7,13 @@
 //! shapes rather than one:
 //!
 //! - **As a trigger.** Where a decoding gate exists, a motion notification
-//!   forces it open for a cooldown, exactly as a qualifying sound event does
-//!   ([cv/audio.md] "Audio-triggered recording"). Visual analysis stays in
+//!   forces it open for a cooldown, exactly as a qualifying sound event does.
+//!   Visual analysis stays in
 //!   charge; the device only ever adds recording, never removes it.
 //! - **As the gate.** Where no decoding gate can run — the camera is not in
 //!   motion mode, or the camera's codec is undecodable on the selected backend, the
 //!   case that today latches `LumaDeltaGate` fail-open and records
-//!   continuously ([stream/recording.md] D11) — [`OnvifMotionGate`] *is* the
-//!   gate. An H.265 camera on a CPU-only host goes from "records 24/7" to
+//!   continuously — [`OnvifMotionGate`] *is* the gate. An H.265 camera on a CPU-only host goes from "records 24/7" to
 //!   "records when the camera says something moved", which is the whole
 //!   point of the subscription existing.
 //!
@@ -55,9 +53,8 @@ const FEED_LOST_FAILURES: u32 = 3;
 /// for an operator to find out why a camera is recording continuously.
 const SILENCE_WARN_AFTER: Duration = Duration::from_secs(180);
 
-/// Where the driver delivers what it pulls. Implemented by
-/// [`OnvifMotionGate`] for the gate shape, and by the composition root for
-/// the trigger shape ([server/wiring.md]).
+/// Where the driver delivers what it pulls. Implemented by [`OnvifMotionGate`]
+/// for the gate shape, and by the composition root for the trigger shape.
 pub trait OnvifMotionSink: Send + Sync + 'static {
     /// The device reported motion starting (`true`) or ending (`false`),
     /// delivered to Falcon at `at`.

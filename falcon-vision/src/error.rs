@@ -19,7 +19,7 @@ pub enum CvError {
     #[error(
         "ONNX Runtime shared library `{requested}` not found (searched: {searched}); \
          install onnxruntime 1.23.x and either place it on the loader path or point \
-         ORT_DYLIB_PATH at it (operations/deployment.md). Without it the process would \
+         ORT_DYLIB_PATH at it. Without it the process would \
          abort inside `ort` rather than fail here"
     )]
     OrtRuntimeMissing { requested: String, searched: String },

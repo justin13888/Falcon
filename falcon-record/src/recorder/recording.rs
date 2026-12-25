@@ -15,13 +15,12 @@ use super::Recorder;
 use crate::error::RecordError;
 
 impl Recorder {
-    /// Finalize the current recording and start a fresh one with the new
-    /// codec configuration ([stream/recording] parameter rollover): drain +
-    /// emit the buffered segment (audio partitioned at the changed
-    /// keyframe's PTS, exactly like a normal cut — audio at or past the
-    /// boundary belongs to the NEW recording's first segment, never the old
-    /// recording's final one), end the recording `Completed`, adopt the
-    /// in-band parameter sets (SPS/PPS, plus VPS on H.265; clearing
+    /// Finalize the current recording and start a fresh one with the new codec
+    /// configuration: drain + emit the buffered segment (audio partitioned at
+    /// the changed keyframe's PTS, exactly like a normal cut — audio at or
+    /// past the boundary belongs to the NEW recording's first segment, never
+    /// the old recording's final one), end the recording `Completed`, adopt
+    /// the in-band parameter sets (SPS/PPS, plus VPS on H.265; clearing
     /// width/height so the muxer re-derives them from the new SPS), start a
     /// new recording, rebuild + upload its init segment, and restart the
     /// segment sequence. The RTSP session is never touched — only the
@@ -138,9 +137,8 @@ impl Recorder {
             )
             .await?;
         debug!(%key, "uploaded init segment");
-        // Record the init key on the recording row so HLS resolves it from
-        // the row instead of reconstructing it from a media segment key
-        // (db/schema.md migration 0004, stream/hls.md init resolution).
+        // Record the init key on the recording row so HLS resolves it from the
+        // row instead of reconstructing it from a media segment key.
         self.recordings.set_init_key(recording_id, &key_str).await?;
         Ok(())
     }

@@ -18,9 +18,8 @@ pub(crate) const GET_SCOPES: &str =
     r#"<tds:GetScopes xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>"#;
 
 /// The `GetDeviceInformation` response: the fields the compatibility report
-/// publishes (operations/camera-compatibility.md — manufacturer, model,
-/// firmware, hardware id in cleartext; the serial is hashed downstream and
-/// never published raw).
+/// publishes (manufacturer, model, firmware, hardware id in cleartext; the
+/// serial is hashed downstream and never published raw).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInformation {
     /// `tds:Manufacturer`.
@@ -29,8 +28,7 @@ pub struct DeviceInformation {
     pub model: String,
     /// `tds:FirmwareVersion`.
     pub firmware_version: String,
-    /// `tds:SerialNumber`. A device identifier — never publish in cleartext
-    /// (operations/camera-compatibility.md D2).
+    /// `tds:SerialNumber`. A device identifier — never publish in cleartext.
     pub serial_number: String,
     /// `tds:HardwareId`.
     pub hardware_id: String,
@@ -43,9 +41,8 @@ pub struct DeviceInformation {
 pub struct Capabilities {
     /// `Capabilities/Media/XAddr`.
     pub media_xaddr: Option<Url>,
-    /// `Capabilities/Events/XAddr` (pull-point events are future scope,
-    /// stream/onvif.md D6; the XAddr is surfaced so a later slice can
-    /// consume it without re-fetching capabilities).
+    /// `Capabilities/Events/XAddr` (pull-point events are future scope; the
+    /// XAddr is surfaced so that they need not fetch capabilities again).
     pub events_xaddr: Option<Url>,
 }
 

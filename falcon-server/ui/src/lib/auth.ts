@@ -17,9 +17,9 @@
 // - `code_verifier`/`state` sit in sessionStorage for the redirect
 //   round-trip ONLY and are removed on completion.
 // - The access token lives in JavaScript memory only — never localStorage,
-//   never sessionStorage, never a cookie (auth.md D6).
+//   never sessionStorage, never a cookie.
 // - The redirect target `/ui/auth/callback` is a static SPA route; no Rust
-//   handler parses the authorization code (auth.md D5).
+//   handler parses the authorization code.
 // - Silent renewal via `prompt=none` in a hidden iframe, at exp − 60 s and on
 //   a reload with no in-memory token.
 
@@ -66,7 +66,7 @@ interface TokenResponse {
 const VERIFIER_KEY = "falcon.pkce.verifier";
 const STATE_KEY = "falcon.pkce.state";
 const NONCE_KEY = "falcon.pkce.nonce";
-/** Renew this long before `exp` (auth.md: exp − 60 s). */
+/** Renew this long before `exp` (exp − 60 s). */
 const RENEW_MARGIN_MS = 60_000;
 /** Give a silent-renew iframe this long before declaring the session gone. */
 const SILENT_RENEW_TIMEOUT_MS = 10_000;
@@ -75,7 +75,7 @@ const store = writable<AuthSnapshot>({ phase: "pending" });
 /** Reactive auth state for the UI. */
 export const auth: Readable<AuthSnapshot> = { subscribe: store.subscribe };
 
-// Memory-only token state (auth.md D6).
+// Memory-only token state.
 let accessToken: string | null = null;
 let cfg: FalconUiConfig | null = null;
 let discovery: Discovery | null = null;
@@ -383,7 +383,7 @@ export async function loginWithIssuer(): Promise<void> {
     const verifier = randomVerifier();
     const state = randomVerifier();
     const nonce = randomVerifier();
-    // Redirect round-trip only; removed in completeLogin (auth.md flow §2).
+    // Redirect round-trip only; removed in completeLogin.
     sessionStorage.setItem(VERIFIER_KEY, verifier);
     sessionStorage.setItem(STATE_KEY, state);
     sessionStorage.setItem(NONCE_KEY, nonce);
@@ -406,8 +406,8 @@ export async function loginWithIssuer(): Promise<void> {
  *
  * Inside a silent-renew iframe the page only relays `code`/`state` to the
  * parent window and renders nothing. In the top-level window it validates
- * `state` BEFORE exchanging (auth.md flow §6), exchanges the code with the
- * verifier, and hands the history entry back to `/ui`.
+ * `state` BEFORE exchanging, exchanges the code with the verifier, and hands
+ * the history entry back to `/ui`.
  *
  * Returns true when the app should NOT mount (iframe relay case).
  */
@@ -434,7 +434,7 @@ export async function completeLogin(config: FalconUiConfig): Promise<boolean> {
     return false;
   }
   if (!code || !state || !verifier || state !== storedState) {
-    // A mismatched state aborts without exchanging (auth.md flow §6).
+    // A mismatched state aborts without exchanging.
     store.set({ phase: "error", detail: "state mismatch or missing code" });
     return false;
   }
@@ -447,11 +447,11 @@ export async function completeLogin(config: FalconUiConfig): Promise<boolean> {
 }
 
 /**
- * Silent renewal (auth.md "Refresh", default shape): run the authorization
- * request in a hidden iframe with `prompt=none`. The callback page inside the
- * iframe posts `code`/`state` back; verifier and state never leave memory
- * here. Resolves true on success, false when an interactive login is needed.
- * A call while a renewal runs joins it rather than starting a second one.
+ * Silent renewal: run the authorization request in a hidden
+ * iframe with `prompt=none`. The callback page inside the iframe posts
+ * `code`/`state` back; verifier and state never leave memory here. Resolves
+ * true on success, false when an interactive login is needed. A call while a
+ * renewal runs joins it rather than starting a second one.
  */
 export function silentRenew(): Promise<boolean> {
   if (renewing === null) {
@@ -513,11 +513,10 @@ async function renewOnce(): Promise<boolean> {
 }
 
 /**
- * Sign out. A cookie session is ended on the server (`POST
- * /api/auth/logout` deletes it and clears the cookie); the UI forgets it
- * whatever that answers, since a failed request leaves nothing this browser
- * could still clear. An OIDC sign-in drops the in-memory token and ends the
- * issuer session (auth.md).
+ * Sign out. A cookie session is ended on the server (`POST /api/auth/logout`
+ * deletes it and clears the cookie); the UI forgets it whatever that answers,
+ * since a failed request leaves nothing this browser could still clear. An
+ * OIDC sign-in drops the in-memory token and ends the issuer session.
  */
 export async function logout(): Promise<void> {
   const was = via;
@@ -546,11 +545,10 @@ export async function logout(): Promise<void> {
 }
 
 /**
- * Boot-time initialisation: dev-noauth skips login entirely (ops-ui.md).
- * Otherwise first-run setup wins when no account exists, then a session
- * cookie that is still valid; failing both, an OIDC deployment tries one
- * silent renewal (a reload has no in-memory token), and the login form is
- * the fallback.
+ * Boot-time initialisation: dev-noauth skips login entirely. Otherwise
+ * first-run setup wins when no account exists, then a session cookie that is
+ * still valid; failing both, an OIDC deployment tries one silent renewal (a
+ * reload has no in-memory token), and the login form is the fallback.
  */
 export async function initAuth(config: FalconUiConfig): Promise<void> {
   cfg = config;
