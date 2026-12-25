@@ -1,0 +1,75 @@
+amends "Adr.pkl"
+
+id = 80
+title = "Read licence plates on tracked vehicles, stored only with their footage"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Which plate came through the gate, and when, is a common question that takes watching footage to answer."
+  "A plate leads to its owner, so in many places it is personal data. Detection rows and the event journal outlive the footage they are about."
+  "Analysis runs on the CPU (ADR 0011) and has to keep up with every camera, so plate reading must not slow it down."
+  "Falcon is AGPL-3.0 and trains no models, so the reader must be a published one whose license the AGPL accepts."
+}
+decision {
+  "Plates are read only when `plates.enabled` is set. It is off by default, is one switch for every camera, and needs object detection."
+  "Plates are looked for on confirmed tracks of cars, trucks and buses, in the vehicle's crop and never in the whole frame."
+  "A plate is one line of 4 or more letters `A` to `Z` and digits; anything else is not reported."
+  "Two pinned models do it, installed by name with `falcon models fetch`: `plate-detector`, a YOLOv9-t at 256 pixels, and `plate-reader`, a CCT-XS. Both are published under the MIT license. The code YOLOv9 comes from is GPL-3.0, which the AGPL accepts too."
+  "The bar for models was set before they were first run, on single frames read end to end from the object detector: 90 % of the reads that count are exactly right, and 60 % of all labelled plates are read right."
+  "They were measured on the 444 labelled plates of openalpr/benchmarks `endtoend` (commit 9790ed20: Europe 108, US 222, Brazil 114). 354 of the 372 reads that counted were right, 95 %, which is 80 % of all plates."
+  "`falcon-vision/examples/plate_reading.rs` repeats the measurement. A change of model or of `min_confidence`'s default is held to the same bar."
+  "A read counts when the reader is at least `plates.min_confidence` (0.9) sure of the character it is least sure of."
+  "A plate is reported once per vehicle, when `plates.match_frames` (3) reads agree and are most of those that counted. After eight times as many the vehicle is given up on."
+  "One look runs at a time in the whole process, on one thread, beside analysis. After each, plate reading rests three times as long as the look took, so it takes at most a quarter of one core, on any machine and with any number of cameras."
+  "Each look goes to the vehicle in the frame that was looked at least. After 20 looks a vehicle is looked at no more than every 5 seconds."
+  "A plate is a `detection_events` row of its own, labelled `license_plate`, with the plate's box, its review item and its text in `plate`. `GET /api/detections` returns it to whoever may view the camera."
+  "The row is deleted once the segment it was read from is no longer stored, at the retention sweep or eviction pass that finds it so. A plate read while nothing was recorded goes once the tiering delay has passed."
+  "The published event, and so the journal, the event stream and alerts, says that a plate was read but not what it says. Neither do logs."
+}
+consequences {
+  "The analysed stream must show the plate: on a 640x360 substream that is a car close to the camera. Falcon does not switch to the main stream for it."
+  "Motorcycles, two-line plates and other scripts are not read. `O` and `0` look alike on many plates and are the most common mistake, so whoever searches should treat them as one."
+  "The models' publisher does not say what they were trained on. It may include the test photos, so a new camera may see worse numbers."
+  "A plate can outlast its footage by up to a sweep interval, and stays in database backups for as long as those are kept. The column is not sealed: whoever can read the database can read it."
+  "With many cameras and constant traffic a quarter of a core does not reach every vehicle, and some pass unread. A look took 13 ms on a Ryzen 9 7900X."
+  "The CPU budget benchmark (ADR 0011) runs with plates off, the default. The limit on their share is held by a property test."
+}
+alternatives {
+  new {
+    option = "Look for plates in every frame"
+    rejectedBecause =
+      "It costs a second detector's work in scenes without vehicles, and a small plate is lost in a frame scaled down to 256 pixels."
+  }
+  new {
+    option = "Keep plates on the vehicle's own detection row"
+    rejectedBecause =
+      "Detections are debounced per label, so the second car in ten seconds has no row, and the row is written before its plate is read."
+  }
+  new {
+    option = "Keep plates for a time of their own"
+    rejectedBecause =
+      "A plate without footage cannot be checked, and is a record of people's movements the operator did not decide to keep."
+  }
+  new {
+    option = "Publish the text in the event"
+    rejectedBecause =
+      "The journal keeps events whether or not their footage exists, and alerts copy them to other services."
+  }
+  new {
+    option = "The larger CCT-S reader or a 384 pixel detector"
+    rejectedBecause =
+      "On the same photos they cost up to twice as much for half a percent better reads."
+  }
+  new {
+    option = "Train a model for Falcon"
+    rejectedBecause =
+      "It needs a labelled set Falcon may use and a pipeline to maintain, and a published model passes."
+  }
+  new {
+    option = "A switch per camera"
+    rejectedBecause =
+      "It adds a setting to every camera before anyone has asked. It can be added later without changing what is stored."
+  }
+}
+issues { 62 }
+tags { "vision"; "database"; "api"; "security" }
