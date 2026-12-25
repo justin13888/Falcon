@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use eyre::{Result, WrapErr as _};
 use falcon_core::{FalconConfig, RecordingId};
-use falcon_db::Repositories;
+use falcon_db::{ChunkFootage, Repositories};
 use falcon_storage::{ChunkStore, Envelope, FragmentRange, StorageKey, StoreRole};
 use jiff::{SignedDuration, Timestamp};
 
 use super::archive::Archive;
+use super::index::{ANOTHERS, Indexed, read_index};
 use super::{Reached, Report, VerifyArgs, footage_store};
 
 /// Rows and objects read at a time.
@@ -220,13 +221,17 @@ impl Check<'_> {
         let media = self.media();
         let stored = StorageKey::new(key)?;
         let fragments = self.repos.segments.list_for_chunk(key).await?;
-        // A chunk of an earlier version has none, which is no loss: this
-        // database lists it.
-        if let Some(first) = fragments.first()
-            && let Err(e) = media.read_index(&stored, first.camera_id, size).await
-        {
-            self.problems
-                .push(format!("the index of {key} does not read: {e}"));
+        let refused = match read_index(&media, &stored, size).await {
+            Ok(Indexed::Footage(footage)) => self.conflict(&footage).await?,
+            Ok(Indexed::Keyless) => Some("its index has a data key this database lacks".into()),
+            Ok(Indexed::Damaged(why)) => Some(why),
+            // A chunk of an earlier version has none, which is no loss: this
+            // database lists it. One that is gone does not read below.
+            Ok(Indexed::Absent | Indexed::Gone) => None,
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(why) = refused {
+            self.problems.push(format!("{key}: {why}"));
         }
         for fragment in fragments {
             let range = FragmentRange {
@@ -242,6 +247,23 @@ impl Check<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether an index names a fragment of another chunk, which a restore
+    /// finds when it adds the rows.
+    async fn conflict(&self, footage: &ChunkFootage) -> Result<Option<String>> {
+        let segments = &self.repos.segments;
+        for named in &footage.segments {
+            let same_id = segments.get(named.id).await?;
+            let same_place = segments
+                .get_by_recording_and_sequence(named.recording_id, named.sequence)
+                .await?;
+            let mut rows = same_id.iter().chain(&same_place);
+            if rows.any(|row| row.storage_key != named.storage_key) {
+                return Ok(Some(ANOTHERS.to_string()));
+            }
+        }
+        Ok(None)
     }
 
     async fn read_init(&mut self, key: &str) -> Result<()> {

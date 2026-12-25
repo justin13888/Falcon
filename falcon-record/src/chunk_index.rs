@@ -2,6 +2,8 @@
 //! to play it, so one restored from before the chunk was recorded can take
 //! it back in ([`footage_of_index`]).
 
+use std::collections::HashSet;
+
 use bytes::Bytes;
 use falcon_core::{CameraId, RecordingId, SegmentId};
 use falcon_db::{
@@ -22,7 +24,7 @@ struct Index {
     recording: RecordingId,
     recording_started_at: Timestamp,
     init_key: Option<String>,
-    /// In byte order from the start of the chunk, without a gap.
+    /// In byte order. Bytes between them are of a fragment without a row.
     fragments: Vec<Fragment>,
 }
 
@@ -113,12 +115,18 @@ pub fn footage_of_index(
     let (Some(first), Some(last)) = (index.fragments.first(), index.fragments.last()) else {
         return Err(IndexError::Contradicts("it names no fragment"));
     };
+    // A gap is no fault: a fragment whose row could not be written leaves
+    // one, and the others play.
     let mut end = 0_u64;
+    let (mut ids, mut sequences) = (HashSet::new(), HashSet::new());
     for fragment in &index.fragments {
-        if fragment.offset != end {
-            return Err(IndexError::Contradicts("its fragments do not follow on"));
+        if fragment.offset < end || fragment.size == 0 {
+            return Err(IndexError::Contradicts("its fragments overlap"));
         }
-        end = end.saturating_add(fragment.size);
+        end = fragment.offset.saturating_add(fragment.size);
+        if !ids.insert(fragment.id) || !sequences.insert(fragment.sequence) {
+            return Err(IndexError::Contradicts("it names a fragment twice"));
+        }
     }
     if end > size {
         return Err(IndexError::Contradicts("its fragments are past its end"));
@@ -258,6 +266,12 @@ mod tests {
         let mut overlap = footage.clone();
         overlap.segments[1].byte_offset -= 1;
         assert_matches!(read_back(&overlap, 100), Err(IndexError::Contradicts(_)));
+        let mut twice = footage.clone();
+        twice.segments[1].id = twice.segments[0].id;
+        assert_matches!(read_back(&twice, 100), Err(IndexError::Contradicts(_)));
+        twice = footage.clone();
+        twice.segments[1].sequence = twice.segments[0].sequence;
+        assert_matches!(read_back(&twice, 100), Err(IndexError::Contradicts(_)));
         let index = encode(&footage).unwrap().unwrap();
         let key = StorageKey::new(KEY).unwrap();
         assert_matches!(

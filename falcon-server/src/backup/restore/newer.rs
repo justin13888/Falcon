@@ -8,13 +8,11 @@ use std::sync::Arc;
 use eyre::{Result, WrapErr as _};
 use falcon_core::{CameraId, FalconConfig};
 use falcon_db::{ChunkFootage, DbError, ReplicationOp, Repositories};
-use falcon_record::{camera_of_key, footage_of_index};
-use falcon_storage::{
-    ChunkStore, EncryptionError, ObjectMetadata, Storage, StorageError, StorageKey,
-};
+use falcon_storage::{ChunkStore, ObjectMetadata, Storage};
 use futures::{StreamExt as _, TryStreamExt as _};
 use jiff::Timestamp;
 
+use super::super::index::{ANOTHERS, Indexed, read_index};
 use super::super::{footage_store, location};
 use super::{COPIES, PAGE, SHOWN};
 
@@ -40,15 +38,11 @@ pub(super) struct Newer {
     pub(super) damaged: Vec<String>,
 }
 
-/// What a chunk says of itself.
+/// What a listed chunk is.
 enum Found {
-    Footage(Box<ChunkFootage>),
-    Keyless,
-    Unindexed,
+    Stored(Indexed),
+    /// The replica is still owed its deletion.
     Deleted,
-    Damaged(String),
-    /// Deleted since it was listed.
-    Gone,
 }
 
 impl Newer {
@@ -78,12 +72,16 @@ impl Newer {
         let mut newer = Self::default();
         while let Some((key, found)) = reads.try_next().await? {
             match found {
-                Found::Footage(footage) => newer.add(repos, &others, &footage).await?,
-                Found::Keyless => newer.keyless += 1,
-                Found::Unindexed => newer.unindexed += 1,
+                Found::Stored(Indexed::Footage(footage)) => {
+                    newer.add(repos, &others, &footage).await?;
+                }
+                Found::Stored(Indexed::Damaged(why)) => {
+                    newer.damaged.push(format!("{key}: {why}"));
+                }
+                Found::Stored(Indexed::Keyless) => newer.keyless += 1,
+                Found::Stored(Indexed::Absent) => newer.unindexed += 1,
+                Found::Stored(Indexed::Gone) => {}
                 Found::Deleted => newer.deleted += 1,
-                Found::Damaged(why) => newer.damaged.push(format!("{key}: {why}")),
-                Found::Gone => {}
             }
         }
         newer.damaged.sort();
@@ -118,10 +116,10 @@ impl Newer {
                 self.added += 1;
                 self.until = self.until.max(Some(chunk.ended_at));
             }
-            Err(DbError::Conflict { .. }) => self.damaged.push(format!(
-                "{}: its index names footage of another chunk",
-                chunk.storage_key
-            )),
+            Err(DbError::Conflict { .. }) => {
+                self.damaged
+                    .push(format!("{}: {ANOTHERS}", chunk.storage_key));
+            }
             Err(e) => return Err(e).wrap_err_with(|| format!("adding {}", chunk.storage_key)),
         }
         Ok(())
@@ -205,32 +203,13 @@ async fn read(
     from: &str,
     object: &ObjectMetadata,
 ) -> Result<Found> {
-    let key: &StorageKey = &object.key;
-    if repos.replication.owed(from, key.as_str()).await? == Some(ReplicationOp::Delete) {
+    let key = object.key.as_str();
+    if repos.replication.owed(from, key).await? == Some(ReplicationOp::Delete) {
         return Ok(Found::Deleted);
     }
-    let Some(camera) = camera_of_key(key.as_str()) else {
-        return Ok(Found::Unindexed);
-    };
-    let index = match media.read_index(key, camera, object.size).await {
-        Ok(Some(index)) => index,
-        Ok(None) => return Ok(Found::Unindexed),
-        Err(StorageError::NotFound { .. }) => return Ok(Found::Gone),
-        Err(StorageError::Encryption(EncryptionError::UnknownDek(_))) => {
-            return Ok(Found::Keyless);
-        }
-        Err(StorageError::Encryption(
-            e @ (EncryptionError::OpenFailed
-            | EncryptionError::WrongScope { .. }
-            | EncryptionError::UnknownFormat(_)
-            | EncryptionError::PayloadTooShort { .. }),
-        )) => return Ok(Found::Damaged(format!("its index does not open: {e}"))),
-        Err(e) => return Err(e).wrap_err_with(|| format!("reading the index of {key}")),
-    };
-    Ok(match footage_of_index(key, camera, object.size, &index) {
-        Ok(footage) => Found::Footage(Box::new(footage)),
-        Err(e) => Found::Damaged(e.to_string()),
-    })
+    read_index(media, &object.key, object.size)
+        .await
+        .map(Found::Stored)
 }
 
 /// The replicas other than `from`. They are owed what is added: they may lack

@@ -50,7 +50,8 @@ falcon backup verify --read   # also downloads and opens all footage
 ```
 
 It exits nonzero when a replica lacks footage, or has no recent snapshot that
-opens.
+opens. With `--read`, it also does when a chunk does not open or a restore would
+refuse its index.
 
 ### Restore from it
 

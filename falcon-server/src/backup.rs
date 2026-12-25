@@ -3,6 +3,7 @@
 //! replicas hold and restores an installation from one.
 
 mod archive;
+mod index;
 mod restore;
 mod schedule;
 #[cfg(test)]
