@@ -7,11 +7,11 @@ use std::time::Duration;
 use eyre::{Result, WrapErr as _};
 use falcon_core::{FalconConfig, RecordingId};
 use falcon_db::Repositories;
-use falcon_storage::{ChunkStore, Envelope, FragmentRange, Spool, StorageKey, StoreRole};
+use falcon_storage::{ChunkStore, Envelope, FragmentRange, StorageKey, StoreRole};
 use jiff::{SignedDuration, Timestamp};
 
 use super::archive::Archive;
-use super::{Reached, Report, VerifyArgs};
+use super::{Reached, Report, VerifyArgs, footage_store};
 
 /// Rows and objects read at a time.
 const PAGE: u32 = 1000;
@@ -102,7 +102,7 @@ impl Check<'_> {
                     stored.get(&key) == Some(&size) || self.settled_since(&key, Some(size)).await?;
                 held += u64::from(matched);
                 if matched && read {
-                    self.read_chunk(&key).await?;
+                    self.read_chunk(&key, size).await?;
                 }
             }
         }
@@ -213,18 +213,22 @@ impl Check<'_> {
 
     /// The replica as playback would read it.
     fn media(&self) -> ChunkStore {
-        let media = ChunkStore::new(self.replica.storage.clone(), Spool::memory());
-        if self.cfg.storage.encryption.enabled {
-            media.with_encryption(self.envelope.clone())
-        } else {
-            media
-        }
+        footage_store(self.cfg, self.replica.storage.clone(), self.envelope)
     }
 
-    async fn read_chunk(&mut self, key: &str) -> Result<()> {
+    async fn read_chunk(&mut self, key: &str, size: u64) -> Result<()> {
         let media = self.media();
         let stored = StorageKey::new(key)?;
-        for fragment in self.repos.segments.list_for_chunk(key).await? {
+        let fragments = self.repos.segments.list_for_chunk(key).await?;
+        // A chunk of an earlier version has none, which is no loss: this
+        // database lists it.
+        if let Some(first) = fragments.first()
+            && let Err(e) = media.read_index(&stored, first.camera_id, size).await
+        {
+            self.problems
+                .push(format!("the index of {key} does not read: {e}"));
+        }
+        for fragment in fragments {
             let range = FragmentRange {
                 offset: fragment.byte_offset,
                 len: fragment.size_bytes,

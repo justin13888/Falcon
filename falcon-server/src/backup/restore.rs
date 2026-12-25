@@ -1,6 +1,11 @@
 //! `falcon backup restore`: rebuild a lost server from a replica. The
 //! database comes first, since it says which footage there is, then the
-//! stores are settled with it (adr/0061), then the footage is copied back.
+//! stores are settled with it (adr/0061), then the footage recorded since is
+//! added to it from the index each chunk carries (adr/0087), then all of it
+//! is copied back.
+
+mod copy;
+mod newer;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,13 +15,15 @@ use eyre::{Result, WrapErr as _, bail, ensure, eyre};
 use falcon_core::{DatabaseConfig, FalconConfig};
 use falcon_db::{Pool, Repositories};
 use falcon_storage::{
-    ContentType, Envelope, MemoryDekStore, SNAPSHOT_PREFIX, Storage, StorageError, StorageKey,
-    StoreIdentity, StoreMismatch, StoreRole, build_key_vault,
+    Envelope, MemoryDekStore, SNAPSHOT_PREFIX, Storage, StorageError, StoreIdentity, StoreMismatch,
+    StoreRole, build_key_vault,
 };
-use futures::{StreamExt as _, TryStreamExt as _};
+use jiff::Timestamp;
 
 use super::archive::Archive;
 use super::{Reached, Report, RestoreArgs, connect, location};
+use copy::{Copier, Tally, listing};
+use newer::Newer;
 
 /// Rows and objects read at a time.
 const PAGE: u32 = 1000;
@@ -38,10 +45,12 @@ pub(super) async fn run(cfg: &FalconConfig, args: &RestoreArgs) -> Result<Report
             );
         };
         let source = crate::store::backend(cfg, from)?;
-        let name = restore_database(cfg, source, &path, args.snapshot.as_deref()).await?;
-        report
-            .lines
-            .push(format!("restored {} from snapshot {name}", path.display()));
+        let (name, taken) = restore_database(cfg, source, &path, args.snapshot.as_deref()).await?;
+        report.lines.push(format!(
+            "restored {} from snapshot {name}, taken {taken}: events, holds and settings from \
+             after that are lost",
+            path.display()
+        ));
     }
     let (pool, repos) = connect(cfg).await?;
     let restored = restore_footage(cfg, &repos, &location(from)?, &mut report).await;
@@ -76,13 +85,13 @@ fn select<'a>(
 }
 
 /// Write the snapshot called `name`, or the newest, to `path`. Returns its
-/// name.
+/// name and when it was taken.
 async fn restore_database(
     cfg: &FalconConfig,
     source: Arc<dyn Storage>,
     path: &Path,
     name: Option<&str>,
-) -> Result<String> {
+) -> Result<(String, Timestamp)> {
     // A write-ahead log left behind would be replayed into the restored
     // file, so it counts as a database too.
     for suffix in ["", "-wal", "-shm"] {
@@ -141,7 +150,7 @@ async fn restore_database(
     .wrap_err("checking the restored database")?;
     checked.shutdown(true).await;
     tokio::fs::rename(&partial, path).await?;
-    Ok(snapshot.name)
+    Ok((snapshot.name, snapshot.manifest.created_at))
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
@@ -150,8 +159,9 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copy to the primary everything the database lists that `from` holds and
-/// the primary lacks.
+/// Add to the database the footage only `from` knows of, then copy to the
+/// primary everything the database lists that `from` holds and the primary
+/// lacks.
 async fn restore_footage(
     cfg: &FalconConfig,
     repos: &Repositories,
@@ -186,6 +196,10 @@ async fn restore_footage(
         source: source.as_ref(),
         primary: primary.storage.as_ref(),
     };
+    // Rows first: what an interrupted run did not copy is then listed, and
+    // the next run copies it like the rest.
+    let stored = listing(source.as_ref(), FOOTAGE_PREFIX).await?;
+    let newer = Newer::take_in(cfg, repos, source.clone(), from, &stored).await?;
     let mut known = HashSet::new();
     let mut tally = Tally::default();
     let mut after = String::new();
@@ -232,7 +246,9 @@ async fn restore_footage(
     let snapshots = listing(source.as_ref(), SNAPSHOT_PREFIX).await?;
     copier
         .copy(
-            snapshots.into_iter().map(|key| (key, None)),
+            snapshots
+                .into_iter()
+                .map(|object| (object.key.into_string(), None)),
             &mut Tally::default(),
         )
         .await?;
@@ -242,7 +258,7 @@ async fn restore_footage(
         tally.copied, primary.location, tally.present
     ));
     let hidden = tally.missing.len().saturating_sub(SHOWN);
-    report.complete = tally.missing.is_empty();
+    report.complete = tally.missing.is_empty() && newer.damaged.is_empty();
     let shown = tally.missing.iter().take(SHOWN);
     report
         .lines
@@ -257,15 +273,15 @@ async fn restore_footage(
                 .to_string(),
         );
     }
-    let newer = listing(source.as_ref(), FOOTAGE_PREFIX)
-        .await?
-        .into_iter()
-        .filter(|key| !known.contains(key))
-        .count();
-    if newer > 0 {
+    newer.describe(from, &mut report.lines);
+    let others = stored
+        .iter()
+        .filter(|object| !known.contains(object.key.as_str()))
+        .count()
+        .saturating_sub(newer.left());
+    if others > 0 {
         report.lines.push(format!(
-            "{newer} object(s) in {from} are not in this database, such as footage recorded after \
-             the snapshot; they were left there"
+            "{others} other object(s) in {from} are not in this database; they were left there"
         ));
     }
     Ok(())
@@ -313,81 +329,5 @@ async fn settle_emptied(identity: &StoreIdentity) -> Result<()> {
             identity.location()
         )),
         begun => Ok(begun?),
-    }
-}
-
-/// Every key under `prefix` in `storage`.
-async fn listing(storage: &dyn Storage, prefix: &str) -> Result<Vec<String>> {
-    let mut keys: Vec<String> = Vec::new();
-    loop {
-        let page = storage
-            .list(prefix.to_string(), keys.last().cloned(), PAGE as usize)
-            .await?;
-        if page.is_empty() {
-            return Ok(keys);
-        }
-        keys.extend(page.into_iter().map(|object| object.key.into_string()));
-    }
-}
-
-#[derive(Default)]
-struct Tally {
-    copied: u64,
-    present: u64,
-    missing: Vec<String>,
-}
-
-enum Copied {
-    Now,
-    Before,
-    /// The source lacks it, or holds it at another size.
-    Missing(String),
-}
-
-struct Copier<'a> {
-    source: &'a dyn Storage,
-    primary: &'a dyn Storage,
-}
-
-impl Copier<'_> {
-    async fn copy(
-        &self,
-        wanted: impl Iterator<Item = (String, Option<u64>)>,
-        tally: &mut Tally,
-    ) -> Result<()> {
-        let mut copies = futures::stream::iter(wanted)
-            .map(|(key, size)| self.copy_one(key, size))
-            .buffer_unordered(COPIES);
-        while let Some(copied) = copies.try_next().await? {
-            match copied {
-                Copied::Now => tally.copied += 1,
-                Copied::Before => tally.present += 1,
-                Copied::Missing(key) => tally.missing.push(key),
-            }
-        }
-        tally.missing.sort();
-        Ok(())
-    }
-
-    async fn copy_one(&self, key: String, size: Option<u64>) -> Result<Copied> {
-        let stored = StorageKey::new(&*key)?;
-        if let Some(there) = self.primary.head(&stored).await?
-            && size.is_none_or(|size| size == there.size)
-        {
-            return Ok(Copied::Before);
-        }
-        let body = match self.source.get(&stored).await {
-            Ok(body) => body,
-            Err(StorageError::NotFound { .. }) => return Ok(Copied::Missing(key)),
-            Err(e) => return Err(e.into()),
-        };
-        if size.is_some_and(|size| size != body.len() as u64) {
-            return Ok(Copied::Missing(key));
-        }
-        self.primary
-            .put(&stored, body, ContentType::octet_stream())
-            .await
-            .wrap_err_with(|| format!("restoring {key}"))?;
-        Ok(Copied::Now)
     }
 }

@@ -2,7 +2,8 @@
 //! records a camera to its disk and a replica, dies without warning and
 //! loses its disk and database, and is rebuilt from the replica with
 //! `falcon backup restore`, checked with `falcon backup verify`, and
-//! carries on.
+//! carries on. What it recorded after its last database snapshot is back
+//! too, and plays (adr/0087).
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -198,7 +199,16 @@ async fn a_server_lost_with_its_disk_comes_back_from_its_replica() {
         !files(&replica.join("database"), "manifest").is_empty()
     })
     .await;
+    // Everything recorded from here on is footage the snapshot cannot list.
+    let after_snapshot = jiff::Timestamp::now();
+    let at_snapshot = files(&replica.join("cameras"), ".chunk");
+    until("later chunks in the replica", async || {
+        files(&replica.join("cameras"), ".chunk").len() >= at_snapshot.len() + 3
+    })
+    .await;
     drop(server);
+    let lost_at = jiff::Timestamp::now();
+    let replicated = files(&replica.join("cameras"), ".chunk");
 
     // The site burns down: the disk and the database go with it.
     let lost = site.path("server");
@@ -210,8 +220,17 @@ async fn a_server_lost_with_its_disk_comes_back_from_its_replica() {
     let text = String::from_utf8_lossy(&restored.stdout).into_owned();
     assert!(restored.status.success(), "{restored:?}");
     assert!(text.contains("restored"), "{text}");
+    assert!(text.contains("added"), "{text}");
     let chunks = files(&lost.join("segments/cameras"), ".chunk");
-    assert!(chunks.len() >= 2, "{chunks:?}");
+    let names = |chunks: &[PathBuf], root: &Path| -> Vec<PathBuf> {
+        let name = |chunk: &PathBuf| chunk.strip_prefix(root).unwrap().to_path_buf();
+        chunks.iter().map(name).collect()
+    };
+    assert_eq!(
+        names(&chunks, &lost.join("segments")),
+        names(&replicated, &replica),
+        "every chunk the replica holds is back"
+    );
     for chunk in &chunks {
         let before = site.path("ashes").join(chunk.strip_prefix(&lost).unwrap());
         assert_eq!(
@@ -219,6 +238,13 @@ async fn a_server_lost_with_its_disk_comes_back_from_its_replica() {
             std::fs::read(before).unwrap()
         );
     }
+
+    // A second run finds nothing to do.
+    let again = site.falcon(&["backup", "restore", "--footage-only"]);
+    let text = String::from_utf8_lossy(&again.stdout).into_owned();
+    assert!(again.status.success(), "{again:?}");
+    assert!(text.contains("copied 0 object(s)"), "{text}");
+    assert!(!text.contains("added"), "{text}");
 
     // Every fragment reads back from the replica.
     let verified = site.falcon(&["backup", "verify", "--read"]);
@@ -258,8 +284,22 @@ async fn a_server_lost_with_its_disk_comes_back_from_its_replica() {
         recordings.iter().any(|r| r.id.to_string() == old),
         "recording {old} is listed"
     );
+    // The footage from after the snapshot plays. What the server records now
+    // is later than that.
+    let clip = format!(
+        "{}/api/cameras/{camera}/clip?from={after_snapshot}&to={lost_at}",
+        server.base
+    );
+    let clip = reqwest::Client::new()
+        .get(clip)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clip.status(), 200);
+    assert!(!clip.bytes().await.unwrap().is_empty());
     until("new footage in the replica", async || {
-        files(&replica.join("cameras"), ".chunk").len() > recorded.len()
+        files(&replica.join("cameras"), ".chunk").len() > replicated.len()
     })
     .await;
 }
