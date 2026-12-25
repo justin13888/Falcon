@@ -15,6 +15,7 @@ use metrics::counter;
 use tracing::warn;
 
 use super::faces::Moment;
+use super::plates::PlateRead;
 use super::tracker::Track;
 use crate::deferred::{DeferredWrite, DeferredWriteQueue};
 use crate::detector::BoundingBox;
@@ -107,6 +108,7 @@ impl Emitter {
             bbox: track.bbox.as_array(),
             acknowledged_at: None,
             review_item_id,
+            plate: None,
         };
         if let Err(e) = outputs.sink.insert_detection(&row).await {
             match &outputs.deferred {
@@ -118,22 +120,58 @@ impl Emitter {
             }
         }
         self.last_emit.insert(track.label.clone(), now);
-        outputs.event_bus.publish(Event::with_identity(
-            row.id,
-            row.occurred_at,
-            EventPayload::DetectionEvent(DetectionEvent {
-                camera_id: self.camera_id,
-                recording_id,
-                segment_id,
-                label: row.label.clone(),
-                confidence: row.confidence,
-                bbox: row.bbox,
-                review_item_id,
-            }),
-        ));
-        counter!("falcon_cv_detection_events_total", "label" => row.label).increment(1);
+        publish_detection(outputs, &row);
         Ok(true)
     }
+}
+
+/// Publish a detection under its row's id. The event has no plate's text: the
+/// journal keeps events longer than footage may be kept (adr/0080).
+fn publish_detection(outputs: &AnalysisOutputs, row: &DetectionEventRow) {
+    outputs.event_bus.publish(Event::with_identity(
+        row.id,
+        row.occurred_at,
+        EventPayload::DetectionEvent(DetectionEvent {
+            camera_id: row.camera_id,
+            recording_id: row.recording_id,
+            segment_id: row.segment_id,
+            label: row.label.clone(),
+            confidence: row.confidence,
+            bbox: row.bbox,
+            review_item_id: row.review_item_id,
+        }),
+    ));
+    counter!("falcon_cv_detection_events_total", "label" => row.label.clone()).increment(1);
+}
+
+/// Record a vehicle's plate and publish that one was read (adr/0080). A write
+/// that fails waits in the retry queue, or is logged when there is none.
+pub(crate) async fn plate_read(
+    outputs: &AnalysisOutputs,
+    camera_id: CameraId,
+    read: PlateRead,
+    moment: Moment,
+) {
+    let row = DetectionEventRow {
+        id: EventId::new(),
+        camera_id,
+        recording_id: moment.recording_id,
+        segment_id: moment.segment_id,
+        occurred_at: moment.at,
+        label: DetectionEventRow::LICENSE_PLATE.to_owned(),
+        confidence: read.confidence,
+        bbox: read.bbox.as_array(),
+        acknowledged_at: None,
+        review_item_id: moment.review_item_id,
+        plate: Some(read.text),
+    };
+    if let Err(e) = outputs.sink.insert_detection(&row).await {
+        warn!(error = %e, row_id = %row.id, "licence plate not recorded");
+        if let Some(queue) = &outputs.deferred {
+            queue.enqueue(DeferredWrite::Detection(row.clone()));
+        }
+    }
+    publish_detection(outputs, &row);
 }
 
 /// Record a face sighting as it stands. A write that fails waits in the

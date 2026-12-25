@@ -9,7 +9,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, IngestConfig, RuntimeSettings};
+use falcon_core::{
+    AudioConfig, DetectionConfig, FaceConfig, IngestConfig, PlateConfig, RuntimeSettings,
+};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,7 @@ pub struct Settings {
     pub ingest: IngestSettings,
     pub detection: DetectionSettings,
     pub face: FaceSettings,
+    pub plates: PlateSettings,
     pub audio: AudioSettings,
 }
 
@@ -37,6 +40,7 @@ pub struct UpdateSettings {
     pub ingest: IngestSettings,
     pub detection: DetectionSettings,
     pub face: FaceSettings,
+    pub plates: PlateSettings,
     pub audio: AudioSettings,
 }
 
@@ -160,6 +164,23 @@ pub struct FaceSettings {
     pub memory_max_faces: u32,
     /// Minimum face detection confidence, 0 to 1.
     pub detector_confidence: f64,
+}
+
+/// Licence plates of tracked vehicles, kept only as long as the footage they
+/// were read from. Off by default; needs object detection.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct PlateSettings {
+    pub enabled: bool,
+    pub detector_model_path: String,
+    pub detector_model_sha256: Option<String>,
+    pub reader_model_path: String,
+    pub reader_model_sha256: Option<String>,
+    /// How sure the reader must be of every character for a read to count,
+    /// 0 to 1.
+    pub min_confidence: f64,
+    /// Reads of a vehicle that must agree before its plate is stored, 1 to
+    /// 20.
+    pub match_frames: u32,
 }
 
 /// Sound-event classification. Off by default.
@@ -388,6 +409,34 @@ impl FaceSettings {
     }
 }
 
+impl From<&PlateConfig> for PlateSettings {
+    fn from(c: &PlateConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            detector_model_path: path(&c.detector_model_path),
+            detector_model_sha256: c.detector_model_sha256.clone(),
+            reader_model_path: path(&c.reader_model_path),
+            reader_model_sha256: c.reader_model_sha256.clone(),
+            min_confidence: wide(c.min_confidence),
+            match_frames: c.match_frames,
+        }
+    }
+}
+
+impl From<PlateSettings> for PlateConfig {
+    fn from(s: PlateSettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            detector_model_path: PathBuf::from(s.detector_model_path),
+            detector_model_sha256: s.detector_model_sha256,
+            reader_model_path: PathBuf::from(s.reader_model_path),
+            reader_model_sha256: s.reader_model_sha256,
+            min_confidence: narrow(s.min_confidence),
+            match_frames: s.match_frames,
+        }
+    }
+}
+
 impl From<&AudioConfig> for AudioSettings {
     fn from(c: &AudioConfig) -> Self {
         Self {
@@ -434,6 +483,7 @@ impl Settings {
             ingest: (&s.ingest).into(),
             detection: (&s.detection).into(),
             face: (&s.face).into(),
+            plates: (&s.plates).into(),
             audio: (&s.audio).into(),
         }
     }
@@ -452,6 +502,7 @@ impl UpdateSettings {
             ingest: self.ingest.into_config()?,
             detection: self.detection.into_config()?,
             face: self.face.into_config()?,
+            plates: self.plates.into(),
             audio: self.audio.into_config()?,
         })
     }
@@ -472,6 +523,15 @@ mod tests {
         settings.detection.analysis_lag_threshold = Duration::from_millis(1_500);
         settings.detection.analysis_fps_floor = 0.7;
         settings.audio.enabled = true;
+        settings.plates = PlateConfig {
+            enabled: true,
+            detector_model_path: "find.onnx".into(),
+            detector_model_sha256: Some("a1".into()),
+            reader_model_path: "read.onnx".into(),
+            reader_model_sha256: Some("b2".into()),
+            min_confidence: 0.85,
+            match_frames: 4,
+        };
         settings.detection.motion_frame_height = 180;
         settings.detection.motion_contrast_normalization = false;
         settings.detection.motion_calibration = Duration::from_millis(2_500);
@@ -490,6 +550,7 @@ mod tests {
             ingest: shown.ingest,
             detection: shown.detection,
             face: shown.face,
+            plates: shown.plates,
             audio: shown.audio,
         }
         .into_settings()

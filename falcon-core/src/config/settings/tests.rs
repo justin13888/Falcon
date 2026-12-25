@@ -62,6 +62,21 @@ fn out_of_range_section_fields_are_refused() {
     let mut settings = RuntimeSettings::default();
     settings.audio.trigger_classes = vec!["doorbell".into()];
     assert!(settings.check().is_err());
+    for (min_confidence, match_frames) in [(1.1, 3), (-0.1, 3), (0.9, 0), (0.9, 21)] {
+        let mut settings = RuntimeSettings::default();
+        settings.plates.min_confidence = min_confidence;
+        settings.plates.match_frames = match_frames;
+        assert!(settings.check().is_err(), "{min_confidence} {match_frames}");
+    }
+}
+
+/// adr/0080: nobody's plate is read until someone asks for it, and settings
+/// stored before there were plates stay off.
+#[test]
+fn plates_are_off_until_turned_on() {
+    let stored: RuntimeSettings = serde_json::from_str(r#"{"audio":{"enabled":true}}"#).unwrap();
+    assert!(!stored.plates.enabled);
+    assert_eq!(stored.plates, crate::PlateConfig::default());
 }
 
 /// adr/0046 pins what a camera that names no settings runs with.

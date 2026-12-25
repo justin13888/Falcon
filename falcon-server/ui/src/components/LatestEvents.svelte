@@ -16,6 +16,7 @@
     occurred_at: string;
     label: string;
     confidence: number;
+    plate?: string | null;
     heard: boolean;
   }
 
@@ -31,18 +32,24 @@
       .slice(0, KEPT);
   }
 
-  onMount(() => {
+  async function read() {
     const query = { params: { query: { limit: KEPT } } };
-    void loading.run(async () => {
-      const [seen, heard] = await Promise.all([
-        ok(api.GET("/api/detections", query)),
-        ok(api.GET("/api/audio-events", query)),
-      ]);
-      add(seen, false);
-      add(heard, true);
-    });
+    const [seen, heard] = await Promise.all([
+      ok(api.GET("/api/detections", query)),
+      ok(api.GET("/api/audio-events", query)),
+    ]);
+    add(seen, false);
+    add(heard, true);
+  }
+
+  onMount(() => {
+    void loading.run(read);
     const stops = [
-      onEvent("detection", (event) => add([event], false)),
+      onEvent("detection", (event) => {
+        add([event], false);
+        // What a plate says is in the stored row only (adr/0080).
+        if (event.label === "license_plate") void loading.run(read);
+      }),
       onEvent("audio", (event) => add([event], true)),
     ];
     return () => {
@@ -71,6 +78,7 @@
           {clock(event.occurred_at)}
         </a>
         <strong>{words(event.label)}</strong>
+        {#if event.plate}<code>{event.plate}</code>{/if}
         <span class="dim">{percent(event.confidence)}{event.heard ? ", heard" : ""}</span>
         <span class="dim spread">{$cameraName(event.camera_id)}</span>
       </li>

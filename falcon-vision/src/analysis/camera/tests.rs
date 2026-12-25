@@ -18,13 +18,13 @@ use image::RgbImage;
 use parking_lot::Mutex;
 
 use super::*;
-use crate::analysis::FaceRules;
 use crate::analysis::decode::AccessUnitDecoder;
 use crate::analysis::device_motion::{DeviceMotion, DeviceMotionConfig};
 use crate::analysis::feed::AnalysisFeed;
 use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
 use crate::analysis::test_stream::moving_square_stream;
 use crate::analysis::tracker::Track;
+use crate::analysis::{FaceRules, MockPlateReader, PlateRead, PlateRules};
 use crate::detector::{BoundingBox, Detection};
 use crate::error::CvError;
 use crate::face::{
@@ -204,6 +204,8 @@ struct CountingDetector {
     last_call: Mutex<Option<Timestamp>>,
     /// Whether any crop held a near-white pixel: the test person.
     saw_bright: Mutex<bool>,
+    /// What everything found is said to be, instead of a person.
+    label: Option<&'static str>,
 }
 
 impl BatchDetector for CountingDetector {
@@ -220,7 +222,13 @@ impl BatchDetector for CountingDetector {
         {
             *self.saw_bright.lock() = true;
         }
-        BrightPersonDetector.detect_batch(crops)
+        let mut found = BrightPersonDetector.detect_batch(crops)?;
+        if let Some(label) = self.label {
+            for detection in found.iter_mut().flatten() {
+                detection.label = label.into();
+            }
+        }
+        Ok(found)
     }
     fn input_size(&self) -> u32 {
         BrightPersonDetector.input_size()
@@ -286,6 +294,7 @@ struct Setup {
     detector: Arc<CountingDetector>,
     /// Finds one small face on everybody unless given.
     face_detector: Option<Arc<dyn FaceDetector>>,
+    plates: Option<PlateStack>,
 }
 
 impl Default for Setup {
@@ -311,6 +320,7 @@ impl Default for Setup {
             stills: None,
             detector: Arc::new(CountingDetector::default()),
             face_detector: None,
+            plates: None,
         }
     }
 }
@@ -332,6 +342,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         stills,
         detector,
         face_detector,
+        plates,
     } = setup;
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
@@ -381,6 +392,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
             },
             memory: None,
         }),
+        plates,
         decode_failure_threshold: 3,
         motion,
         masks,
@@ -1114,6 +1126,55 @@ async fn objects_are_detected_while_the_face_models_are_busy() {
     assert!(rig.sink.sightings.lock().is_empty(), "no face was found");
 }
 
+/// adr/0080: a tracked vehicle has its plate read, and it joins the
+/// vehicle's review item; a person is never looked at.
+#[tokio::test]
+async fn a_tracked_vehicle_has_its_plate_read() {
+    for (label, plates) in [("car", 1), ("person", 0)] {
+        let mut reader = MockPlateReader::new();
+        reader.expect_name().return_const("mock");
+        reader.expect_read_plate().returning(|vehicle| {
+            Ok(Some(PlateRead {
+                bbox: BoundingBox {
+                    xmin: 0.0,
+                    ymin: 0.0,
+                    xmax: vehicle.width() as f32,
+                    ymax: 4.0,
+                },
+                text: "AB12CDE".into(),
+                confidence: 0.95,
+            }))
+        });
+        let rules = PlateRules {
+            min_confidence: 0.9,
+            match_frames: 2,
+        };
+        let stream = moving_square_stream(320, 192, 16, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
+        let rig = analyse_full(
+            units(stream),
+            Setup {
+                detector: Arc::new(CountingDetector {
+                    label: Some(label),
+                    ..CountingDetector::default()
+                }),
+                plates: Some(PlateStack::new(Arc::new(reader), rules)),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let item = rig.sink.reviews.lock()[0].id;
+        let rows = rig.sink.detections.lock();
+        let read: Vec<_> = rows.iter().filter(|r| r.plate.is_some()).collect();
+        assert_eq!(read.len(), plates, "{label}");
+        assert!(read.iter().all(|r| r.review_item_id == Some(item)));
+        assert_eq!(
+            rows.len(),
+            plates + 1,
+            "the {label} itself is still reported"
+        );
+    }
+}
+
 /// The published envelope carries the persisted row's identity.
 #[tokio::test]
 async fn detection_events_are_published_with_the_row_id() {
@@ -1413,6 +1474,7 @@ impl LiveCamera {
             tracker: TrackerConfig::default(),
             event_debounce: Duration::from_secs(10),
             faces: None,
+            plates: None,
             decode_failure_threshold: 3,
             motion: AnalysisMotion::Onvif(device_after(&[true], None)),
             masks: Vec::new(),

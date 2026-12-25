@@ -16,11 +16,12 @@
 //! one that was only re-checked (adr/0059), a newly confirmed track becomes
 //! one detection event under that item, and confirmed `person` tracks are
 //! offered to the face stack, which looks at them in a task of its own and
-//! holds nothing here up (adr/0074).
+//! holds nothing here up (adr/0074). Confirmed vehicle tracks are offered to
+//! the plate reader in the same way (adr/0080).
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
-//! pixels reach neither motion, inference nor the face stack (adr/0038), nor
-//! the still frames cut from what was decoded anyway (adr/0065).
+//! pixels reach neither motion, inference, the face stack nor the plate
+//! reader (adr/0038), nor the still frames cut from what was decoded anyway (adr/0065).
 //!
 //! How much of each frame moved, and which objects were active in it, is
 //! gathered into the camera's motion-activity series (adr/0070).
@@ -51,6 +52,7 @@ use super::feed::AnalysisAccessUnit;
 use super::frame::{PixelRect, YuvFrame};
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
 use super::mask::FrameMask;
+use super::plates::{PlateStack, PlateWatch};
 use super::regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets, full_frame_tiles};
 use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::shedding::{RateShedder, SheddingConfig};
@@ -71,6 +73,9 @@ pub struct CameraAnalyzerConfig {
     pub event_debounce: Duration,
     /// Faces looked for on confirmed `person` tracks, when present.
     pub faces: Option<FaceStack>,
+    /// Licence plates read on confirmed vehicle tracks, when present
+    /// (adr/0080).
+    pub plates: Option<PlateStack>,
     /// Consecutive decode failures before `cv:camera:{id}` degrades; `0`
     /// never degrades.
     pub decode_failure_threshold: u32,
@@ -211,7 +216,11 @@ impl CameraAnalyzer {
         state.inflight = None;
         self.write_activity(&mut state, Timestamp::MAX).await;
         self.scheduler.forget(self.camera_id);
-        tokio::join!(state.stills.finish(&closed), state.faces.finish());
+        tokio::join!(
+            state.stills.finish(&closed),
+            state.faces.finish(),
+            state.plates.finish()
+        );
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
     }
 
@@ -472,6 +481,7 @@ impl CameraAnalyzer {
                 }
                 TrackEvent::Lost(track) => {
                     state.faces.lost(track.id);
+                    state.plates.lost(track.id);
                     state.zones.forget(track.id);
                     state.review.forget(track.id);
                 }
@@ -490,6 +500,13 @@ impl CameraAnalyzer {
             review_item_id,
         };
         state.faces.offer(&inflight.frame, moment, people);
+        let tracked = state
+            .tracker
+            .tracks()
+            .iter()
+            .filter(|t| t.confirmed && t.last_seen == pts)
+            .map(|t| (t.id, t.label.as_str(), t.bbox));
+        state.plates.offer(&inflight.frame, moment, tracked);
     }
 
     /// Write `rows` after any still pending from a failed write, in order.
@@ -623,6 +640,7 @@ struct State {
     activity: ActivitySeries,
     inflight: Option<Inflight>,
     faces: FaceWatch,
+    plates: PlateWatch,
     decode_failures: u32,
     codec_excluded: bool,
     resync: Resync,
@@ -665,6 +683,11 @@ impl State {
             faces: FaceWatch::start(
                 analyzer.camera_id,
                 analyzer.config.faces.clone(),
+                &analyzer.outputs,
+            ),
+            plates: PlateWatch::new(
+                analyzer.camera_id,
+                analyzer.config.plates.clone(),
                 &analyzer.outputs,
             ),
             decode_failures: 0,

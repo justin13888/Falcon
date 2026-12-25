@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use falcon_core::{DetectionConfig, FaceConfig};
+use falcon_core::{DetectionConfig, FaceConfig, PlateConfig};
 use proptest::prelude::*;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -145,15 +145,28 @@ fn the_default_model_paths_are_pinned_files() {
     assert_eq!(DetectionConfig::default().model_path, installed("yolo11n"));
     assert_eq!(face.detector_model_path, installed("scrfd-500m"));
     assert_eq!(face.embedder_model_path, installed("arcface-mbf"));
+    let plates = PlateConfig::default();
+    assert_eq!(plates.detector_model_path, installed("plate-detector"));
+    assert_eq!(plates.reader_model_path, installed("plate-reader"));
 }
 
-/// Only models whose license lets Falcon redistribute them are bundled.
+/// Only models whose license lets Falcon redistribute them are bundled, and
+/// plates are only read by such models, though they are not bundled
+/// (adr/0080).
 #[test]
 fn only_agpl_compatible_models_are_bundled() {
     let manifest = Manifest::parse(EMBEDDED_MANIFEST).unwrap();
     for model in &manifest.models {
-        let redistributable = model.license.starts_with("AGPL-3.0");
-        assert_eq!(model.bundled, redistributable, "{}", model.name);
+        let redistributable = ["AGPL-3.0", "MIT"]
+            .iter()
+            .any(|l| model.license.starts_with(l));
+        let plates = model.name.starts_with("plate-");
+        assert!(
+            redistributable || !(model.bundled || plates),
+            "{}",
+            model.name
+        );
+        assert!(!(plates && model.bundled), "{}", model.name);
     }
 }
 

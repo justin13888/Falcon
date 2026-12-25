@@ -273,6 +273,9 @@ impl RetentionSweeper {
             }
             evicted += gone.chunks as usize;
         }
+        if evicted > 0 {
+            self.sweep_plates(now).await?;
+        }
         Ok(evicted)
     }
 

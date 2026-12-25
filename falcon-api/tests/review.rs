@@ -54,6 +54,7 @@ fn detection(
         bbox: [0.0, 0.0, 0.5, 0.5],
         acknowledged_at: None,
         review_item_id: review,
+        plate: None,
     }
 }
 

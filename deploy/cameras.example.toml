@@ -58,6 +58,18 @@ detector_confidence = 0.5
 detector_model_path = "/app/models/scrfd-500m.onnx"
 embedder_model_path = "/app/models/arcface-mbf.onnx"
 
+# Licence plates of tracked cars, trucks and buses (adr/0080). OFF BY
+# DEFAULT: in many places a plate is personal data. One is kept only as long
+# as the footage it was read from. Latin letters on one line only.
+[plates]
+enabled = false
+# Not in the image: `falcon models fetch --dir /app/models
+# --model plate-detector --model plate-reader` installs them.
+detector_model_path = "/app/models/plate-detector.onnx"
+reader_model_path = "/app/models/plate-reader.onnx"
+# min_confidence = 0.9     # of the character the reader is least sure of
+# match_frames = 3         # reads that must agree before a plate is stored
+
 # Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
 # cameras have no microphone, and audio recording is legally restricted in
 # many jurisdictions in ways video is not — opting in is a deliberate act.

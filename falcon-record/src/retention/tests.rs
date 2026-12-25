@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod activity;
+mod plates;
 mod stills;
 
 use std::collections::HashMap;

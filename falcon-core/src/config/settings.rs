@@ -8,7 +8,7 @@ use validator::{Validate, ValidationError, ValidationErrors};
 
 use super::{
     AudioConfig, CameraConfig, DetectionConfig, FaceConfig, IngestConfig, MaskConfig, MotionSource,
-    RtspTransport, ZoneConfig,
+    PlateConfig, RtspTransport, ZoneConfig,
 };
 use crate::ids::CameraId;
 
@@ -24,6 +24,8 @@ pub struct RuntimeSettings {
     pub detection: DetectionConfig,
     #[validate(nested)]
     pub face: FaceConfig,
+    #[validate(nested)]
+    pub plates: PlateConfig,
     #[validate(nested)]
     pub audio: AudioConfig,
 }

@@ -35,6 +35,15 @@ pub struct DetectionEventRow {
     /// The review item this detection was reported under (adr/0038), or
     /// `None` for detections from a pipeline that groups none.
     pub review_item_id: Option<ReviewItemId>,
+    /// The text of a licence plate (adr/0080), on a
+    /// [`Self::LICENSE_PLATE`] row and no other. A row that has it is
+    /// deleted with the footage it was read from.
+    pub plate: Option<String>,
+}
+
+impl DetectionEventRow {
+    /// The label of a plate that was read.
+    pub const LICENSE_PLATE: &str = "license_plate";
 }
 
 /// How much attention a review item asks for (adr/0038).

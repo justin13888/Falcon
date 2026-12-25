@@ -54,8 +54,10 @@ Each model has a path key and an optional SHA-256 key (all under
 | YOLO object detector | `detection.model_path` (`models/yolo11n.onnx`) | `detection.model_sha256` | `falcon-core/src/config.rs` `DetectionConfig` |
 | Face detector | `face.detector_model_path` (`models/scrfd-500m.onnx`) | `face.detector_model_sha256` | `config.rs` `FaceConfig` |
 | Face embedder | `face.embedder_model_path` (`models/arcface-mbf.onnx`) | `face.embedder_model_sha256` | `config.rs` `FaceConfig` |
+| Plate detector | `plates.detector_model_path` (`models/plate-detector.onnx`) | `plates.detector_model_sha256` | `config.rs` `PlateConfig` |
+| Plate reader | `plates.reader_model_path` (`models/plate-reader.onnx`) | `plates.reader_model_sha256` | `config.rs` `PlateConfig` |
 
-All three SHA-256 keys default to `None` (verification skipped — see D1).
+All SHA-256 keys default to `None` (verification skipped — see D1).
 
 ### Pinned models and `falcon models fetch` (adr/0055)
 
@@ -69,6 +71,11 @@ zip member and the zip's size when the source is an archive).
 | `yolo11n` | `yolo11n.onnx` | Ultralytics `assets` v8.3.0, FP32, dynamic batch and side | AGPL-3.0 | yes |
 | `scrfd-500m` | `scrfd-500m.onnx` | InsightFace v0.7 `buffalo_sc.zip` `det_500m.onnx` | non-commercial research | no |
 | `arcface-mbf` | `arcface-mbf.onnx` | InsightFace v0.7 `buffalo_sc.zip` `w600k_mbf.onnx` | non-commercial research | no |
+| `plate-detector` | `plate-detector.onnx` | open-image-models `yolo-v9-t-256-license-plates-end2end.onnx` | MIT | no: plates are off by default |
+| `plate-reader` | `plate-reader.onnx` | fast-plate-ocr `cct_xs_v2_global.onnx` | MIT | no: plates are off by default |
+
+How often the plate models are right, and on what they were measured, is in
+[ADR 0080](/developer/decisions/0080-read-licence-plates-on-tracked-vehicles-stored/).
 
 `falcon models fetch [--dir models] [--model NAME]... [--all] [--manifest
 PATH]` (`falcon-cli/src/models.rs`):

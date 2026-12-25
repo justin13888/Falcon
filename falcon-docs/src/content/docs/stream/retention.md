@@ -88,6 +88,13 @@ follow the footage they describe:
   no chunk covers was never recorded and is deleted
   (`falcon_retention_activity_deleted_total`).
 
+### Licence plates
+
+Each sweep, and each eviction pass that deleted footage, deletes the
+[plates](../cv/pipeline.md#licence-plates) (adr/0080) older than the decision
+delay whose segment is not stored: its footage is gone, or never was
+(`falcon_retention_plates_deleted_total`). Every other detection stays.
+
 The loop ticks with `MissedTickBehavior::Skip` in a `biased` select that
 honours cancellation first; a failed pass is logged and the loop goes on.
 

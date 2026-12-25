@@ -35297,6 +35297,13 @@
             ],
             "format": "uuid",
             "description": "The review item it was reported under (adr/0038), when one grouped\nit."
+          },
+          "plate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text of the licence plate that was read (adr/0080), `A` to `Z`\nand `0` to `9`, on a detection labelled `license_plate` and no other.\nSuch a detection is deleted with the footage it was read from. The\nevent stream leaves the text out, because its journal is not: read\nit from `GET /api/detections`."
           }
         },
         "type": "object",
@@ -36535,6 +36542,52 @@
         ],
         "description": "Face recognition."
       },
+      "PlateSettings": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "detector_model_path": {
+            "type": "string"
+          },
+          "detector_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reader_model_path": {
+            "type": "string"
+          },
+          "reader_model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min_confidence": {
+            "type": "number",
+            "format": "double",
+            "description": "How sure the reader must be of every character for a read to count,\n0 to 1."
+          },
+          "match_frames": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "Reads of a vehicle that must agree before its plate is stored, 1 to\n20."
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "detector_model_path",
+          "reader_model_path",
+          "min_confidence",
+          "match_frames"
+        ],
+        "description": "Licence plates of tracked vehicles, kept only as long as the footage they\nwere read from. Off by default; needs object detection."
+      },
       "AudioSettings": {
         "properties": {
           "enabled": {
@@ -36620,6 +36673,9 @@
           "face": {
             "$ref": "#/components/schemas/FaceSettings"
           },
+          "plates": {
+            "$ref": "#/components/schemas/PlateSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -36630,6 +36686,7 @@
           "ingest",
           "detection",
           "face",
+          "plates",
           "audio"
         ],
         "description": "The runtime settings, with the revision a write must name."
@@ -36650,6 +36707,9 @@
           "face": {
             "$ref": "#/components/schemas/FaceSettings"
           },
+          "plates": {
+            "$ref": "#/components/schemas/PlateSettings"
+          },
           "audio": {
             "$ref": "#/components/schemas/AudioSettings"
           }
@@ -36660,6 +36720,7 @@
           "ingest",
           "detection",
           "face",
+          "plates",
           "audio"
         ],
         "description": "A whole new settings document. It replaces the stored one only while\n`revision` is still the stored revision; otherwise the write is a 409."

@@ -4,15 +4,17 @@
 
 use std::sync::Arc;
 
-use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FaceGallery, RuntimeSettings};
+use falcon_core::{
+    AudioConfig, DetectionConfig, FaceConfig, FaceGallery, PlateConfig, RuntimeSettings,
+};
 use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
     FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, FaceRules, G711Law, MatchRules,
-    ModelHandle, ModelStore, OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector,
-    SessionTuning, StubAudioClassifier, YamnetConfig, YoloConfig, ensure_ort_runtime,
-    load_face_detector,
+    ModelHandle, ModelStore, OrtArcFaceEmbedder, OrtPlateReader, OrtYamnetClassifier,
+    OrtYoloDetector, PlateReader, PlateRules, PlateStack, SessionTuning, StubAudioClassifier,
+    YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -199,6 +201,86 @@ pub(super) async fn select_face_embedder(
                 "FACE RECOGNITION DISABLED: face.embedder_model_path does not exist — no faces \
                  will be matched or enrolled. Fetch the pinned ArcFace model with `falcon models fetch --model arcface-mbf`, \
                  or set face.enabled = false."
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Plate reading per the [server/wiring] matrix (Plate reader row), or `None`
+/// with `plates.enabled = false`, the default, when no model is looked for
+/// (adr/0080). `vehicles_found` says whether object detection runs.
+///
+/// - **both files present (verified)** → [`OrtPlateReader`];
+/// - **either absent** → `None` + startup `warn!`: no plate is read;
+/// - **integrity failure** / any other error → propagated so startup aborts.
+pub(super) async fn select_plates(
+    plates: &PlateConfig,
+    vehicles_found: bool,
+) -> Result<Option<PlateStack>, CvError> {
+    select_plates_with(plates, vehicles_found, |detector, reader| {
+        ensure_ort_runtime()?;
+        Ok(Arc::new(OrtPlateReader::load(detector, reader)?))
+    })
+    .await
+}
+
+/// [`select_plates`] over an injectable `load`, so tests reach the
+/// verified-model branch without an ONNX model or runtime.
+pub(super) async fn select_plates_with(
+    plates: &PlateConfig,
+    vehicles_found: bool,
+    load: impl FnOnce(&ModelHandle, &ModelHandle) -> Result<Arc<dyn PlateReader>, CvError>,
+) -> Result<Option<PlateStack>, CvError> {
+    if !plates.enabled {
+        return Ok(None);
+    }
+    if !vehicles_found {
+        warn!(
+            "plates.enabled is set but object detection is not running: plates are only looked \
+             for on tracked vehicles (adr/0080), so none will be read"
+        );
+        return Ok(None);
+    }
+    let models = async {
+        let detector = ModelStore::ensure(
+            &plates.detector_model_path,
+            plates.detector_model_sha256.as_deref(),
+        )
+        .await?;
+        let reader = ModelStore::ensure(
+            &plates.reader_model_path,
+            plates.reader_model_sha256.as_deref(),
+        )
+        .await?;
+        Ok((detector, reader))
+    };
+    match models.await {
+        Ok((detector, reader)) => {
+            let loaded = load(&detector, &reader)?;
+            info!(
+                detector = %detector.path.display(),
+                detector_sha256 = %detector.sha256,
+                reader = %reader.path.display(),
+                reader_sha256 = %reader.sha256,
+                "licence plates: {} loaded",
+                loaded.name()
+            );
+            Ok(Some(PlateStack::new(
+                loaded,
+                PlateRules {
+                    min_confidence: plates.min_confidence,
+                    match_frames: plates.match_frames,
+                },
+            )))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "LICENCE PLATES DISABLED: a model plates.enabled needs does not exist, so no \
+                 plate will be read. Fetch the pinned models with `falcon models fetch --model \
+                 plate-detector --model plate-reader`, or set plates.enabled = false."
             );
             Ok(None)
         }

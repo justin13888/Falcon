@@ -18,7 +18,7 @@ use falcon_vision::{
     AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
     CameraAnalyzer, CameraAnalyzerConfig, CvError, DeferredWriteQueue, DeviceMotion,
     DeviceMotionConfig, FaceStack, InferenceScheduler, InferenceSchedulerConfig, KeyframeCodec,
-    MotionRegionConfig, SheddingConfig, TrackerConfig,
+    MotionRegionConfig, PlateStack, SheddingConfig, TrackerConfig,
 };
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -45,6 +45,8 @@ pub(crate) struct AnalysisRig {
     health: Arc<HealthRegistry>,
     detection: DetectionConfig,
     faces: Option<FaceStack>,
+    /// Cloned into every camera, which shares its pace among them (adr/0080).
+    plates: Option<PlateStack>,
     deferred: Arc<DeferredWriteQueue>,
 }
 
@@ -64,6 +66,7 @@ pub(crate) struct AnalysisRigParts<'a> {
     pub(crate) persistence_health: &'a Arc<HealthSignal>,
     pub(crate) cursors: &'a RecordingCursors,
     pub(crate) faces: Option<FaceStack>,
+    pub(crate) plates: Option<PlateStack>,
     /// Where still frames are kept (adr/0065).
     pub(crate) stills: Arc<dyn StillStore>,
 }
@@ -147,6 +150,7 @@ impl AnalysisRig {
             health: parts.health.clone(),
             detection: parts.detection.clone(),
             faces: parts.faces,
+            plates: parts.plates,
             deferred,
         })
     }
@@ -194,6 +198,7 @@ impl AnalysisRig {
             tracker: tracker_config(&self.detection),
             event_debounce: self.detection.event_debounce,
             faces: self.faces.clone().filter(|_| cfg.face_enabled),
+            plates: self.plates.clone(),
             decode_failure_threshold: self.detection.decode_failure_threshold,
             motion: AnalysisMotion::new(cfg.motion_source, device),
             masks: cfg.masks.clone(),
@@ -425,6 +430,7 @@ pub(crate) fn test_rig(
             persistence_health: &persistence,
             cursors: &RecordingCursors::new(),
             faces: None,
+            plates: None,
             stills: Arc::new(crate::stills::MediaStills::new(
                 infra.media.clone(),
                 infra.repos.stills.clone(),

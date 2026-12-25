@@ -109,6 +109,25 @@ test("live: a camera's state and detections follow the event stream", async ({ p
   expect(connections.map((r) => r.lastEventId)).toEqual([undefined, "1"]);
 });
 
+test("live: a licence plate is shown with its text, one just read too", async ({ page, api }) => {
+  await page.goto("/ui");
+  await expect(page.getByText("AB12CDE", { exact: true })).toBeVisible();
+  await expect.poll(() => api.listening).toBe(true);
+
+  // The event leaves out what the plate says; only the stored row has it.
+  const read = {
+    id: "p",
+    camera_id: YARD,
+    occurred_at: new Date().toISOString(),
+    label: "license_plate",
+    confidence: 0.97,
+    bbox: [0, 0, 1, 1],
+  };
+  api.detections.unshift({ ...read, plate: "XY34ZZZ" });
+  api.emit({ kind: "detection", ...read });
+  await expect(page.getByText("XY34ZZZ", { exact: true })).toBeVisible();
+});
+
 test("review: items leave the queue as they are reviewed", async ({ page, api }) => {
   await page.goto("/ui/review");
   const person = page.getByRole("listitem").filter({
@@ -613,12 +632,15 @@ test("settings: saved whole, and not over somebody else's", async ({ page, api }
   await page.goto("/ui/settings");
   await page.getByLabel("analysis fps", { exact: true }).fill("7.5");
   await page.getByLabel("trigger classes").fill("alarm, speech");
+  await expect(page.getByRole("heading", { name: "Licence plates" })).toBeVisible();
+  await page.getByLabel("min confidence", { exact: true }).fill("0.8");
   await settled(page);
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Saved and running.")).toBeVisible();
   expect(api.settings.detection.analysis_fps).toBe(7.5);
   expect(api.settings.detection.confidence_threshold).toBe(0.45);
   expect(api.settings.audio.trigger_classes).toEqual(["alarm", "speech"]);
+  expect(api.settings.plates.min_confidence).toBe(0.8);
 
   api.settings.revision++;
   await page.getByRole("button", { name: "Save settings" }).click();

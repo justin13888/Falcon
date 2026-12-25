@@ -21,6 +21,7 @@ mod model_store;
 mod motion;
 mod ort_arcface;
 mod ort_face;
+mod ort_plate;
 mod ort_retinaface;
 mod ort_runtime;
 mod ort_scrfd;
@@ -34,9 +35,9 @@ pub use analysis::{
     CameraAnalyzer, CameraAnalyzerConfig, DeviceMotion, DeviceMotionConfig, DeviceVerdict,
     FaceRules, FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome,
     InferenceScheduler, InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector,
-    PixelRect, RegionCrop, RegionTargets, ReviewFootage, ReviewGrouper, SeenObject, SheddingConfig,
-    SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame, ZoneEvaluator,
-    keyframe_jpeg,
+    PixelRect, PlateRead, PlateReader, PlateRules, PlateStack, RegionCrop, RegionTargets,
+    ReviewFootage, ReviewGrouper, SeenObject, SheddingConfig, SubstreamDecoder, Track, TrackEvent,
+    Tracker, TrackerConfig, YuvFrame, ZoneEvaluator, keyframe_jpeg,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,
@@ -65,6 +66,7 @@ pub use motion::{
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_face::{FaceDetectorFamily, load_face_detector};
+pub use ort_plate::OrtPlateReader;
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
 pub use ort_runtime::{OrtRuntimeProbe, ProviderChoice, SessionTuning, ensure_ort_runtime};
 pub use ort_scrfd::{OrtScrfdDetector, ScrfdConfig};
@@ -80,7 +82,7 @@ pub use pcm::{
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
-pub use analysis::MockBatchDetector;
+pub use analysis::{MockBatchDetector, MockPlateReader};
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]

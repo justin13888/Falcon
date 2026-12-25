@@ -205,6 +205,13 @@ const SETTINGS: Schemas["Settings"] = {
     memory_max_faces: 200,
     detector_confidence: 0.6,
   },
+  plates: {
+    enabled: false,
+    detector_model_path: "models/plate-detector.onnx",
+    reader_model_path: "models/plate-reader.onnx",
+    min_confidence: 0.9,
+    match_frames: 3,
+  },
   audio: {
     enabled: false,
     model_path: "models/audio.onnx",
@@ -332,6 +339,25 @@ export class FakeApi {
   recording = structuredClone(RECORDING);
   identities: Schemas["FaceIdentity"][] = [
     { id: id(40), name: "Carol", created_at: ago(9e5), updated_at: ago(9e5) },
+  ];
+  detections: Schemas["DetectionEvent"][] = [
+    {
+      id: id(80),
+      camera_id: FRONT,
+      occurred_at: ago(300),
+      label: "person",
+      confidence: 0.9,
+      bbox: [0, 0, 1, 1],
+    },
+    {
+      id: id(81),
+      camera_id: FRONT,
+      occurred_at: ago(400),
+      label: "license_plate",
+      confidence: 0.95,
+      bbox: [0, 0, 1, 1],
+      plate: "AB12CDE",
+    },
   ];
   matches: Schemas["FaceMatch"][] = [
     {
@@ -876,19 +902,7 @@ export class FakeApi {
     ],
     ["DELETE /api/camera-groups/*", ({ ids }) => this.#remove(this.groups, ids[0])],
 
-    [
-      "GET /api/detections",
-      () => [
-        {
-          id: id(80),
-          camera_id: FRONT,
-          occurred_at: ago(300),
-          label: "person",
-          confidence: 0.9,
-          bbox: [0, 0, 1, 1],
-        },
-      ],
-    ],
+    ["GET /api/detections", () => this.detections],
     ["GET /api/audio-events", () => []],
     ["GET /api/stills", (call) => this.#stills(call)],
     ["GET /api/stills/*/image", () => new Raw("image/jpeg", JPEG)],

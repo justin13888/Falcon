@@ -4,7 +4,8 @@
 //! (`eviction`) that keeps recording alive when the store fills up. Only
 //! sealed chunks are ever deleted: an open chunk is still being written. A
 //! chunk a retention hold pins is never deleted, by any of these. The
-//! motion-activity rows go with the chunks they describe (adr/0070).
+//! motion-activity rows go with the chunks they describe (adr/0070), and
+//! licence plates with the segments they were read from (adr/0080).
 
 mod eviction;
 mod policies;
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use falcon_core::{CameraId, RecordingMode, RecordingSettings};
-use falcon_db::{ActivityRepo, Chunk, ChunkRepo, ChunkTier, ReviewRepo, StillRepo};
+use falcon_db::{ActivityRepo, Chunk, ChunkRepo, ChunkTier, DetectionRepo, ReviewRepo, StillRepo};
 use falcon_storage::{Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
@@ -110,6 +111,8 @@ pub struct SweepReport {
     /// Motion-activity rows deleted for having no footage (adr/0070). Those
     /// that go with a chunk are not counted.
     pub activity: u64,
+    /// Licence plates deleted for having no footage (adr/0080).
+    pub plates: u64,
 }
 
 pub struct RetentionSweeper {
@@ -120,6 +123,7 @@ pub struct RetentionSweeper {
     reviews: Arc<dyn ReviewRepo>,
     stills: Option<Arc<dyn StillRepo>>,
     activity: Option<Arc<dyn ActivityRepo>>,
+    plates: Option<Arc<dyn DetectionRepo>>,
     /// What eviction keeps room under; none, and it never runs.
     limits: Vec<StoreLimit>,
     /// The stores behind `storage`, checked before each deleting pass.
@@ -212,6 +216,7 @@ impl RetentionSweeper {
             reviews,
             stills: None,
             activity: None,
+            plates: None,
             limits: Vec::new(),
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
@@ -239,6 +244,14 @@ impl RetentionSweeper {
     #[must_use]
     pub fn with_activity(mut self, activity: Arc<dyn ActivityRepo>) -> Self {
         self.activity = Some(activity);
+        self
+    }
+
+    /// Delete the licence plates whose footage a pass deleted, or that never
+    /// had any, too (adr/0080).
+    #[must_use]
+    pub fn with_plates(mut self, detections: Arc<dyn DetectionRepo>) -> Self {
+        self.plates = Some(detections);
         self
     }
 
@@ -337,19 +350,34 @@ impl RetentionSweeper {
             report.activity = activity.settle(settled).await?;
             counter!("falcon_retention_activity_deleted_total").increment(report.activity);
         }
-        if report.deleted > 0 || report.tiered > 0 || report.stills > 0 {
+        report.plates = self.sweep_plates(now).await?;
+        if report.deleted > 0 || report.tiered > 0 || report.stills > 0 || report.plates > 0 {
             info!(
                 tiered = report.tiered,
                 deleted = report.deleted,
                 promoted = report.promoted,
                 stills = report.stills,
                 activity = report.activity,
+                plates = report.plates,
                 "retention sweep complete"
             );
         } else {
             debug!("retention sweep complete (nothing to do)");
         }
         Ok(report)
+    }
+
+    /// Delete the licence plates without footage as of `now` (adr/0080). One
+    /// younger than the decision delay waits: the segment it names may still
+    /// be on its way to the database.
+    async fn sweep_plates(&self, now: Timestamp) -> Result<u64, RecordError> {
+        let Some(plates) = &self.plates else {
+            return Ok(0);
+        };
+        let settled = before(now, self.config.decision_delay);
+        let deleted = plates.delete_plates_without_footage(settled).await?;
+        counter!("falcon_retention_plates_deleted_total").increment(deleted);
+        Ok(deleted)
     }
 
     async fn sweep_camera(
