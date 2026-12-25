@@ -6,8 +6,9 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "adr": "pkl eval --no-cache -f json ../adr/index.pkl | node scripts/gen-adr.mjs render - src/content/docs/developer/decisions",
-    "dev": "bun run adr && astro dev",
-    "build": "bun run adr && astro build",
+    "api": "node src/lib/openapi-pages.mjs ../falcon-api/openapi.json src/content/docs/reference/api",
+    "dev": "bun run adr && bun run api && astro dev",
+    "build": "bun run adr && bun run api && astro build",
     "preview": "astro preview",
     "astro": "astro",
     "test": "vitest run src"

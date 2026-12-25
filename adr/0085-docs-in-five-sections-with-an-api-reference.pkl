@@ -1,0 +1,41 @@
+amends "Adr.pkl"
+
+id = 85
+title = "Docs in five sections with an API reference rendered in-house"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Record 28 deletes the process prose and moves implementation detail to rustdoc. It does not say which pages replace them, or how the site gets its API reference."
+  "`falcon-api/openapi.json` is generated from the code and committed (record 33). It describes 112 operations and 130 schemas in OpenAPI 3.2."
+}
+decision {
+  "The site has five sections: Getting started, Concepts, Operations, Reference and Contributing. The decision records are listed under Contributing."
+  "Pages tell people how to run and use Falcon. How a crate works is in its rustdoc, and why is in a decision record. No page owns code, and no page has numbered decisions, assumptions or deviations."
+  "Code cites a decision record, another item, or nothing. It cites a page only where that page holds the contract, such as a file format."
+  "A page says of every figure whether it was measured, and on what. The i5-6500 budget of record 11 is called a target that was never measured."
+  "The API reference is rendered from `falcon-api/openapi.json` at build time by `falcon-docs/src/lib/openapi-pages.mjs`: a page per resource, one with all schemas, and an index. The pages are not committed."
+  "The renderer fails the build on a schema keyword it does not know, rather than leaving it out of the page."
+}
+consequences {
+  "Changing a page and changing the code are separate, so review has to notice when a change makes a page wrong. Links, the configuration examples and the API description are checked by machine."
+  "The API reference cannot disagree with the committed description, and needs no JavaScript in the browser. It has no request console."
+  "A new shape in the API description may need a few lines in the renderer."
+}
+alternatives {
+  new {
+    option = "The `starlight-openapi` plugin"
+    rejectedBecause =
+      "It adds a parser, a request-snippet generator and a URL-template library for what 300 lines do, against record 31."
+  }
+  new {
+    option = "An embedded viewer such as Swagger UI or Scalar"
+    rejectedBecause =
+      "It renders in the browser, so the site's search, link check and llms.txt would not see the API."
+  }
+  new {
+    option = "Commit the rendered pages"
+    rejectedBecause = "Every API change would carry a second generated diff."
+  }
+}
+issues { 55 }
+tags { "docs"; "api" }
