@@ -3,6 +3,7 @@
 //! replicas hold and restores an installation from one.
 
 mod archive;
+mod index;
 mod restore;
 mod schedule;
 #[cfg(test)]
@@ -15,7 +16,9 @@ use std::sync::Arc;
 use eyre::{Result, eyre};
 use falcon_core::{FalconConfig, StorageBackendConfig, init_minimal_stderr};
 use falcon_db::{Pool, Repositories};
-use falcon_storage::{Storage, StorageError, StoreIdentity, StoreRole, store_location};
+use falcon_storage::{
+    ChunkStore, Envelope, Spool, Storage, StorageError, StoreIdentity, StoreRole, store_location,
+};
 pub(crate) use schedule::spawn as spawn_snapshotter;
 
 /// `falcon backup ...`.
@@ -28,9 +31,10 @@ pub(crate) enum BackupCommand {
     /// Exits nonzero when a replica lacks anything.
     Verify(VerifyArgs),
     /// Rebuild a lost server from a replica: the database from its newest
-    /// snapshot, then the footage that database lists. Run it before the
-    /// first start, with the configuration and the master key in place. Safe
-    /// to run again: what is already restored is left alone.
+    /// snapshot, then the footage: what that database lists, and what was
+    /// recorded after the snapshot. Run it before the first start, with the
+    /// configuration and the master key in place. Safe to run again: what is
+    /// already restored is left alone.
     Restore(RestoreArgs),
 }
 
@@ -51,7 +55,7 @@ pub(crate) struct RestoreArgs {
     /// The snapshot to restore instead of the newest.
     #[arg(long, value_name = "NAME", conflicts_with = "footage_only")]
     pub(crate) snapshot: Option<String>,
-    /// Keep the database there is and copy only the footage it lists: with
+    /// Keep the database there is and restore only the footage: with
     /// PostgreSQL, restored by its own tools first, or to refill a replaced
     /// primary disk.
     #[arg(long)]
@@ -131,6 +135,20 @@ impl Reached {
             identity: crate::store::identity(cfg, backend, role, &storage, repos)?,
             storage,
         })
+    }
+}
+
+/// The footage in `storage`, opened as playback opens it.
+fn footage_store(
+    cfg: &FalconConfig,
+    storage: Arc<dyn Storage>,
+    envelope: &Arc<Envelope>,
+) -> ChunkStore {
+    let media = ChunkStore::new(storage, Spool::memory());
+    if cfg.storage.encryption.enabled {
+        media.with_encryption(envelope.clone())
+    } else {
+        media
     }
 }
 

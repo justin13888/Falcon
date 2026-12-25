@@ -1,0 +1,75 @@
+amends "Adr.pkl"
+
+id = 87
+title = "Footage newer than a database backup is indexed from its own chunks"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Record 63 rebuilds a lost server from the newest database snapshot, an hour old by default. Chunks sealed since are in the replica within seconds, but no row names them, so the last minutes before a theft do not play (#126)."
+  "A chunk's fragments can be found and played only through its rows: its recording, init segment and camera, and each fragment's offset, length and time (record 36)."
+  "The data keys of a snapshot open what is sealed through the day after it (record 52), so what is missing for that footage is the index alone."
+}
+decision {
+  "This record adds to records 36 and 63, whose decisions stand."
+  "A chunk is sealed with its index at its end, in the same object: the recording's id, start and init key, and each fragment's id, sequence, start, duration, offset, size, content type and keyframe flag, as JSON."
+  "The index is taken from the database just before the upload, by the recorder and by recovery alike, and lies in an ISO BMFF `free` box that ends with its length and a magic, so it is found from the object's size. Playback does not read it."
+  "With encryption on it is sealed like a fragment, under the camera's data key of the day, with `index`, the chunk's key and its offset as associated data."
+  "`falcon backup restore` reads the index of every chunk in the replica that the database does not have as sealed, and adds the chunk, its fragments and its recording before it copies footage. `--footage-only` does so too."
+  "A chunk the database has as open is replaced by the whole one. One it has as sealed is left alone, so a second run changes nothing, and a run that was cut short is finished by the next."
+  "A chunk the database still owes the replica a delete for is not added."
+  "An added chunk is tiered `event` and counts as having motion, since the review items and motion marks that would tier it are lost. A recording that is added ends with its last chunk and is `failed`."
+  "The restore says that holds made after the backup are lost and that added footage is kept only as long as other event footage, so the operator can hold it again."
+  "Of the chunks the database does not have at all, it counts and leaves in the replica those whose data key the backup lacks, those with no index, and those of a camera the database lacks."
+  "An index that does not open or contradicts its chunk is named, and the restore is not complete."
+  "A chunk the database has as open is copied even when its index cannot be used, and recovery seals the fragments the database lists. The restore counts it apart from what it left in the replica."
+  "The chunk's object name says whose it is. An index that names another camera or recording, or an init segment other than the one beside the chunk, contradicts it: without encryption nothing else tells an altered index."
+  "Bytes between fragments that the index does not name contradict nothing: a fragment whose row could not be written leaves them, and the others play. Fragments that overlap, or lie past the chunk's end, do."
+  "`falcon backup verify --read` opens the index of each chunk that has one, and judges it by the same rules as the restore."
+}
+consequences {
+  "A crash leaves no chunk without its index: they are one upload. Recovery cuts an index left in the spool with everything past the last fragment, and seals the chunk with a new one; an uploaded chunk already has its own."
+  "Whatever deletes, replicates, sweeps or measures a chunk covers its index, with no second object to keep in step: retention, quota, eviction, the orphan sweep, recovery and a deleted camera."
+  "Object stores bill no further request or object. A minute's index is about 6 KB on a chunk of tens of megabytes, and costs one read of the chunk's rows."
+  "Footage deleted after the backup stays gone once its delete reached the replica. A delete that was still owed when the server was lost is known to nobody: that footage comes back, and retention judges it again as event footage."
+  "A replica that was out of the configuration while footage was deleted still holds it, and a restore from there brings it back until retention runs."
+  "Added footage may be deleted sooner than a lost hold allowed: when its camera's event footage expires, or by a quota or a full disk, which take event footage last."
+  "Whoever holds only the replica learns nothing new with encryption on: object names already give the camera and recording ids, whose UUIDv7 holds the creation time, and sizes. Without encryption the index is readable, as the footage is."
+  "Chunks sealed before this version have no index. They play as before, and the first snapshot after upgrading lists them; one sealed after the last snapshot and before the upgrade cannot be added."
+  "During a rolling upgrade, or after going back a version, an older server reads, recovers and deletes chunks with an index, and seals its own without one."
+  "PostgreSQL has no snapshots of ours, and gains the same: `--footage-only` adds what was recorded after the operator's own backup, as far as that backup's data keys reach."
+  "Events, still frames and faces from after the backup stay lost: only footage is indexed."
+}
+alternatives {
+  new {
+    option = "Store the index as a sealed object beside each chunk"
+    rejectedBecause =
+      "It doubles the objects and write requests, and a crash between the two, their separate copies and every path that deletes a chunk would each have to keep them in step."
+  }
+  new {
+    option = "Ship the SQLite write-ahead log between snapshots"
+    rejectedBecause =
+      "It would bring back events and holds too, but Falcon would own checkpointing and log replay (record 63), and PostgreSQL would gain nothing."
+  }
+  new {
+    option = "Take snapshots every minute"
+    rejectedBecause =
+      "Each one writes the whole database to the disk, the primary and every replica, and still misses the last minute."
+  }
+  new {
+    option = "Rebuild the index by reading the fragments"
+    rejectedBecause =
+      "With encryption on, a chunk does not show where one sealed fragment ends, and the fragments' wall-clock times are nowhere in them."
+  }
+  new {
+    option = "Put a hold on what is added until somebody releases it"
+    rejectedBecause =
+      "No deletion could take it, so on a full disk eviction would take all other footage and then recording would stop. Event footage goes last and is kept 30 days by default."
+  }
+  new {
+    option = "Leave added chunks to be tiered like new ones"
+    rejectedBecause =
+      "In motion and events mode a chunk without a mark or a review item is discarded, and both were lost: the restored footage would be deleted within minutes."
+  }
+}
+issues { 30; 126 }
+tags { "storage"; "backup"; "cli" }

@@ -6,7 +6,9 @@ use jiff::Timestamp;
 use tracing::instrument;
 
 use super::rows::{row_to_chunk, row_to_usage, row_to_writes};
-use super::{CameraWrites, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage};
+use super::{
+    CameraWrites, ChunkFootage, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage,
+};
 use crate::error::DbError;
 use crate::pool::on_pool;
 use crate::repositories::camera_lease::on_clock;
@@ -90,6 +92,16 @@ impl ChunkRepo for SqlxChunkRepo {
         .as_ref()
         .map(row_to_chunk)
         .transpose())
+    }
+
+    #[instrument(skip(self), fields(key))]
+    async fn footage(&self, key: &str) -> Result<Option<ChunkFootage>, DbError> {
+        self.read_footage(key).await
+    }
+
+    #[instrument(skip(self, footage), fields(key = %footage.chunk.storage_key))]
+    async fn restore(&self, footage: &ChunkFootage) -> Result<bool, DbError> {
+        self.write_footage(footage).await
     }
 
     #[instrument(skip(self), fields(limit))]

@@ -14,7 +14,7 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::RecordingId;
+use falcon_core::{CameraId, RecordingId};
 use falcon_db::{ChunkRepo, RecordingRepo};
 use falcon_storage::{ObjectMetadata, Storage, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
@@ -201,11 +201,17 @@ pub fn recording_of_key(key: &str) -> Option<RecordingId> {
         .and_then(|rid| RecordingId::from_str(rid).ok())
 }
 
+/// The camera a footage key belongs to: the component after `cameras/`.
+#[must_use]
+pub fn camera_of_key(key: &str) -> Option<CameraId> {
+    let (camera, _) = key.strip_prefix(SWEEP_PREFIX)?.split_once('/')?;
+    CameraId::from_str(camera).ok()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use bytes::Bytes;
-    use falcon_core::CameraId;
     use falcon_db::{
         Chunk, ChunkState, Pool, RecordingStatus, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo,
     };

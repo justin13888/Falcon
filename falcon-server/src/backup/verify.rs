@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use eyre::{Result, WrapErr as _};
 use falcon_core::{FalconConfig, RecordingId};
-use falcon_db::Repositories;
-use falcon_storage::{ChunkStore, Envelope, FragmentRange, Spool, StorageKey, StoreRole};
+use falcon_db::{ChunkFootage, Repositories};
+use falcon_storage::{ChunkStore, Envelope, FragmentRange, StorageKey, StoreRole};
 use jiff::{SignedDuration, Timestamp};
 
 use super::archive::Archive;
-use super::{Reached, Report, VerifyArgs};
+use super::index::{ANOTHERS, Indexed, read_index};
+use super::{Reached, Report, VerifyArgs, footage_store};
 
 /// Rows and objects read at a time.
 const PAGE: u32 = 1000;
@@ -102,7 +103,7 @@ impl Check<'_> {
                     stored.get(&key) == Some(&size) || self.settled_since(&key, Some(size)).await?;
                 held += u64::from(matched);
                 if matched && read {
-                    self.read_chunk(&key).await?;
+                    self.read_chunk(&key, size).await?;
                 }
             }
         }
@@ -151,7 +152,7 @@ impl Check<'_> {
     /// problem. Returns whether the replica holds it.
     async fn settled_since(&mut self, key: &str, size: Option<u64>) -> Result<bool> {
         let target = &self.replica.location;
-        if self.repos.replication.is_owed(target, key).await? {
+        if self.repos.replication.owed(target, key).await?.is_some() {
             return Ok(false);
         }
         let found = self.replica.storage.head(&StorageKey::new(key)?).await?;
@@ -213,18 +214,26 @@ impl Check<'_> {
 
     /// The replica as playback would read it.
     fn media(&self) -> ChunkStore {
-        let media = ChunkStore::new(self.replica.storage.clone(), Spool::memory());
-        if self.cfg.storage.encryption.enabled {
-            media.with_encryption(self.envelope.clone())
-        } else {
-            media
-        }
+        footage_store(self.cfg, self.replica.storage.clone(), self.envelope)
     }
 
-    async fn read_chunk(&mut self, key: &str) -> Result<()> {
+    async fn read_chunk(&mut self, key: &str, size: u64) -> Result<()> {
         let media = self.media();
         let stored = StorageKey::new(key)?;
-        for fragment in self.repos.segments.list_for_chunk(key).await? {
+        let fragments = self.repos.segments.list_for_chunk(key).await?;
+        let refused = match read_index(&media, &stored, size).await {
+            Ok(Indexed::Footage(footage)) => self.conflict(&footage).await?,
+            Ok(Indexed::Keyless) => Some("its index has a data key this database lacks".into()),
+            Ok(Indexed::Damaged(why)) => Some(why),
+            // A chunk of an earlier version has none, which is no loss: this
+            // database lists it. One that is gone does not read below.
+            Ok(Indexed::Absent | Indexed::Gone) => None,
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(why) = refused {
+            self.problems.push(format!("{key}: {why}"));
+        }
+        for fragment in fragments {
             let range = FragmentRange {
                 offset: fragment.byte_offset,
                 len: fragment.size_bytes,
@@ -238,6 +247,23 @@ impl Check<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether an index names a fragment of another chunk, which a restore
+    /// finds when it adds the rows.
+    async fn conflict(&self, footage: &ChunkFootage) -> Result<Option<String>> {
+        let segments = &self.repos.segments;
+        for named in &footage.segments {
+            let same_id = segments.get(named.id).await?;
+            let same_place = segments
+                .get_by_recording_and_sequence(named.recording_id, named.sequence)
+                .await?;
+            let mut rows = same_id.iter().chain(&same_place);
+            if rows.any(|row| row.storage_key != named.storage_key) {
+                return Ok(Some(ANOTHERS.to_string()));
+            }
+        }
+        Ok(None)
     }
 
     async fn read_init(&mut self, key: &str) -> Result<()> {

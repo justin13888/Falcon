@@ -15,11 +15,16 @@
 //! whole objects (a recording's init segment) are sealed whole through
 //! [`ChunkStore::put_object`].
 //!
+//! A sealed chunk ends with an index of its own fragments ([`ChunkStore::append_index`],
+//! adr/0087), so a database restored from before it was recorded can take it
+//! in. Its fragments are read without it.
+//!
 //! A crash can leave an open chunk whose spool entry and index disagree.
 //! [`ChunkStore::recover`] reconciles them: the fragments that lie wholly
 //! inside the bytes that survived are kept, and the rest are cut.
 
 mod claim;
+mod index;
 mod recovery;
 mod spool;
 #[cfg(test)]

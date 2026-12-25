@@ -180,6 +180,64 @@ proptest! {
         })?;
     }
 
+    /// A chunk's index reads back from the sealed object, whatever its
+    /// length, and changes nothing about reading its fragments. The object
+    /// is the fragments, then one `free` box players skip.
+    #[test]
+    fn a_sealed_chunk_ends_with_its_index(
+        fragments in fragments(),
+        index in prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..300),
+            // Either side of what is read at first.
+            prop::collection::vec(any::<u8>(), 16_200..16_500),
+        ],
+        encrypted in any::<bool>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, backend) = store(dir.path(), encrypted);
+        runtime().block_on(async {
+            let ranges = write_chunk(&store, &fragments).await;
+            store.append_index(&key(), camera(), Bytes::from(index.clone())).await.unwrap();
+            let size = store.seal(&key()).await.unwrap();
+            let read = store.read_index(&key(), camera(), size).await.unwrap().unwrap();
+            prop_assert_eq!(&read[..], &index[..]);
+            for (range, fragment) in ranges.iter().zip(&fragments) {
+                let read = store.read_fragment(&key(), camera(), *range).await.unwrap();
+                prop_assert_eq!(&read[..], &fragment[..]);
+            }
+            let end = ranges.last().unwrap().end();
+            let raw = backend.get(&key()).await.unwrap();
+            let tail = &raw[end as usize..];
+            prop_assert_eq!(&tail[..4], &u32::try_from(size - end).unwrap().to_be_bytes()[..]);
+            prop_assert_eq!(&tail[4..8], b"free");
+            Ok(())
+        })?;
+    }
+
+    /// Of an encrypted chunk's index, no changed byte goes unnoticed: it
+    /// does not open, or is no index at all.
+    #[test]
+    fn an_altered_index_is_never_returned(
+        at in any::<prop::sample::Index>(),
+        flip in 1_u8..,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, backend) = store(dir.path(), true);
+        runtime().block_on(async {
+            let end = write_chunk(&store, &[vec![1; 9]]).await[0].end();
+            store.append_index(&key(), camera(), Bytes::from_static(b"index")).await.unwrap();
+            let size = store.seal(&key()).await.unwrap();
+            let mut raw = backend.get(&key()).await.unwrap().to_vec();
+            prop_assert!(!raw.windows(5).any(|w| w == b"index"), "it is sealed");
+            let at = end as usize + at.index((size - end) as usize);
+            raw[at] ^= flip;
+            backend.put(&key(), Bytes::from(raw), ContentType::octet_stream()).await.unwrap();
+            let read = store.read_index(&key(), camera(), size).await;
+            prop_assert!(!matches!(read, Ok(Some(_))), "{:?}", read);
+            Ok(())
+        })?;
+    }
+
     /// The pure rule: the surviving prefix is the leading run of fragments
     /// that end at or before `len` without overlapping their predecessor.
     #[test]
@@ -328,6 +386,60 @@ async fn recovery_falls_back_to_the_object_then_to_missing() {
     let recovered = store.recover(&key(), camera(), &index).await.unwrap();
     assert_eq!(recovered.source, RecoverySource::Missing);
     assert_eq!(recovered.kept, 0);
+}
+
+/// A crash after the index was appended, or an upload that failed, leaves it
+/// in the spool: recovery cuts it off with whatever else is past the last
+/// fragment, so the retried seal appends it again in the same place.
+#[tokio::test]
+async fn recovery_cuts_the_index_off_an_unsealed_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _backend) = store(dir.path(), true);
+    let ranges = write_chunk(&store, &[vec![1u8; 8], vec![2u8; 8]]).await;
+    for index in [b"first".as_slice(), b"again"] {
+        store
+            .append_index(&key(), camera(), Bytes::from_static(index))
+            .await
+            .unwrap();
+        let recovered = store.recover(&key(), camera(), &ranges).await.unwrap();
+        assert_eq!(recovered.kept, 2);
+        assert_eq!(recovered.size, ranges[1].end());
+    }
+    let last = Bytes::from_static(b"last");
+    store
+        .append_index(&key(), camera(), last.clone())
+        .await
+        .unwrap();
+    let size = store.seal(&key()).await.unwrap();
+    let read = store.read_index(&key(), camera(), size).await.unwrap();
+    assert_eq!(read, Some(last));
+}
+
+/// A chunk from before chunks had one has no index, however short it is, and
+/// another camera's is refused.
+#[tokio::test]
+async fn an_index_is_its_cameras_and_may_be_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _backend) = store(dir.path(), true);
+    write_chunk(&store, &[vec![]]).await;
+    let size = store.seal(&key()).await.unwrap();
+    let read = store.read_index(&key(), camera(), size).await.unwrap();
+    assert_eq!(read, None);
+
+    write_chunk(&store, &[vec![1u8; 8]]).await;
+    store
+        .append_index(&key(), camera(), Bytes::from_static(b"index"))
+        .await
+        .unwrap();
+    let size = store.seal(&key()).await.unwrap();
+    let refused = store.read_index(&key(), CameraId::new(), size).await;
+    assert!(
+        matches!(
+            refused,
+            Err(StorageError::Encryption(EncryptionError::WrongScope { .. }))
+        ),
+        "{refused:?}"
+    );
 }
 
 /// A fragment opens only at the chunk and offset it was sealed for: the

@@ -15,6 +15,10 @@ Each replica is owed a copy of everything stored and a delete of everything
 deleted. What it is owed waits in the database and is retried until it is
 done. A new replica is sent everything recorded before.
 
+Each chunk ends with its own index, sealed like the footage. A database
+restored from a backup takes in the chunks recorded since from it
+([how](../operations/backup.md#restore-from-it)).
+
 With the primary in a bucket, the provider's own replication also works. Then
 back up the database yourself: Falcon takes snapshots of it only with a
 replica.

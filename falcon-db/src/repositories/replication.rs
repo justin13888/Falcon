@@ -121,8 +121,8 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     /// The oldest live operation each target is still owed, by target. One
     /// owed nothing, or only a backfill, is left out.
     async fn backlogs(&self) -> Result<Vec<ReplicaBacklog>, DbError>;
-    /// Whether `target` is still owed anything for `key`.
-    async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError>;
+    /// What `target` is still owed for `key`, if anything.
+    async fn owed(&self, target: &str, key: &str) -> Result<Option<ReplicationOp>, DbError>;
     /// The store at `target` when its backfill has not covered that store:
     /// a new target, or one whose store was replaced. `None` until the store
     /// has been opened (adr/0061).

@@ -50,7 +50,8 @@ falcon backup verify --read   # also downloads and opens all footage
 ```
 
 It exits nonzero when a replica lacks footage, or has no recent snapshot that
-opens.
+opens. With `--read`, it also does when a chunk does not open or a restore would
+refuse its index.
 
 ### Restore from it
 
@@ -59,14 +60,22 @@ opens.
 2. `falcon backup restore`. With several replicas, name one with `--from`.
 3. `falcon backup verify`, then start Falcon.
 
-- Footage newer than the last snapshot is not in the restored index and does
-  not play.
+- Footage newer than the last snapshot plays too: each chunk carries its own
+  index. **Events, pictures and holds made since are lost.** That footage is
+  kept as event footage, so hold again what must outlast it.
+- Some of it cannot be added, and stays in the replica. The restore counts it:
+  footage from later than the day after the snapshot (UTC), whose data keys are
+  gone; chunks stored by a version before chunks had an index; and a camera
+  added since. If that camera's footage was not encrypted, add the camera again
+  under the id shown, then run `falcon backup restore --footage-only`.
+- Footage deleted in the last seconds before the loss may come back, until
+  retention deletes it again.
 - Footage that retention deleted after the snapshot is reported as missing, so
   steps 2 and 3 often exit nonzero. It is no loss when only the oldest footage of
   a camera is listed.
 - With PostgreSQL, restore the database first, then run
-  `falcon backup restore --footage-only`. The same command refills a replaced
-  footage disk.
+  `falcon backup restore --footage-only`. It also adds the footage recorded
+  after your database backup. The same command refills a replaced footage disk.
 
 ## Your own backup
 
@@ -109,7 +118,7 @@ in that order. Then:
 | Footage disk full | [eviction](../concepts/recording.md#when-the-disk-fills-up) | the oldest footage |
 | Footage disk lost | `falcon store init`, then `falcon backup restore --footage-only` | nothing the replica holds |
 | Database corrupt | Falcon refuses to start | what is newer than your backup |
-| Server lost | restore from the replica | what is newer than the last snapshot |
+| Server lost | restore from the replica | what had not reached it: the open chunk of each camera, 60 s, and seconds of copying; events and holds newer than the last snapshot |
 | Footage altered | it does not open | that footage |
 
 Crash recovery was measured with 5 forced kills under load, on a fast desktop:

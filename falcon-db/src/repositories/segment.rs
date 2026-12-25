@@ -80,6 +80,13 @@ macro_rules! columns {
     };
 }
 
+/// Adds one row of [`columns`].
+pub(super) const INSERT: &str = concat!(
+    "INSERT INTO segments (",
+    columns!(),
+    ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+);
+
 #[derive(Debug, Clone)]
 pub struct SqlxSegmentRepo {
     pool: Pool,
@@ -96,26 +103,22 @@ impl SqlxSegmentRepo {
 impl SegmentRepo for SqlxSegmentRepo {
     #[instrument(skip(self), fields(segment_id = %segment.id))]
     async fn insert(&self, segment: &Segment) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(concat!(
-            "INSERT INTO segments (",
-            columns!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
-        ))
-        .bind(segment.id.to_string())
-        .bind(segment.recording_id.to_string())
-        .bind(segment.camera_id.to_string())
-        .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
-        .bind(SqlTimestamp(segment.started_at))
-        .bind(segment.duration_seconds)
-        .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
-        .bind(&segment.storage_key)
-        .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
-        .bind(&segment.content_type)
-        .bind(segment.is_keyframe_aligned)
-        .execute(p)
-        .await
-        .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?
-        .rows_affected());
+        on_pool!(self.pool, |p| sqlx::query(INSERT)
+            .bind(segment.id.to_string())
+            .bind(segment.recording_id.to_string())
+            .bind(segment.camera_id.to_string())
+            .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
+            .bind(SqlTimestamp(segment.started_at))
+            .bind(segment.duration_seconds)
+            .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
+            .bind(&segment.storage_key)
+            .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
+            .bind(&segment.content_type)
+            .bind(segment.is_keyframe_aligned)
+            .execute(p)
+            .await
+            .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?
+            .rows_affected());
         Ok(())
     }
 

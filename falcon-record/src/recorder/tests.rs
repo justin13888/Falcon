@@ -301,7 +301,25 @@ async fn a_recording_costs_one_write_per_chunk_not_per_segment() {
             offset += s.size_bytes;
             assert!(!read_segment(&media, s).await.is_empty());
         }
-        assert_eq!(chunk.size_bytes, offset);
+        // After them comes the chunk's index, in the same write, which gives
+        // back the rows (adr/0087).
+        assert!(chunk.size_bytes > offset);
+        let stored = StorageKey::new(key.clone()).unwrap();
+        let index = media.read_index(&stored, camera_id, chunk.size_bytes).await;
+        let index = index.unwrap().expect("a sealed chunk has an index");
+        let indexed =
+            crate::footage_of_index(&stored, camera_id, chunk.size_bytes, &index).unwrap();
+        let rows: Vec<Segment> = fragments.iter().map(|s| (*s).clone()).collect();
+        assert_eq!(indexed.segments, rows);
+        assert_eq!(indexed.chunk.ended_at, chunk.ended_at);
+        let recording = chunks.footage(key).await.unwrap().unwrap().recording;
+        assert!(recording.init_storage_key.is_some());
+        assert_eq!(indexed.recording.id, recording.id);
+        assert_eq!(indexed.recording.started_at, recording.started_at);
+        assert_eq!(
+            indexed.recording.init_storage_key,
+            recording.init_storage_key
+        );
         // Every chunk but the recording's tail holds a full chunk.
         let held: f64 = fragments.iter().map(|s| s.duration_seconds).sum();
         if *key != last {

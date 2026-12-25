@@ -34,7 +34,7 @@ pub use repositories::{
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraLeaseRepo, ClusterView, SqlxCameraLeaseRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
-pub use repositories::{ChunkWriter, OpenChunk};
+pub use repositories::{ChunkFootage, ChunkWriter, OpenChunk};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use repositories::{DescriptionRepo, SqlxDescriptionRepo, StillDescription};
 pub use repositories::{

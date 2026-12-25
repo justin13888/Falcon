@@ -10,10 +10,10 @@ use falcon_core::{
     HealthSignal, KeyVaultConfig, SegmentId, SnapshotConfig, StillId, StillKind, StillRow,
     StillStore as _, StorageBackendConfig, WallClock,
 };
-use falcon_db::{Camera, Chunk, ChunkState, ChunkTier, Pool, Repositories, Segment};
+use falcon_db::{Camera, Chunk, ChunkState, ChunkTier, Pool, ReplicationOp, Repositories, Segment};
 use falcon_storage::{
-    ChunkStore, ContentType, EncryptionError, Envelope, MemoryDekStore, OpendalStorage, Storage,
-    StorageKey, build_key_vault,
+    ChunkStore, ContentType, EncryptionError, Envelope, FragmentRange, MemoryDekStore,
+    OpendalStorage, Storage, StorageKey, build_key_vault,
 };
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
@@ -110,6 +110,18 @@ impl Server {
     }
 
     async fn record_at(&self, start: Timestamp) -> String {
+        let chunk = self.begin_at(start).await;
+        self.fragment(&chunk, 2).await;
+        self.seal(&chunk).await;
+        chunk
+    }
+
+    /// Begin a recording, whose first chunk is left open with one fragment.
+    async fn begin(&self) -> String {
+        self.begin_at(Timestamp::now()).await
+    }
+
+    async fn begin_at(&self, start: Timestamp) -> String {
         let camera = self.camera;
         let recording = self.repos.recordings.start(camera, start).await.unwrap().id;
         let dir = format!("cameras/{camera}/recording-{recording}");
@@ -142,34 +154,81 @@ impl Server {
             .unwrap();
         let key = StorageKey::new(&*name).unwrap();
         self.media.begin(&key).await.unwrap();
-        for sequence in 1..=2 {
-            let body = Bytes::from(format!("fragment {sequence}"));
-            let range = self.media.append(&key, camera, body).await.unwrap();
-            self.repos
-                .segments
-                .insert(&Segment {
-                    id: SegmentId::new(),
-                    recording_id: recording,
-                    camera_id: camera,
-                    sequence,
-                    started_at: start,
-                    duration_seconds: 2.0,
-                    size_bytes: range.len,
-                    storage_key: name.clone(),
-                    byte_offset: range.offset,
-                    content_type: "video/iso.segment".into(),
-                    is_keyframe_aligned: true,
-                })
-                .await
-                .unwrap();
-        }
-        let size = self.media.seal(&key).await.unwrap();
+        self.fragment(&name, 1).await;
+        name
+    }
+
+    async fn fragment(&self, chunk: &str, sequence: u64) {
+        let row = self.repos.chunks.get(chunk).await.unwrap().unwrap();
+        let key = StorageKey::new(chunk).unwrap();
+        let body = Bytes::from(format!("fragment {sequence}"));
+        let range = self.media.append(&key, self.camera, body).await.unwrap();
         self.repos
-            .chunks
-            .seal(&name, start + SignedDuration::from_secs(4), size, false)
+            .segments
+            .insert(&Segment {
+                id: SegmentId::new(),
+                recording_id: row.recording_id,
+                camera_id: self.camera,
+                sequence,
+                started_at: row.started_at,
+                duration_seconds: 2.0,
+                size_bytes: range.len,
+                storage_key: chunk.into(),
+                byte_offset: range.offset,
+                content_type: "video/iso.segment".into(),
+                is_keyframe_aligned: true,
+            })
             .await
             .unwrap();
-        name
+    }
+
+    /// Seal every open chunk as the server does.
+    async fn seal(&self, chunk: &str) {
+        let (chunks, segments) = (self.repos.chunks.as_ref(), self.repos.segments.as_ref());
+        falcon_record::retry_unowned_chunks(&self.media, chunks, segments)
+            .await
+            .unwrap();
+        let sealed = chunks.get(chunk).await.unwrap().unwrap();
+        assert_eq!(sealed.state, ChunkState::Sealed);
+    }
+
+    /// Record a chunk as versions before chunks carried an index did.
+    async fn record_unindexed(&self) -> String {
+        let chunk = self.begin().await;
+        self.fragment(&chunk, 2).await;
+        self.seal_unindexed(&chunk).await;
+        chunk
+    }
+
+    /// Seal a chunk as versions before chunks carried an index did.
+    async fn seal_unindexed(&self, chunk: &str) {
+        let size = self.media.seal(&StorageKey::new(chunk).unwrap()).await;
+        let end = Timestamp::now();
+        self.repos
+            .chunks
+            .seal(chunk, end, size.unwrap(), false)
+            .await
+            .unwrap();
+    }
+
+    /// What a viewer gets of a chunk: its recording's init segment, then
+    /// each fragment its rows name.
+    async fn play(&self, chunk: &str) -> Vec<String> {
+        let footage = self.repos.chunks.footage(chunk).await.unwrap().unwrap();
+        let camera = footage.chunk.camera_id;
+        let init = StorageKey::new(footage.recording.init_storage_key.unwrap()).unwrap();
+        let mut played = vec![self.media.get_object(&init, camera).await.unwrap()];
+        let key = StorageKey::new(chunk).unwrap();
+        for segment in footage.segments {
+            let range = FragmentRange {
+                offset: segment.byte_offset,
+                len: segment.size_bytes,
+            };
+            let read = self.media.read_fragment(&key, camera, range).await;
+            played.push(read.unwrap());
+        }
+        let text = |bytes: Bytes| String::from_utf8(bytes.to_vec()).unwrap();
+        played.into_iter().map(text).collect()
     }
 
     /// Store a still frame as analysis does.
@@ -265,6 +324,20 @@ async fn verify(cfg: &FalconConfig, read: bool) -> Report {
 async fn restore(cfg: &FalconConfig, args: RestoreArgs) -> Result<Report> {
     execute(cfg, &BackupCommand::Restore(args)).await
 }
+
+fn footage_only() -> RestoreArgs {
+    RestoreArgs {
+        footage_only: true,
+        ..RestoreArgs::default()
+    }
+}
+
+/// Lose the database and the primary store.
+fn lose_the_server(dir: &Path) {
+    std::fs::rename(dir.join("server"), dir.join("lost")).unwrap();
+}
+
+const PLAYED: [&str; 3] = ["init", "fragment 1", "fragment 2"];
 
 /// Whether two backups' files are byte for byte the same.
 fn same(a: &Path, b: &Path) -> bool {
@@ -438,17 +511,18 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     let before = verify(&cfg, true).await;
     assert!(before.complete, "{:#?}", before.lines);
 
-    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
     // A picture the replica lost is no lost footage.
     std::fs::remove_file(dir.path().join("replica").join(&lost.storage_key)).unwrap();
     let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
     assert!(report.complete, "{:#?}", report.lines);
     let restored = |root: &str, key: &str| dir.path().join(root).join("segments").join(key);
     assert!(same(&restored("server", &chunk), &restored("lost", &chunk)));
-    // Recorded after the snapshot: the replica has it, the database does not.
-    assert!(!restored("server", &late).exists());
+    // Recorded after the snapshot, which does not list it.
+    assert!(same(&restored("server", &late), &restored("lost", &late)));
     let text = report.lines.join("\n");
-    assert!(text.contains("2 object(s) in"), "{text}");
+    assert!(text.contains("added 1 chunk(s)"), "{text}");
+    assert!(!text.contains("left there"), "{text}");
 
     let after = verify(&cfg, true).await;
     assert!(after.complete, "{:#?}", after.lines);
@@ -457,6 +531,8 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     for store in server.media.identities().iter() {
         store.check().await.unwrap();
     }
+    assert_eq!(server.play(&chunk).await, PLAYED);
+    assert_eq!(server.play(&late).await, PLAYED);
     let opened = server.stills().open(&picture).await.unwrap();
     assert_eq!(opened.as_deref(), Some(JPEG));
     assert_eq!(server.stills().open(&lost).await.unwrap(), None);
@@ -492,7 +568,7 @@ async fn a_replica_whose_snapshots_stopped_is_not_complete() {
     let text = stopped.lines.join("\n");
     assert!(text.contains("storage.snapshots.interval"), "{text}");
 
-    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
     assert!(
         restore(&cfg, RestoreArgs::default())
             .await
@@ -530,7 +606,7 @@ async fn footage_expired_since_the_snapshot_is_explained() {
     server.snapshot().await;
     server.expire(&expired).await;
     server.replicate_and_stop().await;
-    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
 
     let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
     assert!(!report.complete);
@@ -551,10 +627,6 @@ async fn a_replaced_primary_disk_is_refilled() {
     server.replicate_and_stop().await;
     let segments = dir.path().join("server/segments");
     std::fs::remove_dir_all(&segments).unwrap();
-    let footage_only = || RestoreArgs {
-        footage_only: true,
-        ..RestoreArgs::default()
-    };
     let stray = segments.join("cameras/x/y.chunk");
     std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
     std::fs::write(&stray, "someone's").unwrap();
@@ -599,7 +671,7 @@ async fn verification_finds_what_a_replica_lacks() {
     let body = std::fs::read(replica.join(&cut)).unwrap();
     std::fs::write(replica.join(&cut), &body[1..]).unwrap();
     let mut body = std::fs::read(replica.join(&altered)).unwrap();
-    *body.last_mut().unwrap() ^= 1;
+    body[60] ^= 1;
     std::fs::write(replica.join(&altered), body).unwrap();
     let found = |report: &Report, key: &str| report.lines.iter().any(|l| l.contains(key));
     let listed = verify(&cfg, false).await;
@@ -608,7 +680,7 @@ async fn verification_finds_what_a_replica_lacks() {
     assert!(!found(&listed, &altered), "only --read opens footage");
     assert!(found(&verify(&cfg, true).await, &altered));
 
-    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
     let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
     assert!(!report.complete);
     assert!(found(&report, &missing) && found(&report, &cut));
@@ -645,7 +717,7 @@ async fn a_damaged_snapshot_is_replaced_and_passed_over_by_name() {
     server.replicate_and_stop().await;
     assert!(!verify(&cfg, false).await.complete);
 
-    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
     let error = restore(&cfg, RestoreArgs::default()).await.unwrap_err();
     assert!(error.to_string().contains(&whole), "{error}");
     assert!(!dir.path().join("server/falcon.sqlite").exists());
@@ -710,4 +782,458 @@ async fn a_snapshot_from_the_future_does_not_stop_the_schedule() {
     assert_eq!(archive().list().await.unwrap().len(), 1);
     let kept = archive().newest().await.unwrap().unwrap();
     assert_eq!(kept.manifest.created_at, at(0));
+}
+
+/// The chunk being written when the snapshot was taken comes back with every
+/// fragment, not only those the snapshot lists, and is not marked for
+/// recovery. What only the lost database knew of the later footage is
+/// settled for keeping it, and running the restore again changes nothing.
+#[tokio::test]
+async fn footage_from_after_the_snapshot_is_added_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let open = server.begin().await;
+    server.snapshot().await;
+    server.fragment(&open, 2).await;
+    server.seal(&open).await;
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    lose_the_server(dir.path());
+
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let text = report.lines.join("\n");
+    assert!(text.contains("added 2 chunk(s)"), "{text}");
+    assert!(text.contains("hold"), "{text}");
+    let rows = async || {
+        let (pool, repos) = connect(&cfg).await.unwrap();
+        let mut rows = Vec::new();
+        for chunk in [&open, &late] {
+            rows.push(repos.chunks.footage(chunk).await.unwrap().unwrap());
+        }
+        assert!(repos.chunks.list_open(10).await.unwrap().is_empty());
+        pool.shutdown(true).await;
+        rows
+    };
+    let first = rows().await;
+    for footage in &first {
+        assert_eq!(footage.chunk.state, ChunkState::Sealed);
+        assert_eq!(footage.chunk.tier, ChunkTier::Event);
+        assert!(footage.chunk.motion);
+    }
+
+    let again = restore(&cfg, footage_only()).await.unwrap();
+    assert!(again.complete, "{:#?}", again.lines);
+    let text = again.lines.join("\n");
+    assert!(text.contains("copied 0 object(s)"), "{text}");
+    assert!(!text.contains("added"), "{text}");
+    assert_eq!(rows().await, first);
+
+    // Cut short after its rows were written, a restore ends the next time.
+    let copied = dir.path().join("server/segments").join(&late);
+    std::fs::remove_file(&copied).unwrap();
+    assert!(restore(&cfg, footage_only()).await.unwrap().complete);
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&open).await, PLAYED);
+    assert_eq!(server.play(&late).await, PLAYED);
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+}
+
+/// Footage deleted after the snapshot is gone from the replica, and stays
+/// gone. So does footage whose deletion the database still owed the
+/// replica. A deletion that neither the replica nor the snapshot heard of is
+/// not known to anyone: that footage comes back, for retention to judge
+/// again.
+#[tokio::test]
+async fn deleted_footage_stays_deleted_where_anything_knows_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let owed = server.record().await;
+    let unheard = server.record().await;
+    server.replicate_and_stop().await;
+    let server = Server::start(&cfg).await;
+    server.expire(&owed).await;
+    server.snapshot().await;
+    // The snapshot reaches the replica, the deletion before it does not.
+    let [from, to] = ["server/segments/database", "replica/database"].map(|p| dir.path().join(p));
+    for snapshot in std::fs::read_dir(from).unwrap() {
+        let snapshot = snapshot.unwrap();
+        let to = to.join(snapshot.file_name());
+        std::fs::create_dir_all(&to).unwrap();
+        for part in std::fs::read_dir(snapshot.path()).unwrap() {
+            let part = part.unwrap();
+            std::fs::copy(part.path(), to.join(part.file_name())).unwrap();
+        }
+    }
+    server.expire(&unheard).await;
+    server.pool.shutdown(true).await;
+    let restored = |key: &str| dir.path().join("server/segments").join(key).exists();
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let text = report.lines.join("\n");
+    assert!(text.contains("1 chunk(s) in"), "{text}");
+    assert!(text.contains("not brought back"), "{text}");
+    assert!(!restored(&owed) && restored(&unheard));
+
+    // Both deletions reach the replica, then the server is lost again.
+    let server = Server::start(&cfg).await;
+    server.record().await;
+    let due = Timestamp::now() + Duration::from_secs(7200);
+    server.snapshot_at(due).await;
+    let late = server.record().await;
+    let kept = server.record().await;
+    server.replicate_and_stop().await;
+    let server = Server::start(&cfg).await;
+    server.expire(&late).await;
+    server.replicate_and_stop().await;
+    std::fs::remove_dir_all(dir.path().join("lost")).unwrap();
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    assert!(!restored(&owed) && !restored(&late) && restored(&kept));
+}
+
+/// An installation upgraded in place keeps the chunks it has, which carry no
+/// index: they verify and play, and a restore copies those the snapshot
+/// lists. Only one recorded since the snapshot cannot be added, and the
+/// restore says so.
+#[tokio::test]
+async fn chunks_from_before_indexes_go_on_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let listed = server.record_unindexed().await;
+    server.snapshot().await;
+    let unlisted = server.record_unindexed().await;
+    let upgraded = server.record().await;
+    assert_eq!(server.play(&listed).await, PLAYED);
+    server.replicate_and_stop().await;
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let text = report.lines.join("\n");
+    assert!(text.contains("1 chunk(s) in"), "{text}");
+    assert!(text.contains("carry no index"), "{text}");
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&listed).await, PLAYED);
+    assert_eq!(server.play(&upgraded).await, PLAYED);
+    assert_eq!(server.repos.chunks.get(&unlisted).await.unwrap(), None);
+    server.expire(&listed).await;
+    assert!(!dir.path().join("server/segments").join(&listed).exists());
+}
+
+/// Footage sealed under a data key made after the snapshot is reported as
+/// such: a camera added since has only those.
+#[tokio::test]
+async fn footage_under_later_data_keys_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    server.snapshot().await;
+    server.replicate_and_stop().await;
+    let server = Server::start(&cfg).await;
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    lose_the_server(dir.path());
+
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let text = report.lines.join("\n");
+    assert!(text.contains("data keys made after the backup"), "{text}");
+    assert!(!dir.path().join("server/segments").join(&late).exists());
+}
+
+/// Without encryption the footage of a camera added after the snapshot is
+/// whole, but nothing says where the camera is: it is added once the camera
+/// is back under its id.
+#[tokio::test]
+async fn footage_of_a_later_camera_waits_for_the_camera() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.storage.encryption.enabled = false;
+    let server = Server::start(&cfg).await;
+    server.snapshot().await;
+    server.replicate_and_stop().await;
+    let server = Server::start(&cfg).await;
+    let camera = server.camera;
+    let row = server.repos.cameras.get(camera).await.unwrap().unwrap();
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    lose_the_server(dir.path());
+
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    let text = report.lines.join("\n");
+    assert!(text.contains(&camera.to_string()), "{text}");
+    assert!(text.contains("config import"), "{text}");
+
+    let server = Server::start(&cfg).await;
+    server.repos.cameras.create(&row).await.unwrap();
+    server.pool.shutdown(true).await;
+    let report = restore(&cfg, footage_only()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&late).await, PLAYED);
+}
+
+/// An index that was altered is never believed: verification finds it while
+/// the server lives, and a restore leaves its chunk out, says which it is
+/// and is not complete.
+#[tokio::test]
+async fn an_altered_index_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    // The day's data key is made with its first footage.
+    server.record().await;
+    server.snapshot().await;
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    let stored = dir.path().join("replica").join(&late);
+    let mut body = std::fs::read(&stored).unwrap();
+    // The last byte the seal covers: what follows is the length and magic.
+    let at = body.len() - 13;
+    body[at] ^= 1;
+    std::fs::write(&stored, body).unwrap();
+    let verified = verify(&cfg, true).await;
+    assert!(!verified.complete, "{:#?}", verified.lines);
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!report.complete);
+    let named = report.lines.iter().any(|line| line.contains(&late));
+    assert!(named, "{:#?}", report.lines);
+    assert!(!dir.path().join("server/segments").join(&late).exists());
+}
+
+/// A fragment whose row could not be written leaves bytes in its chunk that
+/// no row names, and the recorder goes on in the same chunk. The rest plays,
+/// so verification accepts the chunk and a restore brings it back.
+#[tokio::test]
+async fn a_chunk_with_an_unindexed_fragment_in_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    // The day's data key is made with its first footage.
+    server.record().await;
+    server.snapshot().await;
+    let late = server.begin().await;
+    let unnamed = Bytes::from_static(b"its row was not written");
+    let key = StorageKey::new(&*late).unwrap();
+    let camera = server.camera;
+    server.media.append(&key, camera, unnamed).await.unwrap();
+    server.fragment(&late, 3).await;
+    server.seal(&late).await;
+    let played = server.play(&late).await;
+    assert_eq!(played, ["init", "fragment 1", "fragment 3"]);
+    server.replicate_and_stop().await;
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&late).await, played);
+    let verified = verify(&cfg, true).await;
+    assert!(verified.complete, "{:#?}", verified.lines);
+}
+
+/// Put `to` in the place of `from`, of the same length, throughout the
+/// replica's copy of `chunk`, which is not encrypted.
+fn alter(dir: &Path, chunk: &str, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len(), "the size gives nothing away");
+    let path = dir.join("replica").join(chunk);
+    let mut body = std::fs::read(&path).unwrap();
+    let mut found = false;
+    for at in 0..=body.len() - from.len() {
+        if body[at..].starts_with(from.as_bytes()) {
+            body[at..at + from.len()].copy_from_slice(to.as_bytes());
+            found = true;
+        }
+    }
+    assert!(found, "{from} is in {chunk}");
+    std::fs::write(&path, body).unwrap();
+}
+
+/// Without encryption an altered index opens. Verification judges what it
+/// says as a restore does, while the server still has the footage.
+#[tokio::test]
+async fn verification_refuses_the_indexes_a_restore_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.storage.encryption.enabled = false;
+    let server = Server::start(&cfg).await;
+    let sound = server.record().await;
+    server.snapshot().await;
+    let overlapping = server.record().await;
+    let malformed = server.record().await;
+    let foreign = server.record().await;
+    let segments = &server.repos.segments;
+    let first = segments.list_for_chunk(&sound).await.unwrap();
+    let own = segments.list_for_chunk(&foreign).await.unwrap();
+    server.replicate_and_stop().await;
+    alter(dir.path(), &overlapping, r#""size":10"#, r#""size":99"#);
+    alter(dir.path(), &malformed, r#""fragments""#, r#""fragmentz""#);
+    let [other, id] = [&first, &own].map(|rows| rows[0].id.to_string());
+    // This one names a fragment of the sound chunk.
+    alter(dir.path(), &foreign, &id, &other);
+
+    let named = |report: &Report, key: &str| report.lines.iter().any(|l| l.contains(key));
+    let judged = |report: &Report| {
+        [&overlapping, &malformed, &foreign].map(|key| named(report, key)) == [true; 3]
+            && !named(report, &sound)
+    };
+    let verified = verify(&cfg, true).await;
+    assert!(!verified.complete);
+    assert!(judged(&verified), "{:#?}", verified.lines);
+    lose_the_server(dir.path());
+    let restored = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!restored.complete);
+    assert!(judged(&restored), "{:#?}", restored.lines);
+}
+
+/// Without encryption anyone who can write to the replica can write an
+/// index. One that names another recording, another camera or an init key no
+/// store takes costs its own chunk: the restore reports it and brings back
+/// the rest, and so does the next one.
+#[tokio::test]
+async fn an_altered_index_costs_only_its_own_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    cfg.storage.encryption.enabled = false;
+    let server = Server::start(&cfg).await;
+    server.snapshot().await;
+    let [recording, camera, absolute, theirs, sound] = [
+        server.record().await,
+        server.record().await,
+        server.record().await,
+        server.record().await,
+        server.record().await,
+    ];
+    let own = server.camera.to_string();
+    let row = server.repos.chunks.get(&recording).await.unwrap().unwrap();
+    server.replicate_and_stop().await;
+    let stranger = CameraId::new().to_string();
+    let field = |name: &str, value: &str| format!(r#""{name}":"{value}"#);
+    let change = |chunk: &str, name: &str, from: &str, to: &str| {
+        alter(dir.path(), chunk, &field(name, from), &field(name, to));
+    };
+    let unheard = falcon_core::RecordingId::new().to_string();
+    let named = row.recording_id.to_string();
+    change(&recording, "recording", &named, &unheard);
+    change(&camera, "camera", &own, &stranger);
+    change(&absolute, "init_key", "cameras/", "/ameras/");
+    let init = |camera: &str| format!("cameras/{camera}/");
+    change(&theirs, "init_key", &init(&own), &init(&stranger));
+
+    let altered = [&recording, &camera, &absolute, &theirs];
+    let judged = |report: &Report| {
+        let named = |key: &str| report.lines.iter().any(|line| line.contains(key));
+        assert!(!report.complete);
+        assert!(altered.iter().all(|key| named(key)), "{:#?}", report.lines);
+        assert!(!named(&sound), "{:#?}", report.lines);
+    };
+    judged(&verify(&cfg, true).await);
+    lose_the_server(dir.path());
+    judged(&restore(&cfg, RestoreArgs::default()).await.unwrap());
+    judged(&restore(&cfg, footage_only()).await.unwrap());
+
+    let server = Server::start(&cfg).await;
+    assert_eq!(server.play(&sound).await, PLAYED);
+    for chunk in altered {
+        assert_eq!(server.repos.chunks.get(chunk).await.unwrap(), None);
+    }
+    let unheard = unheard.parse().unwrap();
+    let recordings = &server.repos.recordings;
+    assert_eq!(recordings.get(unheard).await.unwrap(), None);
+    drop(server);
+    // Once the replica has no altered index, nothing is left of them.
+    for chunk in altered {
+        std::fs::remove_file(dir.path().join("replica").join(chunk)).unwrap();
+    }
+    let report = restore(&cfg, footage_only()).await.unwrap();
+    assert!(report.complete, "{:#?}", report.lines);
+}
+
+/// A chunk the snapshot has as still being written comes back even when its
+/// index cannot be used: it is copied, and the server seals the fragments
+/// the snapshot lists. The restore says that, and does not count it among
+/// what was left in the replica.
+#[tokio::test]
+async fn a_chunk_begun_before_the_snapshot_comes_back_without_its_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let unindexed = server.begin().await;
+    let damaged = server.begin().await;
+    server.snapshot().await;
+    server.fragment(&unindexed, 2).await;
+    server.fragment(&damaged, 2).await;
+    server.seal_unindexed(&unindexed).await;
+    server.seal(&damaged).await;
+    server.replicate_and_stop().await;
+    let replica = dir.path().join("replica");
+    let mut body = std::fs::read(replica.join(&damaged)).unwrap();
+    // The last byte the seal covers: what follows is the length and magic.
+    let at = body.len() - 13;
+    body[at] ^= 1;
+    std::fs::write(replica.join(&damaged), body).unwrap();
+    std::fs::write(replica.join("cameras/stray"), "someone's").unwrap();
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!report.complete, "a damaged index is a fault");
+    let text = report.lines.join("\n");
+    assert!(text.contains("2 chunk(s) in"), "{text}");
+    assert!(text.contains("still being recorded"), "{text}");
+    assert!(text.contains(&damaged), "{text}");
+    assert!(!text.contains("not added"), "{text}");
+    assert!(!text.contains("cannot be added"), "{text}");
+    // Only what nobody knows stayed behind, and it is counted.
+    assert!(text.contains("1 other object(s) in"), "{text}");
+    let restored = |key: &str| dir.path().join("server/segments").join(key).exists();
+    assert!(restored(&unindexed) && restored(&damaged));
+
+    let server = Server::start(&cfg).await;
+    server.seal(&damaged).await;
+    for chunk in [&unindexed, &damaged] {
+        assert_eq!(server.play(chunk).await, ["init", "fragment 1"]);
+    }
+}
+
+/// What was read from one replica is owed to the others, which may never
+/// have got it.
+#[tokio::test]
+async fn added_footage_is_owed_to_the_other_replicas() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    server.record().await;
+    server.snapshot().await;
+    let late = server.record().await;
+    server.replicate_and_stop().await;
+    lose_the_server(dir.path());
+
+    let second = StorageBackendConfig::Filesystem {
+        root: dir.path().join("second"),
+    };
+    let first = location(&cfg.storage.replicas[0]).unwrap();
+    let other = location(&second).unwrap();
+    cfg.storage.replicas.push(second);
+    let from = RestoreArgs {
+        from: Some(first.clone()),
+        ..RestoreArgs::default()
+    };
+    restore(&cfg, from).await.unwrap();
+    let (_pool, repos) = connect(&cfg).await.unwrap();
+    let owed = async |target: &str| repos.replication.owed(target, &late).await.unwrap();
+    assert_eq!(owed(&other).await, Some(ReplicationOp::Copy));
+    assert_eq!(owed(&first).await, None);
 }

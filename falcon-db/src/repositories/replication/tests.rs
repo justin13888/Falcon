@@ -81,8 +81,9 @@ async fn one_of_two_claims_wins_and_completes(pool: Pool) {
     assert_eq!(claimed.next_attempt_at, at(60));
     assert_eq!(repo.claim(&task, at(61)).await.unwrap(), None);
     assert!(repo.due("a", at(59), 10).await.unwrap().is_empty());
-    assert!(repo.is_owed("a", "k").await.unwrap(), "owed until done");
-    assert!(!repo.is_owed("a", "other").await.unwrap());
+    let copy = Some(ReplicationOp::Copy);
+    assert_eq!(repo.owed("a", "k").await.unwrap(), copy, "owed until done");
+    assert_eq!(repo.owed("a", "other").await.unwrap(), None);
     // The lease ran out and another worker has it: the first settles
     // nothing.
     let again = only(&repo, "a", at(60)).await;

@@ -3,7 +3,8 @@
 //! (uploaded whole) once it holds `chunk_duration` of media.
 //!
 //! Order per fragment: bytes into the spool, then the fragment's index row,
-//! then (when the chunk is full) the upload and the `sealed` mark. Every
+//! then (when the chunk is full) the chunk's own index (adr/0087), the
+//! upload and the `sealed` mark. Every
 //! crash point between them is one that boot recovery reconciles
 //! ([`crate::recover_open_chunks`]).
 
@@ -19,6 +20,7 @@ use metrics::{counter, histogram};
 use tokio::sync::Mutex;
 use tracing::debug;
 
+use crate::chunk_index::seal_indexed;
 use crate::error::RecordError;
 
 /// The chunk being appended to.
@@ -194,7 +196,13 @@ impl ChunkWriter {
         // On failure the chunk stays open in the database and in the spool,
         // and dropping it here releases its claim: the runtime sweep retries
         // the seal ([`crate::retry_unowned_chunks`]).
-        let size = self.media.seal(&chunk.key).await?;
+        let size = seal_indexed(
+            &self.media,
+            self.chunks.as_ref(),
+            &chunk.key,
+            self.camera_id,
+        )
+        .await?;
         self.chunks
             .seal(chunk.key.as_str(), chunk.ended_at, size, chunk.motion)
             .await?;

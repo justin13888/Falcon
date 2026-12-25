@@ -787,6 +787,15 @@ impl ChunkRepo for WatchedChunks {
     async fn get(&self, key: &str) -> Result<Option<Chunk>, falcon_db::DbError> {
         self.inner.get(key).await
     }
+    async fn footage(
+        &self,
+        key: &str,
+    ) -> Result<Option<falcon_db::ChunkFootage>, falcon_db::DbError> {
+        self.inner.footage(key).await
+    }
+    async fn restore(&self, footage: &falcon_db::ChunkFootage) -> Result<bool, falcon_db::DbError> {
+        self.inner.restore(footage).await
+    }
     async fn list_open(&self, limit: u32) -> Result<Vec<falcon_db::OpenChunk>, falcon_db::DbError> {
         self.inner.list_open(limit).await
     }

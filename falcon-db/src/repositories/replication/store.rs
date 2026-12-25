@@ -239,7 +239,7 @@ impl ReplicationRepo for SqlxReplicationRepo {
     }
 
     #[instrument(skip(self))]
-    async fn is_owed(&self, target: &str, key: &str) -> Result<bool, DbError> {
+    async fn owed(&self, target: &str, key: &str) -> Result<Option<ReplicationOp>, DbError> {
         let owed: Option<String> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "SELECT op FROM replication_tasks WHERE target = $1 AND storage_key = $2"
         )
@@ -247,7 +247,8 @@ impl ReplicationRepo for SqlxReplicationRepo {
         .bind(key)
         .fetch_optional(p)
         .await?);
-        Ok(owed.is_some())
+        owed.map(|op| ReplicationOp::parse(&op).ok_or_else(|| invalid(format!("operation {op:?}"))))
+            .transpose()
     }
 
     #[instrument(skip(self))]
