@@ -16,4 +16,7 @@ pub enum RecordError {
 
     #[error("database error: {0}")]
     Database(#[from] DbError),
+
+    #[error("writing a chunk's index: {0}")]
+    Index(#[from] serde_json::Error),
 }

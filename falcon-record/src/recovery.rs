@@ -29,6 +29,7 @@ use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
 use tracing::{info, instrument, warn};
 
+use crate::chunk_index::seal_indexed;
 use crate::error::RecordError;
 
 /// Open chunks fetched per page. Recovery deletes or seals every chunk it
@@ -238,7 +239,7 @@ async fn recover_one(
     };
 
     let size = match recovered.source {
-        RecoverySource::Spool => media.seal(&storage_key).await?,
+        RecoverySource::Spool => seal_indexed(media, chunks, &storage_key, camera).await?,
         RecoverySource::Stored => {
             // The crash may have come before the copy was recorded, or power
             // loss undone it. Once sealed, nothing would owe it again.
@@ -256,7 +257,8 @@ async fn recover_one(
     Ok(Settled::Done)
 }
 
-fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Timestamp {
+/// When a fragment of `duration_seconds` that starts at `started_at` ends.
+pub(crate) fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Timestamp {
     SignedDuration::try_from_secs_f64(duration_seconds)
         .ok()
         .and_then(|d| started_at.checked_add(d).ok())
@@ -376,6 +378,20 @@ mod tests {
             seg
         }
 
+        /// The sequences of the fragments the sealed chunk's own index
+        /// names, which are those its rows do.
+        async fn indexed(&self, key: &StorageKey) -> Vec<u64> {
+            let chunk = self.chunks.get(key.as_str()).await.unwrap().unwrap();
+            assert_eq!(chunk.state, ChunkState::Sealed);
+            let size = chunk.size_bytes;
+            let index = self.media.read_index(key, self.camera_id, size).await;
+            let index = index.unwrap().unwrap();
+            let footage = crate::footage_of_index(key, self.camera_id, size, &index).unwrap();
+            let rows = self.segments.list_for_chunk(key.as_str()).await.unwrap();
+            assert_eq!(footage.segments, rows);
+            rows.iter().map(|row| row.sequence).collect()
+        }
+
         /// Append and index a fragment of `len` bytes of `byte`.
         async fn write(&self, key: &StorageKey, sequence: u64, byte: u8, len: usize) -> Segment {
             let range = self
@@ -466,12 +482,49 @@ mod tests {
         let report = f.recover().await;
         assert_eq!(report.sealed, 1);
         assert_eq!(report.fragments_dropped, 0);
-        assert_eq!(
-            f.backend.get(&key).await.unwrap(),
-            Bytes::from(vec![1u8; 64])
-        );
-        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
-        assert_eq!(chunk.size_bytes, 64);
+        let stored = f.backend.get(&key).await.unwrap();
+        assert_eq!(&stored[..64], &[1u8; 64]);
+        assert!(!stored.contains(&9), "the cut bytes are not uploaded");
+        assert_eq!(f.indexed(&key).await, [0]);
+    }
+
+    /// A crash anywhere between a chunk's index being appended and its
+    /// `sealed` mark: one torn or whole in the spool is cut off and written
+    /// again, and one already uploaded with its chunk is kept, so a sealed
+    /// chunk always ends with the index of the fragments it has (adr/0087).
+    #[tokio::test]
+    async fn a_crash_while_sealing_leaves_a_chunk_with_one_whole_index() {
+        for (uploaded, torn) in [(false, false), (false, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let f = Fixture::with_spool(Spool::dir(dir.path())).await;
+            let key = f.open("sealing").await;
+            f.write(&key, 0, 1, 10).await;
+            f.write(&key, 1, 2, 10).await;
+            let chunks = &f.chunks;
+            if uploaded {
+                seal_indexed(&f.media, chunks, &key, f.camera_id)
+                    .await
+                    .unwrap();
+            } else {
+                let index = Bytes::from_static(b"one the crash left");
+                f.media
+                    .append_index(&key, f.camera_id, index)
+                    .await
+                    .unwrap();
+                if torn {
+                    let path = dir.path().join(falcon_storage::SPOOL_SUBDIR);
+                    let path = path.join(key.as_str());
+                    let spooled = std::fs::read(&path).unwrap();
+                    std::fs::write(&path, &spooled[..spooled.len() - 5]).unwrap();
+                }
+            }
+
+            let report = f.recover().await;
+            assert_eq!((report.sealed, report.fragments_dropped), (1, 0));
+            assert_eq!(f.indexed(&key).await, [0, 1]);
+            let stored = f.backend.get(&key).await.unwrap();
+            assert!(!stored.windows(5).any(|w| w == b"crash"));
+        }
     }
 
     /// A crash after the upload and spool removal, before the `sealed`

@@ -4,6 +4,7 @@
 //! tiers (adr/0066), the retention and orphan sweepers, and off-site
 //! replication (adr/0077, adr/0036, adr/0063).
 
+mod chunk_index;
 mod chunking;
 mod error;
 mod orphan;
@@ -18,8 +19,9 @@ mod supervisor;
 #[cfg(test)]
 mod test_helpers;
 
+pub use chunk_index::{IndexError, footage_of_index};
 pub use error::RecordError;
-pub use orphan::{OrphanConfig, OrphanSweeper, recording_of_key};
+pub use orphan::{OrphanConfig, OrphanSweeper, camera_of_key, recording_of_key};
 pub use recorder::{Recorder, RecorderConfig};
 pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
 pub use replication::{DbOutbox, ReplicaTarget, Replicator};

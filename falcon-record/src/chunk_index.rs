@@ -1,0 +1,265 @@
+//! The index each sealed chunk carries (adr/0087): the rows a database needs
+//! to play it, so one restored from before the chunk was recorded can take
+//! it back in ([`footage_of_index`]).
+
+use bytes::Bytes;
+use falcon_core::{CameraId, RecordingId, SegmentId};
+use falcon_db::{
+    Chunk, ChunkFootage, ChunkRepo, ChunkState, ChunkTier, Recording, RecordingStatus, Segment,
+};
+use falcon_storage::{ChunkStore, StorageKey};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::error::RecordError;
+use crate::recovery::fragment_end;
+
+/// An index as stored, in JSON. Part of the chunk format: a field may be
+/// added with a default, and none changed or removed.
+#[derive(Debug, Serialize, Deserialize)]
+struct Index {
+    camera: CameraId,
+    recording: RecordingId,
+    recording_started_at: Timestamp,
+    init_key: Option<String>,
+    /// In byte order from the start of the chunk, without a gap.
+    fragments: Vec<Fragment>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Fragment {
+    id: SegmentId,
+    sequence: u64,
+    started_at: Timestamp,
+    seconds: f64,
+    offset: u64,
+    size: u64,
+    content_type: String,
+    keyframe: bool,
+}
+
+/// Why a chunk's index is not taken in.
+#[derive(Debug, thiserror::Error)]
+pub enum IndexError {
+    #[error("its index does not parse: {0}")]
+    Malformed(#[from] serde_json::Error),
+    #[error("its index contradicts the chunk: {0}")]
+    Contradicts(&'static str),
+}
+
+/// What the index of `footage` says. `None` when no fragment is indexed.
+fn encode(footage: &ChunkFootage) -> Result<Option<Bytes>, serde_json::Error> {
+    if footage.segments.is_empty() {
+        return Ok(None);
+    }
+    let fragments = footage.segments.iter().map(|segment| Fragment {
+        id: segment.id,
+        sequence: segment.sequence,
+        started_at: segment.started_at,
+        seconds: segment.duration_seconds,
+        offset: segment.byte_offset,
+        size: segment.size_bytes,
+        content_type: segment.content_type.clone(),
+        keyframe: segment.is_keyframe_aligned,
+    });
+    serde_json::to_vec(&Index {
+        camera: footage.chunk.camera_id,
+        recording: footage.recording.id,
+        recording_started_at: footage.recording.started_at,
+        init_key: footage.recording.init_storage_key.clone(),
+        fragments: fragments.collect(),
+    })
+    .map(|json| Some(Bytes::from(json)))
+}
+
+/// Seal `camera`'s chunk `key` with the index the database has of it, and
+/// return its size.
+pub(crate) async fn seal_indexed(
+    media: &ChunkStore,
+    chunks: &dyn ChunkRepo,
+    key: &StorageKey,
+    camera: CameraId,
+) -> Result<u64, RecordError> {
+    if let Some(footage) = chunks.footage(key.as_str()).await?
+        && let Some(index) = encode(&footage)?
+    {
+        media.append_index(key, camera, index).await?;
+    }
+    Ok(media.seal(key).await?)
+}
+
+/// The rows of `camera`'s chunk `key`, stored in `size` bytes, from the
+/// `index` it carries.
+///
+/// What only the lost database knew is settled for keeping the footage: the
+/// chunk counts as having motion and as event footage, the tier kept
+/// longest and evicted last. Its recording, unless the database still has
+/// it, is one that was cut short.
+///
+/// # Errors
+///
+/// When the index is not one, or names another camera or bytes the chunk
+/// does not have.
+pub fn footage_of_index(
+    key: &StorageKey,
+    camera: CameraId,
+    size: u64,
+    index: &[u8],
+) -> Result<ChunkFootage, IndexError> {
+    let index: Index = serde_json::from_slice(index)?;
+    if index.camera != camera {
+        return Err(IndexError::Contradicts("it names another camera"));
+    }
+    let (Some(first), Some(last)) = (index.fragments.first(), index.fragments.last()) else {
+        return Err(IndexError::Contradicts("it names no fragment"));
+    };
+    let mut end = 0_u64;
+    for fragment in &index.fragments {
+        if fragment.offset != end {
+            return Err(IndexError::Contradicts("its fragments do not follow on"));
+        }
+        end = end.saturating_add(fragment.size);
+    }
+    if end > size {
+        return Err(IndexError::Contradicts("its fragments are past its end"));
+    }
+    let started_at = first.started_at;
+    let ended_at = fragment_end(last.started_at, last.seconds);
+    let segments = index.fragments.into_iter().map(|fragment| Segment {
+        id: fragment.id,
+        recording_id: index.recording,
+        camera_id: camera,
+        sequence: fragment.sequence,
+        started_at: fragment.started_at,
+        duration_seconds: fragment.seconds,
+        size_bytes: fragment.size,
+        storage_key: key.as_str().to_string(),
+        byte_offset: fragment.offset,
+        content_type: fragment.content_type,
+        is_keyframe_aligned: fragment.keyframe,
+    });
+    Ok(ChunkFootage {
+        recording: Recording {
+            id: index.recording,
+            camera_id: camera,
+            started_at: index.recording_started_at,
+            ended_at: Some(ended_at),
+            status: RecordingStatus::Failed,
+            init_storage_key: index.init_key,
+        },
+        chunk: Chunk {
+            storage_key: key.as_str().to_string(),
+            recording_id: index.recording,
+            camera_id: camera,
+            started_at,
+            ended_at,
+            size_bytes: size,
+            state: ChunkState::Sealed,
+            motion: true,
+            tier: ChunkTier::Event,
+        },
+        segments: segments.collect(),
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use assert_matches::assert_matches;
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const KEY: &str = "cameras/c/segments/recording-r/chunk-00000000.chunk";
+
+    /// A sealed chunk whose fragments have these lengths, in milliseconds
+    /// and bytes, as the server that recorded it has it.
+    fn recorded(fragments: &[(u32, u64)]) -> ChunkFootage {
+        let (camera_id, recording_id) = (CameraId::new(), RecordingId::new());
+        let start = Timestamp::from_second(1_800_000_000).unwrap();
+        let (mut at, mut offset) = (start, 0);
+        let mut segments = Vec::new();
+        for (sequence, &(millis, size)) in (7..).zip(fragments) {
+            let duration_seconds = f64::from(millis) / 1000.0;
+            segments.push(Segment {
+                id: SegmentId::new(),
+                recording_id,
+                camera_id,
+                sequence,
+                started_at: at,
+                duration_seconds,
+                size_bytes: size,
+                storage_key: KEY.into(),
+                byte_offset: offset,
+                content_type: "video/iso.segment".into(),
+                is_keyframe_aligned: sequence % 2 == 0,
+            });
+            at = fragment_end(at, duration_seconds);
+            offset += size;
+        }
+        ChunkFootage {
+            recording: Recording {
+                id: recording_id,
+                camera_id,
+                started_at: start,
+                ended_at: Some(at),
+                status: RecordingStatus::Failed,
+                init_storage_key: Some("cameras/c/init.m4s".into()),
+            },
+            chunk: Chunk {
+                storage_key: KEY.into(),
+                recording_id,
+                camera_id,
+                started_at: start,
+                ended_at: at,
+                size_bytes: offset + 100,
+                state: ChunkState::Sealed,
+                motion: true,
+                tier: ChunkTier::Event,
+            },
+            segments,
+        }
+    }
+
+    fn read_back(footage: &ChunkFootage, size: u64) -> Result<ChunkFootage, IndexError> {
+        let index = encode(footage).unwrap().unwrap();
+        let key = StorageKey::new(KEY).unwrap();
+        footage_of_index(&key, footage.chunk.camera_id, size, &index)
+    }
+
+    proptest! {
+        /// A chunk's index gives back every row of it, to the nanosecond.
+        #[test]
+        fn an_index_gives_its_rows_back(
+            fragments in prop::collection::vec((1_u32..10_000, 1_u64..1 << 40), 1..40),
+        ) {
+            let footage = recorded(&fragments);
+            let back = read_back(&footage, footage.chunk.size_bytes).unwrap();
+            prop_assert_eq!(back, footage);
+        }
+    }
+
+    /// An index is checked against the chunk it came with before a row is
+    /// made of it: a store without encryption authenticates nothing.
+    #[test]
+    fn an_index_that_contradicts_its_chunk_is_refused() {
+        let footage = recorded(&[(2000, 10), (2000, 20)]);
+        assert_matches!(read_back(&footage, 29), Err(IndexError::Contradicts(_)));
+        let mut gap = footage.clone();
+        gap.segments[1].byte_offset += 1;
+        assert_matches!(read_back(&gap, 100), Err(IndexError::Contradicts(_)));
+        let index = encode(&footage).unwrap().unwrap();
+        let key = StorageKey::new(KEY).unwrap();
+        assert_matches!(
+            footage_of_index(&key, CameraId::new(), 100, &index),
+            Err(IndexError::Contradicts(_))
+        );
+        assert_matches!(
+            footage_of_index(&key, footage.chunk.camera_id, 100, b"{}"),
+            Err(IndexError::Malformed(_))
+        );
+        let mut empty = footage;
+        empty.segments.clear();
+        assert!(encode(&empty).unwrap().is_none(), "there is nothing to say");
+    }
+}
