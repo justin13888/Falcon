@@ -24,6 +24,7 @@ mod camera_lease;
 mod chunk;
 mod data_key;
 mod detection;
+mod embedding;
 mod face;
 mod face_sighting;
 mod grant;
@@ -61,6 +62,9 @@ pub use camera_lease::{CameraLeaseRepo, ClusterView, SqlxCameraLeaseRepo};
 pub use chunk::{CameraWrites, ChunkRepo, ChunkWriter, OpenChunk, SqlxChunkRepo, TierUsage};
 pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
+pub use embedding::{
+    EmbeddingFilter, EmbeddingRepo, SqlxEmbeddingRepo, StillEmbedding, ThumbnailCursor,
+};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use face_sighting::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
@@ -114,6 +118,8 @@ pub use chunk::MockChunkRepo;
 pub use data_key::MockDataKeyRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use detection::MockDetectionRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use embedding::MockEmbeddingRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use face::MockFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -209,6 +215,8 @@ pub struct Repositories {
     pub replication: Arc<dyn ReplicationRepo>,
     /// Still frames (adr/0065).
     pub stills: Arc<dyn StillRepo>,
+    /// CLIP embeddings of the thumbnails (adr/0081).
+    pub embeddings: Arc<dyn EmbeddingRepo>,
     /// The motion-activity series (adr/0070).
     pub activity: Arc<dyn ActivityRepo>,
 }
@@ -261,6 +269,7 @@ impl Repositories {
             stores: Arc::new(SqlxStoreIdentityRepo::new(pool.clone())),
             replication: Arc::new(SqlxReplicationRepo::new(pool.clone())),
             stills: Arc::new(SqlxStillRepo::new(pool.clone())),
+            embeddings: Arc::new(SqlxEmbeddingRepo::new(pool.clone())),
             activity: Arc::new(SqlxActivityRepo::new(pool)),
         }
     }

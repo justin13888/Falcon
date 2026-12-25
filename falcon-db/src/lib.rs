@@ -37,6 +37,9 @@ pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSetti
 pub use repositories::{ChunkWriter, OpenChunk};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use repositories::{
+    EmbeddingFilter, EmbeddingRepo, SqlxEmbeddingRepo, StillEmbedding, ThumbnailCursor,
+};
+pub use repositories::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
 };
 pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
@@ -62,6 +65,8 @@ pub use repositories::MockActivityRepo;
 pub use repositories::MockCameraGroupRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::MockCameraLeaseRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockEmbeddingRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::MockHoldRepo;
 #[cfg(any(test, feature = "mocks"))]
