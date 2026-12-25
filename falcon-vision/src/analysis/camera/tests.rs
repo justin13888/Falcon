@@ -4,11 +4,12 @@ mod activity;
 mod stills;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
-    ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats,
+    ActivityBucketRow, AudioEventRow, BroadcastEventBus, CameraSnapshot, CameraStats, Clock,
     DetectionEventRow, DetectionSink, EventBus, EventPayload, FaceEnrollment, FaceEnrollmentId,
     FaceGallery, FaceIdentity, FaceIdentityId, FaceLabel, FaceMatchRow, FaceSightingRow, PortError,
     ReviewItemId, ReviewSeverity, ReviewSink, StillStore, WallClock,
@@ -1440,10 +1441,29 @@ impl metrics::Recorder for SeriesRecorder {
     }
 }
 
+/// The wall clock until it is broken, and a panic in whoever reads it after.
+#[derive(Default)]
+struct BreakableClock {
+    broken: AtomicBool,
+}
+
+#[async_trait]
+impl Clock for BreakableClock {
+    fn now(&self) -> Timestamp {
+        assert!(!self.broken.load(Ordering::Relaxed), "the clock is broken");
+        Timestamp::now()
+    }
+    async fn sleep(&self, dur: Duration) {
+        tokio::time::sleep(dur).await;
+    }
+}
+
 /// A camera at 50 fps whose device always reports motion, so every sampled
 /// frame is inferred: at 16 fps, or as few as 2 while results are over
 /// 200 ms late.
 struct LiveCamera {
+    camera: CameraId,
+    clock: Arc<BreakableClock>,
     detector: Arc<SlowDetector>,
     signal: Arc<HealthSignal>,
     meter: Arc<CameraMeter>,
@@ -1459,13 +1479,28 @@ struct LiveCamera {
 
 impl LiveCamera {
     fn start(metrics: Arc<SeriesRecorder>, delay: Duration) -> Self {
+        let camera = CameraId::new();
+        Self::analyse(camera, CameraStats::new().track(camera), metrics, delay)
+    }
+
+    /// Another analyzer of this camera, with a detector that is not slow.
+    fn replacement(&self) -> Self {
+        let (meter, metrics) = (self.meter.clone(), self.metrics.clone());
+        Self::analyse(self.camera, meter, metrics, Duration::ZERO)
+    }
+
+    fn analyse(
+        camera: CameraId,
+        meter: Arc<CameraMeter>,
+        metrics: Arc<SeriesRecorder>,
+        delay: Duration,
+    ) -> Self {
+        let clock = Arc::new(BreakableClock::default());
         let detector = Arc::new(SlowDetector::default());
         *detector.delay.lock() = delay;
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
         let sink = Arc::new(MemorySink::default());
-        let camera = CameraId::new();
         let health = HealthRegistry::new(bus.clone());
-        let meter = CameraStats::new().track(camera);
         let config = CameraAnalyzerConfig {
             analysis_fps: 16.0,
             shedding: SheddingConfig {
@@ -1499,7 +1534,7 @@ impl LiveCamera {
                 reviews: sink,
                 gallery: Arc::new(OnePersonGallery),
                 event_bus: bus,
-                clock: WallClock::shared(),
+                clock: clock.clone(),
                 cursors: None,
                 deferred: None,
                 stills: None,
@@ -1511,6 +1546,8 @@ impl LiveCamera {
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
         Self {
+            camera,
+            clock,
             detector,
             signal: health.component(format!("cv:camera:{camera}")),
             meter,
@@ -1565,6 +1602,20 @@ impl LiveCamera {
     async fn stop(&mut self) {
         self.cancel.cancel();
         (&mut self.analyzer).await.unwrap();
+    }
+
+    /// Make the analyzer panic, and wait until it has unwound.
+    async fn crash(&mut self) {
+        self.clock.broken.store(true, Ordering::Relaxed);
+        let ended = (&mut self.analyzer).await.unwrap_err();
+        assert!(ended.is_panic(), "{ended}");
+    }
+
+    /// The meter and both gauges read as they do while nothing is analysed.
+    fn assert_no_rate(&self) {
+        assert_eq!(self.metered(), None);
+        assert_eq!(self.metrics.rate(), Some(0.0));
+        assert_eq!(self.metrics.steps(), Some(0.0));
     }
 }
 
@@ -1632,6 +1683,52 @@ fn stopping_while_shed_leaves_nothing_behind() {
         assert_eq!(camera.metrics.rate(), Some(0.0));
         assert_eq!(camera.metrics.steps(), Some(0.0));
     });
+}
+
+/// #127: an analyzer that panics while shedding leaves no rate to be read
+/// until supervision has made the next one.
+#[test]
+fn a_panicked_analyzer_leaves_no_rate() {
+    with_live_camera(Duration::from_millis(400), async |mut camera| {
+        camera.stream_until(|c| c.metrics.steps() > Some(0.0)).await;
+        assert!(camera.metered().is_some());
+        camera.crash().await;
+        camera.assert_no_rate();
+    });
+}
+
+/// #127: nor does one whose task is dropped where it stands.
+#[test]
+fn an_aborted_analyzer_leaves_no_rate() {
+    with_live_camera(Duration::from_millis(400), async |mut camera| {
+        camera.stream_until(|c| c.metrics.steps() > Some(0.0)).await;
+        camera.analyzer.abort();
+        assert!((&mut camera.analyzer).await.unwrap_err().is_cancelled());
+        camera.assert_no_rate();
+    });
+}
+
+/// An analyzer that outlived its chain's drain deadline may end, in any way,
+/// after its replacement started: the rate read is still the replacement's.
+#[test]
+fn an_analyzer_that_ends_late_keeps_its_replacements_rate() {
+    for crashes in [false, true] {
+        with_live_camera(Duration::from_millis(400), async |mut old| {
+            old.stream_until(|c| c.metrics.steps() > Some(0.0)).await;
+            let mut new = old.replacement();
+            new.stream_until(|c| c.metered() == Some((16.0, 0))).await;
+            if crashes {
+                old.crash().await;
+            } else {
+                old.stop().await;
+            }
+            assert_eq!(new.metered(), Some((16.0, 0)), "crashes: {crashes}");
+            assert_eq!(new.metrics.rate(), Some(16.0), "crashes: {crashes}");
+            assert_eq!(new.metrics.steps(), Some(0.0), "crashes: {crashes}");
+            new.stop().await;
+            new.assert_no_rate();
+        });
+    }
 }
 
 /// A camera whose stream analysis cannot decode is not analysed, so it has
