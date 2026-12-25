@@ -104,8 +104,10 @@ the owning crate's `examples/`.
 - Shared dependency versions live in `[workspace.dependencies]`; a member
   crate takes one with `workspace = true` only when it actually consumes it.
 - A module becomes a directory once it holds two independently-changing
-  concerns or exceeds ~400 lines excluding tests; its tests move to a
-  sibling `tests.rs`.
+  concerns or exceeds 400 lines excluding tests; its tests move to a
+  sibling `tests.rs`. `falcon-server/tests/module_bound.rs` fails on a
+  module over the bound that its `EXCEPTIONS` list does not name with a
+  reason (`adr/0084`).
 - New dependencies are argued against
   [philosophy](docs/philosophy.md) T2 in the PR: what hard domain it
   covers, and why plain code will not do.
