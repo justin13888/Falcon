@@ -340,7 +340,7 @@ export class FakeApi {
   identities: Schemas["FaceIdentity"][] = [
     { id: id(40), name: "Carol", created_at: ago(9e5), updated_at: ago(9e5) },
   ];
-  detections: Schemas["Detection"][] = [
+  detections: Schemas["DetectionEvent"][] = [
     {
       id: id(80),
       camera_id: FRONT,

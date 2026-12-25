@@ -121,7 +121,7 @@ test("live: a licence plate is shown with its text, one just read too", async ({
     occurred_at: new Date().toISOString(),
     label: "license_plate",
     confidence: 0.97,
-    bbox: [0, 0, 1, 1] as [number, number, number, number],
+    bbox: [0, 0, 1, 1],
   };
   api.detections.unshift({ ...read, plate: "XY34ZZZ" });
   api.emit({ kind: "detection", ...read });
