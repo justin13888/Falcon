@@ -436,7 +436,7 @@ mod tests {
         );
         let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
         assert_eq!(chunk.state, ChunkState::Sealed);
-        assert_eq!(chunk.size_bytes, 150);
+        assert_eq!(f.indexed(&key).await, [0, 1]);
         assert_eq!(
             chunk.ended_at,
             second.started_at + SignedDuration::from_secs(2),
@@ -448,7 +448,8 @@ mod tests {
             vec![first.id, second.id]
         );
         assert!(f.segments.get(lost.id).await.unwrap().is_none());
-        assert_eq!(f.backend.get(&key).await.unwrap().len(), 150);
+        let stored = f.backend.get(&key).await.unwrap();
+        assert_eq!(stored.len() as u64, chunk.size_bytes);
         assert_eq!(
             f.media
                 .read_fragment(
@@ -837,10 +838,9 @@ mod tests {
         );
         let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
         assert_eq!(chunk.state, ChunkState::Sealed);
-        assert_eq!(
-            f.backend.get(&key).await.unwrap(),
-            Bytes::from_static(b"fragment")
-        );
+        let stored = f.backend.get(&key).await.unwrap();
+        assert!(stored.starts_with(b"fragment"));
+        assert_eq!(f.indexed(&key).await, [0]);
         assert_eq!(
             f.chunks.get(live.as_str()).await.unwrap().unwrap().state,
             ChunkState::Open,

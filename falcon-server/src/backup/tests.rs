@@ -876,6 +876,9 @@ async fn deleted_footage_stays_deleted_where_anything_knows_of_it() {
 
     // Both deletions reach the replica, then the server is lost again.
     let server = Server::start(&cfg).await;
+    server.record().await;
+    let due = Timestamp::now() + Duration::from_secs(7200);
+    server.snapshot_at(due).await;
     let late = server.record().await;
     let kept = server.record().await;
     server.replicate_and_stop().await;
@@ -982,6 +985,8 @@ async fn an_altered_index_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installation(dir.path());
     let server = Server::start(&cfg).await;
+    // The day's data key is made with its first footage.
+    server.record().await;
     server.snapshot().await;
     let late = server.record().await;
     server.replicate_and_stop().await;
@@ -1009,6 +1014,7 @@ async fn added_footage_is_owed_to_the_other_replicas() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = installation(dir.path());
     let server = Server::start(&cfg).await;
+    server.record().await;
     server.snapshot().await;
     let late = server.record().await;
     server.replicate_and_stop().await;
