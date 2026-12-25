@@ -153,8 +153,8 @@ impl CameraAnalyzer {
         cancel: CancellationToken,
     ) {
         let mut state = State::new(&self);
+        state.rate.report(Some(state.shedder.rate()));
         // An analyzer this one replaces may have died with its rate lowered.
-        self.report_rate(Some(state.shedder.rate()));
         self.recover_rate("analyzer started at the configured rate");
         let mut review_tick = tokio::time::interval(REVIEW_TICK);
         review_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -191,7 +191,7 @@ impl CameraAnalyzer {
             }
             self.adjust_rate(&mut state);
         }
-        self.report_rate(None);
+        state.rate.report(None);
         self.recover_rate("analyzer stopped");
         // Stopping ends the open review item where its last object was seen.
         let closed = state.review.close();
@@ -221,14 +221,14 @@ impl CameraAnalyzer {
                         unit.codec
                     ),
                 );
-                self.report_rate(None);
+                state.rate.report(None);
             }
             return;
         }
         if std::mem::take(&mut state.codec_excluded) {
             self.health
                 .recover_cause(CAUSE_CODEC, "analysis stream is H.264 again");
-            self.report_rate(Some(state.shedder.rate()));
+            state.rate.report(Some(state.shedder.rate()));
         }
         let plan = self.config.motion.plan();
         if !state.resync.admit(plan, unit.keyframe) {

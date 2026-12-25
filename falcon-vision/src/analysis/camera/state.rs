@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::CameraAnalyzer;
+use super::rate::RateReport;
 use crate::analysis::activity::ActivitySeries;
 use crate::analysis::decode::{FrameSampler, SubstreamDecoder};
 use crate::analysis::device_motion::Resync;
@@ -43,6 +44,7 @@ pub(super) struct State {
     pub(super) decoder: Option<Box<SubstreamDecoder>>,
     pub(super) sampler: FrameSampler,
     pub(super) shedder: RateShedder,
+    pub(super) rate: RateReport,
     pub(super) regions: MotionRegionDetector,
     pub(super) masks: FrameMask,
     pub(super) tracker: Tracker,
@@ -82,6 +84,7 @@ impl State {
                 analyzer.config.analysis_fps,
                 analyzer.config.shedding.clone(),
             ),
+            rate: RateReport::claim(analyzer.camera_id, analyzer.meter.clone()),
             regions: MotionRegionDetector::new(regions),
             masks: FrameMask::new(&analyzer.config.masks),
             tracker: Tracker::new(analyzer.config.tracker.clone()),
