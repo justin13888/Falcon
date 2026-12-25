@@ -93,9 +93,12 @@ function play(
   let failedAt = 0;
   let restarts = 0;
 
-  /** Note where `video` is. One without media reads 0, or where a seek asked it to start. */
+  /**
+   * Note where `video` is. One without media reads where it was asked to start, or 0, which says
+   * nothing: `seek` notes a viewer going to 0 then.
+   */
   function notePosition() {
-    if (video.currentTime > 0) position = video.currentTime;
+    if (video.readyState > 0 || video.currentTime > 0) position = video.currentTime;
   }
 
   function close() {
@@ -178,8 +181,9 @@ function play(
     } else {
       native = true;
       video.src = source.url;
-      if (position > 0) video.currentTime = position;
     }
+    // Taken up as the metadata loads, so `video` reads its place from then on.
+    if (position > 0) video.currentTime = position;
     // New media leaves the element paused.
     if (playing) {
       video.play().catch(() => {
@@ -196,7 +200,15 @@ function play(
   void start();
   return {
     seek(offset) {
+      const before = position;
+      position = offset;
       video.currentTime = offset;
+      // hls.js moves on to the position it was opened with from anywhere before it.
+      if (hls !== null && video.readyState === 0 && offset < before) {
+        playing = !video.paused;
+        close();
+        void start();
+      }
     },
     stop() {
       stopped = true;
