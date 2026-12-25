@@ -12,7 +12,10 @@ use async_trait::async_trait;
 use falcon_api::{
     DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, PROBLEM_BASE, StorageDisks,
 };
-use falcon_core::{BuildInfo, CameraId, EventId, HoldId, RecordingSettings};
+use falcon_core::{
+    BuildInfo, CameraId, ClockTime, EventId, HoldId, RecordingMode, RecordingSchedule,
+    RecordingSettings, ScheduleWindow, Weekday,
+};
 use falcon_db::{
     Chunk, ChunkState, ChunkTier, DbError, Hold, MockCameraRepo, Role, SystemEventRow,
     SystemEventSeverity,
@@ -420,6 +423,61 @@ async fn growth_is_unknown_once_retention_may_have_cut_the_day_short() {
     h.client.assert_conformance();
 }
 
+/// Keep forever what `mode` keeps, or `window` in its place on Mondays.
+async fn record(h: &Harness, camera: CameraId, mode: RecordingMode, window: Option<RecordingMode>) {
+    let windows = window.map(|mode| ScheduleWindow {
+        days: vec![Weekday::Monday],
+        start: ClockTime::from_minutes(0).unwrap(),
+        end: ClockTime::END_OF_DAY,
+        mode,
+    });
+    let settings = RecordingSettings {
+        mode,
+        schedule: RecordingSchedule {
+            windows: windows.into_iter().collect(),
+            ..RecordingSchedule::default()
+        },
+        quota_bytes: 1_000_000,
+        ..RecordingSettings::keep_forever()
+    };
+    let cameras = &h.infra.repos.cameras;
+    cameras.set_recording(camera, Some(settings)).await.unwrap();
+}
+
+/// The quota and eviction take events last, so old events with nothing
+/// continuous beside them may be all that is left of a day: its growth is
+/// unknown, unless the camera keeps events only (adr/0086).
+#[tokio::test]
+async fn growth_is_unknown_once_only_events_remain() {
+    use RecordingMode::{Continuous, Events, Motion};
+    let h = Harness::new().await;
+    let cases = [
+        ("a-continuous", Continuous, None, None),
+        ("b-motion", Motion, None, None),
+        ("c-events", Events, None, Some(50.0)),
+        ("d-events-but-mondays", Events, Some(Motion), None),
+        ("e-continuous-but-mondays", Continuous, Some(Events), None),
+        ("f-events-throughout", Events, Some(Events), Some(50.0)),
+    ];
+    for (name, mode, window, _) in cases {
+        let camera = old_camera(&h, name, 0).await;
+        record(&h, camera, mode, window).await;
+        footage(&h, camera, ChunkTier::Event, 100, 50).await;
+        footage(&h, camera, ChunkTier::Event, 5, 50).await;
+    }
+
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    for (i, (name, _, _, growth)) in cases.into_iter().enumerate() {
+        let camera = &health["cameras"][i];
+        assert_eq!(camera["name"], name);
+        assert_eq!(camera["bytes_per_day"].as_f64(), growth, "{name}");
+        let known = growth.is_some();
+        let outcome = if known { "stable" } else { "unknown" };
+        assert_eq!(camera["quota_forecast"]["outcome"], outcome, "{name}");
+    }
+    h.client.assert_conformance();
+}
+
 /// Hold what `camera` recorded around `hours` ago.
 async fn hold(h: &Harness, camera: CameraId, hours: i64) {
     let at = Timestamp::now() - SignedDuration::from_hours(hours);
@@ -488,16 +546,33 @@ async fn held_footage_is_no_evidence_of_growth() {
     footage(&h, trimmed, Continuous, 100, 50).await;
     footage(&h, trimmed, Continuous, 5, 50).await;
     hold(&h, trimmed, 100).await;
-    // Nothing continuous is recorded any more; the events are.
+    // Nothing continuous is kept any more; the events are.
     let events = old_camera(&h, "b-events", 1_000_000).await;
+    record(&h, events, RecordingMode::Events, None).await;
     footage(&h, events, Continuous, 200, 50).await;
     hold(&h, events, 200).await;
     footage(&h, events, Event, 100, 50).await;
     footage(&h, events, Event, 5, 50).await;
+    // Continuous footage is recorded, and all but the held chunk deleted.
+    let wiped = old_camera(&h, "c-wiped", 1_000_000).await;
+    footage(&h, wiped, Continuous, 200, 50).await;
+    hold(&h, wiped, 200).await;
+    footage(&h, wiped, Event, 100, 50).await;
+    // A held event alone reads as no footage does.
+    let clip = old_camera(&h, "d-clip", 1_000_000).await;
+    footage(&h, clip, Event, 100, 50).await;
+    hold(&h, clip, 100).await;
 
     let health = read(&h, "/api/system/storage-health", ADMIN).await;
-    assert!(health["cameras"][0]["bytes_per_day"].is_null());
-    assert_eq!(health["cameras"][1]["bytes_per_day"].as_f64(), Some(50.0));
+    for (camera, growth) in [(0, None), (1, Some(50.0)), (2, None), (3, Some(0.0))] {
+        let camera = &health["cameras"][camera];
+        assert_eq!(
+            camera["bytes_per_day"].as_f64(),
+            growth,
+            "{}",
+            camera["name"]
+        );
+    }
 }
 
 /// Retention skips a camera whose recording settings it cannot read, so its
@@ -547,6 +622,16 @@ async fn unreadable_recording_settings_keep_all_footage() {
     let growth = camera["bytes_per_day"].as_f64().unwrap();
     assert!((growth / expected - 1.0).abs() < 1e-6, "{growth}");
     assert_eq!(health["disk_forecast"]["outcome"], "fills");
+
+    // Eviction spares no camera for its settings, and takes events last:
+    // old events do not vouch for what was beside them.
+    let evicted = old_camera(&h, "evicted", 1).await;
+    *rows.lock().unwrap() = h.infra.repos.cameras.list(10, 0).await.unwrap();
+    footage(&h, evicted, ChunkTier::Event, 100, 50).await;
+    footage(&h, evicted, ChunkTier::Pending, 5, 50).await;
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    assert_eq!(health["cameras"][1]["name"], "evicted");
+    assert!(health["cameras"][1]["bytes_per_day"].is_null());
     h.client.assert_conformance();
 }
 

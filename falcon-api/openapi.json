@@ -38988,7 +38988,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Footage kept a day, measured over the last one. Null until the\ncamera has about two hours of history, and where the footage still\nheld does not reach back over that day: deleting it, for the quota\nor for disk space, may have taken part of what was recorded."
+            "description": "Footage kept a day, measured over the last one. Null until the\ncamera has about two hours of history, and where the footage still\nheld does not reach back over that day: deleting it, for the quota\nor for disk space, may have taken part of what was recorded. Null\ntoo where only event footage is left of a camera that also keeps\nother footage, which is deleted first."
           },
           "quota_forecast": {
             "anyOf": [
