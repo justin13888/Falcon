@@ -127,6 +127,52 @@ where
         .push_bind(i64::from(limit));
 }
 
+/// The query of [`EmbeddingRepo::list`].
+fn push_list<DB>(
+    q: &mut QueryBuilder<DB>,
+    model: &str,
+    filter: &EmbeddingFilter,
+    after: Option<ThumbnailCursor>,
+    limit: u32,
+) where
+    DB: Database,
+    String: for<'t> Encode<'t, DB> + Type<DB>,
+    SqlTimestamp: for<'t> Encode<'t, DB> + Type<DB>,
+    i64: for<'t> Encode<'t, DB> + Type<DB>,
+{
+    q.push(
+        "SELECT s.id, s.camera_id, s.started_at, e.embedding
+         FROM stills s JOIN still_embeddings e ON e.still_id = s.id
+         WHERE s.kind = 'thumbnail' AND e.embedding IS NOT NULL AND e.model = ",
+    )
+    .push_bind(model.to_owned());
+    match filter.cameras.as_deref() {
+        None => {}
+        Some([]) => {
+            q.push(" AND 1 = 0");
+        }
+        Some(cameras) => {
+            // COALESCE keeps the planner off the index on camera_id, from
+            // which it would sort every thumbnail anew for each page.
+            q.push(" AND COALESCE(s.camera_id, '') IN (");
+            let mut list = q.separated(", ");
+            for camera in cameras {
+                list.push_bind(camera.to_string());
+            }
+            q.push(")");
+        }
+    }
+    if let Some(since) = filter.since {
+        q.push(" AND s.started_at >= ")
+            .push_bind(SqlTimestamp(since));
+    }
+    if let Some(until) = filter.until {
+        q.push(" AND s.started_at < ")
+            .push_bind(SqlTimestamp(until));
+    }
+    push_page(q, after, limit);
+}
+
 #[async_trait]
 impl EmbeddingRepo for SqlxEmbeddingRepo {
     #[instrument(skip(self))]
@@ -184,24 +230,8 @@ impl EmbeddingRepo for SqlxEmbeddingRepo {
         limit: u32,
     ) -> Result<Vec<StillEmbedding>, DbError> {
         on_pool!(self.pool, |p| {
-            let mut q = QueryBuilder::new(
-                "SELECT s.id, s.camera_id, s.started_at, e.embedding
-                 FROM stills s JOIN still_embeddings e ON e.still_id = s.id
-                 WHERE s.kind = 'thumbnail' AND e.embedding IS NOT NULL AND e.model = ",
-            );
-            q.push_bind(model.to_owned());
-            if let Some(cameras) = &filter.cameras {
-                super::push_camera_set(&mut q, cameras);
-            }
-            if let Some(since) = filter.since {
-                q.push(" AND s.started_at >= ")
-                    .push_bind(SqlTimestamp(since));
-            }
-            if let Some(until) = filter.until {
-                q.push(" AND s.started_at < ")
-                    .push_bind(SqlTimestamp(until));
-            }
-            push_page(&mut q, after, limit);
+            let mut q = QueryBuilder::new("");
+            push_list(&mut q, model, filter, after, limit);
             q.build()
                 .fetch_all(p)
                 .await?
@@ -377,5 +407,33 @@ mod tests {
         .unwrap());
         assert_eq!(count, 0);
         assert!(!repo.put(row.id, MODEL, Some(vec![1])).await.unwrap());
+    }
+
+    /// Each page is read off the index, whatever the filter, so a search
+    /// costs one walk and not a sort of everything per page.
+    #[tokio::test]
+    async fn a_page_is_never_sorted() {
+        let db = crate::testing::TestDb::sqlite().await;
+        let after = ThumbnailCursor {
+            started_at: at(0),
+            id: StillId::new(),
+        };
+        for cameras in [None, Some(vec![CameraId::new(), CameraId::new()])] {
+            let filter = EmbeddingFilter {
+                cameras,
+                since: Some(at(-60)),
+                until: Some(at(60)),
+            };
+            let mut q = QueryBuilder::<sqlx::Sqlite>::new("EXPLAIN QUERY PLAN ");
+            push_list(&mut q, MODEL, &filter, Some(after), 10);
+            let rows = q.build().fetch_all(db.pool.sqlite()).await.unwrap();
+            let plan: Vec<String> = rows
+                .iter()
+                .map(|row| sqlx::Row::get(row, "detail"))
+                .collect();
+            let plan = plan.join("; ");
+            assert!(plan.contains("idx_stills_thumbnail_time"), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
     }
 }
