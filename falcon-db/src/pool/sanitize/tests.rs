@@ -17,6 +17,22 @@ fn sanitized_urls_hold_no_password() {
         ),
         ("postgres://db/falcon", "postgres://db/falcon"),
         (
+            "postgresql://falcon:s3%2Fcret@db.lan:5432/falcon?sslmode=require",
+            "postgresql://falcon@db.lan:5432/falcon",
+        ),
+        (
+            "postgres://falcon:s3cret@[fd00::1]:5432/falcon",
+            "postgres://falcon@[fd00::1]:5432/falcon",
+        ),
+        (
+            "postgres:///falcon?host=/run/postgresql&password=s3cret",
+            "postgres:///falcon",
+        ),
+        (
+            "postgres://falcon:s3cret@%2Frun%2Fpostgresql/falcon",
+            "postgres://falcon@%2Frun%2Fpostgresql/falcon",
+        ),
+        (
             "postgres://user:p@ss:w@rd@db/falcon",
             "postgres://user@db/falcon",
         ),
@@ -27,6 +43,7 @@ fn sanitized_urls_hold_no_password() {
         ("sqlite::memory:", "sqlite::memory:"),
         ("sqlite::memory:?cache=shared", "sqlite::memory:"),
         ("data/falcon.sqlite", "data/falcon.sqlite"),
+        ("data/falcon.sqlite?mode=rwc", "data/falcon.sqlite"),
     ] {
         assert_eq!(sanitize_url(url), shown, "{url}");
     }
@@ -57,7 +74,12 @@ fn sanitized_key_value_strings_hold_no_password() {
             "host=db user=falcon",
         ),
         ("host=db password=s3?cret", "host=db"),
+        ("host=db password=s3://cret@home", "host=db"),
         ("host=db user=falcon", "host=db user=falcon"),
+        (
+            "host=::1 port=5432 sslrootcert=/etc/ca.pem application_name='Falcon NVR'",
+            "host=::1 port=5432 sslrootcert=/etc/ca.pem application_name='Falcon NVR'",
+        ),
     ] {
         let sanitized = sanitize_url(dsn);
         assert_eq!(sanitized, shown, "{dsn}");
@@ -71,10 +93,6 @@ fn sanitized_key_value_strings_hold_no_password() {
 fn a_scheme_separator_in_a_value_does_not_expose_the_password() {
     for (dsn, shown) in [
         (
-            "host=db password=s3cret application_name=a://b",
-            "host=db application_name=a://b",
-        ),
-        (
             "host=db password=s3://cret user=falcon",
             "host=db user=falcon",
         ),
@@ -83,10 +101,12 @@ fn a_scheme_separator_in_a_value_does_not_expose_the_password() {
             "host=db user=falcon",
         ),
         ("password=s3://cret", ""),
+        // A value that may itself be a URL is not shown.
         (
-            "application_name = a://b password = s3cret",
-            "application_name = a://b",
+            "host=db password=s3cret application_name=a://b",
+            "<redacted>",
         ),
+        ("application_name = a://b password = s3cret", "<redacted>"),
     ] {
         assert_eq!(sanitize_url(dsn), shown, "{dsn}");
     }
@@ -125,9 +145,10 @@ fn a_scheme_that_does_not_start_with_a_letter_is_redacted_whole() {
 
 /// Credentials of a URL embedded in something that is not itself a URL (a
 /// pasted environment assignment, a quoted or indented URL) cannot be told
-/// apart from the text around them, so nothing of the string is shown.
+/// apart from the text around them, so nothing of the string is shown,
+/// whether or not an `@` follows them.
 #[test]
-fn an_embedded_url_with_userinfo_is_redacted_whole() {
+fn an_embedded_url_is_redacted_whole() {
     for text in [
         "DATABASE_URL=postgres://user:s3cret@host/falcon",
         "DATABASE_URL=postgres://user:s3 cret@host/falcon",
@@ -136,8 +157,15 @@ fn an_embedded_url_with_userinfo_is_redacted_whole() {
         "\"postgres://user:s3cret@host/falcon\"",
         " postgres://user:s3cret@host/falcon",
         "://user:s3cret@host",
-        "host=db password=s3://cret@home",
         "password=s3cret dbname=postgres://user:s3cret@host",
+        "DATABASE_URL=postgres://user:s3cret",
+        "url=postgres://user:s3cret",
+        "\"postgres://user:s3cret\"",
+        "'postgres://user:s3cret/falcon'",
+        " postgres://user:s3cret",
+        "dbname=postgres://user:s3cret",
+        "jdbc:postgresql://user:s3cret",
+        "sqlite:postgres://user:s3cret",
     ] {
         assert_eq!(sanitize_url(text), "<redacted>", "{text}");
     }
@@ -171,8 +199,8 @@ fn a_password_without_a_clear_extent_is_redacted_whole() {
         "host='db password=s3cret",
         "host=db password=s3 cret",
         "host=db password='s3'cret' user=falcon",
-        "postgres://db/falcon password=s3 cret",
-        "postgres://db/falcon user= password=s3cret",
+        "host=db password=s3 cret=x",
+        "host=db pass=s3cret",
     ] {
         assert_eq!(sanitize_url(text), "<redacted>", "{text}");
     }
@@ -200,6 +228,11 @@ fn a_url_with_an_at_sign_after_its_authority_is_redacted_whole() {
 fn a_url_whose_port_is_not_a_port_is_redacted_whole() {
     for url in [
         "postgres://user:s3cret",
+        "postgres://user:/s3cret",
+        "postgres://user:?s3cret",
+        "postgres://user: s3cret",
+        "postgres://user:5432 s3cret",
+        "postgres://[::1]:/s3cret",
         "postgres://user:s3cret/falcon",
         "postgres://user:s3cret:5432/falcon",
         "postgres://user:s3cret?sslmode=require",
@@ -216,56 +249,111 @@ fn a_url_whose_port_is_not_a_port_is_redacted_whole() {
     }
 }
 
-/// A port, an IPv6 host and a SQLite path hold a `:` that starts no password,
-/// so the URL is still shown.
+/// A port, an IPv6 host and a file under a SQLite directory hold a `:` that
+/// starts no password, so the URL is still shown.
 #[test]
 fn a_colon_that_starts_no_password_is_shown() {
     for url in [
         "postgres://db:5432/falcon",
-        "postgres://db:/falcon",
         "postgres://[::1]/falcon",
         "postgres://[::1]:5432/falcon",
-        "postgres://db:5432 application_name=a:b",
         "sqlite://:memory:",
-        "sqlite://a:b/falcon.sqlite",
+        "sqlite:///data/a:b.sqlite",
+        "sqlite:///my data/falcon.sqlite",
     ] {
         assert_eq!(sanitize_url(url), url);
     }
 }
 
-/// A pair written after a URL is not part of its host or path: a password
-/// there is dropped as it is from a keyword/value string.
+/// Text after a URL belongs to no form an address takes, so its secrets
+/// cannot be located.
 #[test]
-fn a_password_pair_after_a_url_is_dropped() {
-    for (url, shown) in [
-        (
-            "postgres://db/falcon password=s3cret",
-            "postgres://db/falcon",
-        ),
-        (
-            "postgres://user:s3cret@db/falcon sslpassword = 's3 cret' connect_timeout=5",
-            "postgres://user@db/falcon connect_timeout=5",
-        ),
-        ("postgres://db password=s3/cret", "postgres://db"),
-        ("postgres://db password=s3@cret", "postgres://db"),
-        (
-            "sqlite:///my data/falcon.sqlite",
-            "sqlite:///my data/falcon.sqlite",
-        ),
+fn a_url_followed_by_text_is_redacted_whole() {
+    for url in [
+        "postgres://db/falcon password=s3cret",
+        "postgres://user:s3cret@db/falcon sslpassword = 's3 cret'",
+        "postgres://db password=s3@cret",
+        "postgres://db/falcon s3cret",
+        "sqlite:///data/falcon.sqlite password=s3cret",
+        "sqlite:///data/falcon.sqlite postgres://user:s3cret",
     ] {
-        assert_eq!(sanitize_url(url), shown, "{url}");
+        assert_eq!(sanitize_url(url), "<redacted>", "{url}");
     }
 }
+
+/// A SQLite address names a file, so one that starts like a user and a
+/// password is not taken for a path.
+#[test]
+fn a_sqlite_url_that_looks_like_credentials_is_redacted_whole() {
+    for url in [
+        "sqlite://user:s3cret",
+        "sqlite://user:s3cret@db/falcon",
+        "sqlite://user:s3?cret@db",
+        "sqlite:user:s3cret",
+    ] {
+        assert_eq!(sanitize_url(url), "<redacted>", "{url}");
+    }
+}
+
+/// Malformed addresses, or ones a secret must be cut out of, with `{}` where
+/// the secret stands.
+const SHAPES: &[&str] = &[
+    "{}",
+    "user:{}",
+    "user:{}@db/falcon",
+    "://user:{}",
+    "postgres:user:{}",
+    "postgres:/user:{}",
+    "postgres//user:{}",
+    "postgres://:{}",
+    "postgres://user:{}",
+    "postgres://user:{}/falcon",
+    "postgres://user:{}?sslmode=require",
+    "postgres://user:{}:5432/falcon",
+    "postgres://user:{} connect_timeout=5",
+    "postgres://user:{}@",
+    "postgres://user:{}@db:5432/falcon",
+    "postgres://user {}@db/falcon",
+    "postgres://user={}@db/falcon",
+    "postgres://db:5432:{}",
+    "postgres://[user:{}]",
+    "postgres://[::1]:{}",
+    "postgres://db/falcon {}",
+    "postgres://db/falcon password={}",
+    "postgres://db/falcon?password={}",
+    "mysql://user:{}",
+    "DATABASE_URL=postgres://user:{}",
+    "export DATABASE_URL=postgres://user:{}",
+    "url=postgres://user:{}",
+    "\"postgres://user:{}\"",
+    " postgres://user:{}",
+    "jdbc:postgresql://user:{}",
+    "sqlite:user:{}",
+    "sqlite://user:{}",
+    "sqlite:postgres://user:{}",
+    "sqlite:///data/falcon.sqlite password={}",
+    "password={}",
+    "password={} host=db",
+    "PGPASSWORD={} psql",
+    "password: {}",
+    "host=db password {}",
+    "host=db password='{}",
+    "host=db password='{}' user=falcon",
+    "host=db 'password={}'",
+    "host=db user= password={}",
+    "host=db pass={}",
+    "host=db dbname=postgres://user:{}",
+];
 
 proptest! {
     /// Wherever the password pair sits among pairs whose values may hold
     /// `://`, `@` or `?` or be empty, its value is not shown.
     #[test]
     fn no_key_value_string_shows_its_password(
-        before in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
+        before in prop::collection::vec("(host|user|dbname|port)=[a-z:/@?=]{0,12}", 0..4),
         prefix in "[a-z:/@?=]{0,6}",
         suffix in "[a-z:/@?=]{0,6}",
-        after in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
+        after in prop::collection::vec("(host|user|dbname|port)=[a-z:/@?=]{0,12}", 0..4),
     ) {
         let mut pairs = before;
         pairs.push(format!("password={prefix}S3CRET{suffix}"));
@@ -287,32 +375,39 @@ proptest! {
         prop_assert!(!shown.contains("S3CRET"), "{url} -> {shown}");
     }
 
-    /// A password that is not a port is not shown when the URL has no `@`.
+    /// Whatever the secret starts with, a delimiter or a digit included, and
+    /// whatever follows, no shape shows it. A port before a delimiter
+    /// (`5432/…`) and a leading `@` are left out: they make a well-formed
+    /// URL of another meaning.
     #[test]
-    fn no_url_without_an_at_sign_shows_its_password(
-        password in "[a-z:?#= ]{0,6}S3CRET[a-z0-9:/?#= ]{0,6}",
-        path in "(/falcon)?",
+    fn no_shape_shows_its_secret(
+        shape in prop::sample::select(SHAPES),
+        prefix in "[:/?#&= ]{0,3}[0-9]{0,6}",
+        suffix in "[a-z0-9:/@?#&%=' ]{0,8}",
     ) {
-        let url = format!("postgres://user:x{password}{path}");
-        prop_assert_eq!(sanitize_url(&url), "<redacted>", "{}", url);
+        let text = shape.replace("{}", &format!("{prefix}S3CRET{suffix}"));
+        let shown = sanitize_url(&text);
+        prop_assert!(!shown.contains("S3CRET"), "{text} -> {shown}");
     }
 
-    /// Wherever a password pair sits among the pairs after a URL, and
-    /// whichever password it names, its value is not shown.
+    /// A well-formed PostgreSQL URL loses its password and query, and nothing
+    /// else.
     #[test]
-    fn no_url_shows_the_password_of_a_pair_after_it(
-        before in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
-        key in "(ssl)?password ?= ?",
-        prefix in "[a-z:/@?=]{0,6}",
-        suffix in "[a-z:/@?=]{0,6}",
-        after in prop::collection::vec("[a-z_]{1,8}=[a-z:/@?=]{0,12}", 0..4),
+    fn a_well_formed_url_loses_only_its_password_and_query(
+        user in "[a-z][a-z0-9_.-]{0,8}",
+        password in "(:([a-zA-Z0-9._~!$-]|%[0-9A-F]{2}){0,12})?",
+        host in "([a-z][a-z0-9.-]{0,8}|[0-9]{1,3}(\\.[0-9]{1,3}){3}|\\[fd00::[0-9a-f]{1,4}\\])",
+        port in prop::option::of(any::<u16>()),
+        database in "(/[a-z0-9_-]{0,8})?",
+        query in "(\\?[a-z]{1,8}=[a-z0-9]{0,8})?",
     ) {
-        let mut words = vec!["postgres://db/falcon".to_owned()];
-        words.extend(before);
-        words.push(format!("{key}{prefix}S3CRET{suffix}"));
-        words.extend(after);
-        let url = words.join(" ");
-        let shown = sanitize_url(&url);
-        prop_assert!(!shown.contains("S3CRET"), "{url} -> {shown}");
+        let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+        let url = format!("postgres://{user}{password}@{host}{port}{database}{query}");
+        prop_assert_eq!(
+            sanitize_url(&url),
+            format!("postgres://{user}@{host}{port}{database}"),
+            "{}",
+            url
+        );
     }
 }
