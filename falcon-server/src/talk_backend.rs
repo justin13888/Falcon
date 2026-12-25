@@ -11,7 +11,7 @@ use falcon_db::CameraRecord;
 use falcon_ingest::{Speaker, TalkbackError};
 use falcon_storage::CredentialSealer;
 use parking_lot::Mutex;
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::reconciler::camera_config;
 
@@ -61,7 +61,10 @@ impl Talkback for CameraTalkback {
         // How it records says nothing about how to talk to it.
         let config = camera_config(camera, None, &self.credentials)
             .await
-            .map_err(TalkError::Unsupported)?;
+            .map_err(|e| {
+                error!(%camera_id, error = %e, "the stored camera cannot be talked to");
+                TalkError::Internal
+            })?;
         match Speaker::open(&config, &self.ingest, turn).await {
             Ok(speaker) => Ok(Box::new(CameraTalker { camera_id, speaker })),
             Err(TalkbackError::Unsupported(why)) => Err(TalkError::Unsupported(why.to_owned())),
@@ -191,11 +194,7 @@ mod tests {
         let another = testkit::credential_sealer(Some([8; 32]));
         record.credentials_sealed = Some(sealed(&another, &record).await);
         let (talkback, _) = talkback();
-        let refused = refusal(&talkback, &record).await;
-        assert!(
-            !matches!(refused, None | Some(TalkError::Unsupported(_))),
-            "{refused:?}"
-        );
+        assert_eq!(refusal(&talkback, &record).await, Some(TalkError::Internal));
     }
 
     #[tokio::test]

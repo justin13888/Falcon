@@ -301,6 +301,7 @@ stored; who spoke, and when, is in the audit log as `camera.talk`.
 | 400 | not a WAV file of that format, empty, or too long |
 | 409 | somebody else is talking to the camera, or it is still ending their session. Nothing is queued |
 | 422 | `talkback_enabled` is off, or the camera has no backchannel that takes G.711 |
+| 500 | the server cannot use the camera as stored, for example because the master key does not open its credentials. The log says why |
 | 503 | the camera did not answer or refused the session, or ended it before the audio did |
 
 With several servers on one database each knows only its own talker; a

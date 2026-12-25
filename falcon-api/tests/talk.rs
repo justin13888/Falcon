@@ -169,6 +169,7 @@ async fn a_failure_says_why() {
         (Some(TalkError::Busy), None, 409, 0),
         (Some(TalkError::Unsupported("mute".into())), None, 422, 0),
         (Some(TalkError::Unreachable), None, 503, 0),
+        (Some(TalkError::Internal), None, 500, 0),
         (None, Some(TalkError::Interrupted), 503, 1),
     ] {
         let why = refuse.clone().or(fail.clone()).unwrap().to_string();

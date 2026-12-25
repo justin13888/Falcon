@@ -73,6 +73,7 @@ impl From<TalkError> for ApiError {
             TalkError::Busy => Self::Conflict(e.to_string()),
             TalkError::Unsupported(_) => Self::Unprocessable(e.to_string()),
             TalkError::Unreachable | TalkError::Interrupted => Self::Unavailable(e.to_string()),
+            TalkError::Internal => Self::Internal,
         }
     }
 }

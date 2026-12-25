@@ -139,6 +139,10 @@ pub enum TalkError {
     Unreachable,
     #[error("the audio ended before all of it was played")]
     Interrupted,
+    /// Falcon could not make out how to reach the camera from what it has
+    /// stored. The cause is logged where it is found and not told.
+    #[error("internal error")]
+    Internal,
 }
 
 /// A camera's speaker, taken until this is dropped.
