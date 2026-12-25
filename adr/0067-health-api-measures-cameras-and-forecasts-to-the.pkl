@@ -7,7 +7,7 @@ date = "2026-12-23"
 supersedes = 60
 context {
   "Record 60 settles the camera and storage health reads; this record restates it whole and moves the disk forecast's limit (#74)."
-  "Record 60 forecasts to `storage.disk_min_free_bytes`. Record 65 has eviction keep an hour of recording free, usually more than that, so the point is rarely reached: a full disk would read as an hour from full for as long as eviction holds it there."
+  "Record 60 forecasts to `storage.disk_min_free_bytes`. Record 66 has eviction keep an hour of recording free, usually more than that, so the point is rarely reached: a full disk would read as an hour from full for as long as eviction holds it there."
   "The dashboard needs each camera's bitrate, frame rate, gaps, decoder lag and inference latency, and the store's disk usage and quota forecast (#49)."
   "Prometheus metrics exist only on the ops listener (record 17), are mostly counters a client would have to difference, and several carry no camera label."
   "Retention tiers, day windows, per-camera quotas and disk-pressure eviction (record 66) all bound how far footage grows."
