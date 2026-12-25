@@ -63,7 +63,6 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
-    "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
     "MIT-0",
@@ -80,8 +79,7 @@ confidence-threshold = 0.9
 ignore = true
 
 [bans]
-# Duplicate versions are a hygiene signal, not a defect: the dependency
-# upgrade issue owns them.
+# Duplicate versions are a hygiene signal, not a defect.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true

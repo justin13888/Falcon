@@ -1,8 +1,8 @@
 # Falcon
 
 A modern, open surveillance server: it ingests camera video over RTSP,
-records it as encrypted, redundantly stored fMP4 segments, runs
-object/face detection on keyframes, and exposes everything — live HLS,
+records it as encrypted, redundantly stored fMP4 segments, detects motion,
+objects and faces in it on the CPU, and exposes everything — live HLS,
 recordings, detection events, face identities — through an HTTP API in a
 single binary.
 
@@ -92,12 +92,12 @@ Decisions and their reasons are the records in [`adr/`](adr/).
 ## Development
 
 mise is the task interface; `mise run check` is the pre-handoff gate
-(format, lint, tests, docs). The underlying commands:
+(format, lint, tests, docs, the web app). The main commands beneath it:
 
 ```bash
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets   # hygiene lints stay at warn; correctness lints deny (workspace policy)
-cargo test --workspace
+cargo nextest run --workspace            # needs Docker or Podman for the PostgreSQL tests
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and

@@ -1,4 +1,3 @@
-TODO.md
 .vscode/
 .idea/
 
@@ -11,8 +10,8 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 
-# Vendored ML model artefacts (downloaded by deploy scripts; committed via LFS only)
-models/*.onnx
+# Models fetched by `falcon models fetch` (adr/0055), never committed
+/models/
 
 # Local config overrides
 falcon.local.toml
