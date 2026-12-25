@@ -1,6 +1,6 @@
 //! Cameras: their whole configuration (adr/0046) and lifecycle state.
 
-mod overrides;
+mod json_columns;
 mod rows;
 mod store;
 

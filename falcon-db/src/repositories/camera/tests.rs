@@ -13,9 +13,9 @@ contract_tests!(
     update_returns_not_found_for_unknown_id,
     set_state_returns_not_found_for_unknown_id,
     duplicate_id_is_a_conflict,
-    zone_override_round_trips_and_clears,
-    mask_override_round_trips_independently_of_zones,
-    recording_override_round_trips_and_clears,
+    zones_round_trip_and_clear,
+    masks_round_trip_independently_of_zones,
+    recording_settings_round_trip_and_clear,
     zone_ops_on_unknown_camera_are_not_found,
     corrupt_zones_json_is_invalid_row,
     delete_removes_row,
@@ -320,16 +320,16 @@ async fn duplicate_id_is_a_conflict(pool: Pool) {
     ));
 }
 
-/// The zone override round-trips — NULL (config-managed) by default, `Some`
-/// after `set_zones`, and NULL again after clearing.
-async fn zone_override_round_trips_and_clears(pool: Pool) {
+/// Zones round-trip: NULL (none) by default, `Some` after `set_zones`, and
+/// NULL again after clearing.
+async fn zones_round_trip_and_clear(pool: Pool) {
     let repo = SqlxCameraRepo::new(pool);
     let cam = make_camera("zoned");
     repo.create(&cam).await.unwrap();
 
     assert!(
         repo.get_zones(cam.id).await.unwrap().is_none(),
-        "a fresh camera has no override (config-managed)"
+        "a fresh camera has no zones"
     );
 
     let zones = vec![ZoneConfig {
@@ -348,8 +348,8 @@ async fn zone_override_round_trips_and_clears(pool: Pool) {
     assert_eq!(got[0].sensitivity, Some(0.03));
     assert_eq!(got, zones, "object filters round-trip through zones_json");
 
-    // An explicit empty override is distinct from NULL: it means "no
-    // zones" (the implicit whole-frame zone), not "config-managed".
+    // The store keeps an empty list apart from NULL, though both mean the
+    // camera has no zones.
     repo.set_zones(cam.id, Some(Vec::new())).await.unwrap();
     assert_eq!(repo.get_zones(cam.id).await.unwrap(), Some(Vec::new()));
 
@@ -357,9 +357,9 @@ async fn zone_override_round_trips_and_clears(pool: Pool) {
     assert!(repo.get_zones(cam.id).await.unwrap().is_none());
 }
 
-/// Migration 0011: the mask override is NULL by default, round-trips,
-/// and is independent of the zone override.
-async fn mask_override_round_trips_independently_of_zones(pool: Pool) {
+/// Migration 0011: the masks are NULL by default, round-trip, and are
+/// independent of the zones.
+async fn masks_round_trip_independently_of_zones(pool: Pool) {
     let repo = SqlxCameraRepo::new(pool);
     let cam = make_camera("masked");
     repo.create(&cam).await.unwrap();
@@ -372,7 +372,7 @@ async fn mask_override_round_trips_independently_of_zones(pool: Pool) {
     assert_eq!(repo.get_masks(cam.id).await.unwrap(), Some(masks));
     assert!(
         repo.get_zones(cam.id).await.unwrap().is_none(),
-        "masks never write the zone override"
+        "writing masks never writes the zones"
     );
     repo.set_masks(cam.id, None).await.unwrap();
     assert!(repo.get_masks(cam.id).await.unwrap().is_none());
@@ -382,10 +382,9 @@ async fn mask_override_round_trips_independently_of_zones(pool: Pool) {
     ));
 }
 
-/// Migration 0015: the recording-settings override is NULL by default,
-/// round-trips whole, clears back to NULL, and leaves the other
-/// overrides alone.
-async fn recording_override_round_trips_and_clears(pool: Pool) {
+/// Migration 0015: the recording settings are NULL by default, round-trip
+/// whole, clear back to NULL, and leave the zones and masks alone.
+async fn recording_settings_round_trip_and_clear(pool: Pool) {
     use falcon_core::{
         ClockTime, RecordingMode, RecordingSchedule, ScheduleWindow, UtcOffset, Weekday,
     };
