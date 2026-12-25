@@ -66,7 +66,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # Dev-only: DebuggingRecorder/Snapshotter for asserting metric emission in
-# unit tests (core/observability.md catalog rows are contract).
+# unit tests.
 metrics-util = "0.20"
 
 # HTTP / REST / Auth
@@ -85,12 +85,11 @@ tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
-# Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
-# docs/server/ops-ui.md).
+# Compile-time embedding of the built web frontend (`falcon-server/ui/dist`).
 include_dir = "0.7"
 url = { version = "2", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-# Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).
+# Trusted-proxy allowlist CIDRs (`server.trusted_proxies`).
 ipnet = "2"
 
 # Client generation (adr/0002): `falcon-client`'s build script generates the
@@ -133,25 +132,23 @@ retina = "0.4"
 h264-reader = "0.9"
 # In-process H.264 decoder. `source` builds the codec (BSD-2-Clause) from
 # vendored C/asm with nasm + cc — no prebuilt Cisco binary, so Cisco's H.264
-# royalty coverage does not attach (cv/pipeline.md D4).
+# royalty coverage does not attach.
 openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
-# Audio decode + resample for sound-event classification (cv/audio.md "PCM
-# extraction"). Both are pure Rust with no C linkage — `unsafe_code =
-# "forbid"` stays intact and no build-system surface is added, so they are
-# clean T2 cases (perceptual audio codecs and windowed-sinc resampling are
-# genuinely hard domains, philosophy.md T2/D1). symphonia decodes AAC-LC
-# (the `aac` feature only — no container demuxers, ingest already delivers
-# raw access units); rubato does the 16 kHz windowed-sinc resample (nearest-
-# sample decimation aliases the narrowband alarm tones classification needs).
+# Audio decode + resample for sound-event classification. Both are pure
+# Rust with no C linkage — `unsafe_code = "forbid"` stays intact and no
+# build-system surface is added — and both cover genuinely hard domains
+# (adr/0031). symphonia decodes AAC-LC (the `aac` feature only — no container
+# demuxers, ingest already delivers raw access units); rubato does the 16 kHz
+# windowed-sinc resample (nearest-sample decimation aliases the narrowband
+# alarm tones classification needs).
 symphonia = { version = "0.6", default-features = false, features = ["aac", "opt-simd"] }
 rubato = { version = "5.1", default-features = false }
 
-# ONVIF SOAP client (stream/onvif.md). All three were already in the
-# dependency graph transitively; promoting them to direct deps adds zero new
-# code to the tree (philosophy.md T2). quick-xml parses SOAP responses (XML
-# is a hard domain: entities, CDATA, namespaces), sha1 is mandated by the
-# WS-UsernameToken PasswordDigest construction (legacy-interop only, not
-# security-critical hashing), and reqwest is the HTTP client three crates
+# ONVIF SOAP client (adr/0031). All three were already in the dependency
+# graph transitively, so naming them adds no new code to the tree. quick-xml
+# parses SOAP responses (XML is a hard domain: entities, CDATA, namespaces),
+# sha1 is mandated by the WS-UsernameToken PasswordDigest construction
+# (legacy-interop only, not security-critical hashing), and reqwest is the HTTP client three crates
 # already use (rustls so https device services work; no new TLS stack).
 quick-xml = "0.42"
 sha1 = "0.11"
@@ -247,7 +244,7 @@ opt-level = 0
 # test/example targets and the stale hashes cargo never collects, `target/`
 # reached 112 GB. Line tables keep the `file:line` that panics, backtraces
 # and test failures actually report, and drop the variable-inspection DWARF
-# that costs the space (deployment.md D8).
+# that costs the space.
 debug = "line-tables-only"
 incremental = true
 
@@ -255,7 +252,7 @@ incremental = true
 # what anyone single-steps. Frame *names* in a backtrace come from the
 # symbol table rather than DWARF, so they survive; only `file:line` within
 # a dependency frame is lost. The `*` glob matches dependencies only —
-# workspace members keep the line tables set above (deployment.md D8).
+# workspace members keep the line tables set above.
 [profile.dev.package."*"]
 debug = false
 

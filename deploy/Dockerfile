@@ -131,7 +131,7 @@ RUN set -eux; \
     test -s /opt/onnxruntime/lib/libonnxruntime_providers_shared.so
 
 # -----------------------------------------------------------------------------
-# 2c) Web app stage (docs/server/ops-ui.md "Build and embedding", adr/0022).
+# 2c) Web app stage (adr/0022).
 #     It takes only the app's own tree, so a change to the Rust sources does
 #     not build it again, nor a change to it the dependencies above. Its
 #     output is the same on every architecture, so BuildKit runs it natively.
@@ -203,7 +203,7 @@ COPY --from=onnxruntime-cpu /opt/onnxruntime/lib/ /usr/local/lib/onnxruntime/
 
 # Log verbosity is NOT set via RUST_LOG: the process reads it only from
 # `observability.log_filter` (default `info,falcon=debug`), overridable as
-# FALCON_OBSERVABILITY__LOG_FILTER. See docs/core/observability.md D2.
+# FALCON_OBSERVABILITY__LOG_FILTER.
 # ORT_DYLIB_PATH is absolute and explicit rather than left to the loader:
 # `ort` is `load-dynamic` and *panics* when the library is unresolvable, so
 # an exact path is the difference between a clean startup abort and a

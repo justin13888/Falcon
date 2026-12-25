@@ -8,8 +8,8 @@ body:
         Two things worth checking first, because they decide the outcome
         faster than any discussion here:
 
-        - [`docs/feature-inventory.md`](https://github.com/justin13888/Falcon/blob/master/falcon-docs/src/content/docs/feature-inventory.md):
-          it may already exist, or already be designed and unbuilt.
+        - The [documentation](https://github.com/justin13888/Falcon/tree/master/falcon-docs/src/content/docs)
+          and the open issues: it may already exist, or already be planned.
         - The decision records in [`adr/`](https://github.com/justin13888/Falcon/tree/master/adr):
           some things are decided against on purpose, with the reasoning
           and the rejected alternatives written down. Arguing against a

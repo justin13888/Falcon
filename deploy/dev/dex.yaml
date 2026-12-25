@@ -5,7 +5,7 @@ storage:
 
 web:
   http: 0.0.0.0:5556
-  # CORS for the browser PKCE token exchange (docs/api/auth.md A5): the SPA
+  # CORS for the browser PKCE token exchange: the SPA
   # POSTs the authorization code + code_verifier to /dex/token directly from
   # the operator's browser, which is a cross-origin request from Falcon's
   # origin. Dev stack only — production IdPs list their real frontend origin.
@@ -16,17 +16,16 @@ web:
 oauth2:
   skipApprovalScreen: true
 
-# Falcon is a pure OIDC resource server (docs/api/auth.md D1/D5): it only
-# *verifies* bearer JWTs and never runs an OAuth flow, so it exposes no
-# /oidc/callback and no server-side code exchange. Tokens are obtained HERE
-# and presented to Falcon as `Authorization: Bearer <token>`.
+# To OIDC, Falcon is only a resource server: it *verifies* bearer JWTs and
+# never runs an OAuth flow, so it exposes no /oidc/callback and no
+# server-side code exchange. Tokens are obtained HERE and presented to Falcon
+# as `Authorization: Bearer <token>`.
 #
 # The `falcon-web` client is public (no secret — PKCE replaces it) and serves
 # both browser paths:
-#   - the first-party frontend's Authorization Code + PKCE flow
-#     (docs/server/ops-ui.md): the redirect URI is the SPA's static
-#     /ui/auth/callback route, served by Falcon's SPA fallback — JavaScript
-#     consumes the code; no axum handler ever sees it;
+#   - the first-party frontend's Authorization Code + PKCE flow: the
+#     redirect URI is the SPA's static /ui/auth/callback route, served by
+#     Falcon's SPA fallback — JavaScript consumes the code; no axum handler ever sees it;
 #   - the device flow (RFC 8628, at /dex/device/code) for CLIs and scripts —
 #     device flow needs no redirect URI.
 #

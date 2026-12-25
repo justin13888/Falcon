@@ -1,4 +1,4 @@
-# Falcon on Kubernetes (adr/0041, docs/operations/deployment.md).
+# Falcon on Kubernetes (adr/0041, docs/getting-started/helm.md).
 #
 # These defaults are the single-node deployment: one replica on SQLite and
 # the local filesystem, both on a PersistentVolumeClaim, replaced with the
@@ -20,7 +20,7 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# Falcon's configuration file, verbatim (docs/configuration.md and
+# Falcon's configuration file, verbatim (docs/reference/configuration.md and
 # deploy/falcon.example.toml). The chart sets these keys itself, through
 # FALCON_* variables that override the same keys here: server.bind,
 # server.ops_bind, server.public_origin, server.trusted_proxies,

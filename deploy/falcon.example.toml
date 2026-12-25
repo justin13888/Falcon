@@ -16,7 +16,7 @@
 bind = "0.0.0.0:3000"
 ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0076)
 public_origin = "http://localhost:3000"
-enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
+enable_ui = true                        # ops UI at /ui (docs/reference/http.md)
 
 [observability]
 log_filter = "info,falcon=debug"
@@ -29,10 +29,10 @@ trace_sample_ratio = 1.0
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
 max_connections = 16
 auto_migrate = true
-# WAL checkpoint policy (docs/db/repositories.md D9). Defaults shown.
+# WAL checkpoint policy. Defaults shown.
 # Lower the page threshold to shorten WAL replay after an unclean stop;
 # raise it to check point less often on flash-wear-sensitive hosts
-# (docs/operations/host-setup.md).
+# (docs/reference/configuration.md).
 # wal_autocheckpoint_pages = 1000
 # journal_size_limit_bytes = 67108864
 # checkpoint_on_shutdown = true
@@ -62,13 +62,13 @@ fallback_budget = "10s"
 # the cameras write.
 disk_min_free_bytes = 1073741824
 # fsync_on_write = true  # fsync fs segment writes; set false for flash-wear-sensitive installs
-# Orphan reconciliation (docs/stream/retention.md): crash-mid-put objects
+# Orphan reconciliation (docs/reference/configuration.md): crash-mid-put objects
 # with no DB row are collected after a grace window. Defaults shown.
 # orphan_sweep_enabled = true
 # orphan_grace = "1h"
 # orphan_sweep_interval = "6h"
 # orphan_max_delete_per_sweep = 100
-# Eviction (docs/stream/retention.md): with less than evict_horizon of
+# Eviction (docs/concepts/recording.md): with less than evict_horizon of
 # recording free at the current write rate, or less than disk_min_free_bytes,
 # the oldest footage is deleted - event footage last, held footage never -
 # overriding every camera's recording settings, until that and the
@@ -81,7 +81,7 @@ disk_min_free_bytes = 1073741824
 # store_quota_bytes = 0
 
 # An off-site copy of all footage and of the database, in case the server
-# burns or is stolen (docs/operations/backup-restore.md). Falcon keeps
+# burns or is stolen (docs/operations/backup.md). Falcon keeps
 # retrying until each replica has everything; `falcon backup verify` checks.
 # [[storage.replicas]]
 # kind = "s3"
@@ -104,8 +104,8 @@ enabled = true
 source = "env"
 var = "FALCON_MASTER_KEY"
 
-# Falcon keeps its own accounts (docs/api/auth.md): create the first admin
-# with `falcon admin create`, or with the one-time setup token the server
+# Falcon keeps its own accounts (docs/operations/accounts.md): create the first
+# admin with `falcon admin create`, or with the one-time setup token the server
 # logs on a first start with no accounts. OIDC sign-in is optional: set
 # `issuer` and `audience` together to accept tokens from YOUR identity
 # provider as well. The development stack (deploy/dev/) sets both via
@@ -124,7 +124,7 @@ login_window = "15m"   # ...counted per username and per client address
 # audience = "falcon"
 # roles_claim = "roles"     # claim naming viewer / operator / admin
 # Public OIDC client id for the web frontend's browser PKCE login
-# (docs/api/auth.md). Not a secret; register it at the IdP as a public
+# (docs/operations/accounts.md). Not a secret; register it at the IdP as a public
 # client with PKCE required and {public_origin}/ui/auth/callback as an
 # allowed redirect URI. Default:
 # browser_client_id = "falcon-web"

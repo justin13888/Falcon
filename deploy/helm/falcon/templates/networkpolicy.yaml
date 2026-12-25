@@ -24,7 +24,7 @@ spec:
             matchLabels:
               {{- include "falcon.selectorLabels" $ | nindent 14 }}
       {{- end }}
-    # The ops port is unauthenticated (api/http.md A2): the release's own
+    # The ops port is unauthenticated: the release's own
     # namespace unless opsFrom names the scrapers.
     - ports:
         - port: ops
