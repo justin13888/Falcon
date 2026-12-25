@@ -720,6 +720,9 @@ mod tests {
             matches!(err, DbError::IntegrityCheck { .. }),
             "expected IntegrityCheck, got: {err}"
         );
-        assert!(err.to_string().contains("backup-restore"), "{err}");
+        assert!(
+            err.to_string().contains("docs/operations/backup.md"),
+            "{err}"
+        );
     }
 }
