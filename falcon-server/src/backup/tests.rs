@@ -196,14 +196,19 @@ impl Server {
     async fn record_unindexed(&self) -> String {
         let chunk = self.begin().await;
         self.fragment(&chunk, 2).await;
-        let size = self.media.seal(&StorageKey::new(&*chunk).unwrap()).await;
+        self.seal_unindexed(&chunk).await;
+        chunk
+    }
+
+    /// Seal a chunk as versions before chunks carried an index did.
+    async fn seal_unindexed(&self, chunk: &str) {
+        let size = self.media.seal(&StorageKey::new(chunk).unwrap()).await;
         let end = Timestamp::now();
         self.repos
             .chunks
-            .seal(&chunk, end, size.unwrap(), false)
+            .seal(chunk, end, size.unwrap(), false)
             .await
             .unwrap();
-        chunk
     }
 
     /// What a viewer gets of a chunk: its recording's init segment, then
@@ -1155,6 +1160,52 @@ async fn an_altered_index_costs_only_its_own_chunk() {
     }
     let report = restore(&cfg, footage_only()).await.unwrap();
     assert!(report.complete, "{:#?}", report.lines);
+}
+
+/// A chunk the snapshot has as still being written comes back even when its
+/// index cannot be used: it is copied, and the server seals the fragments
+/// the snapshot lists. The restore says that, and does not count it among
+/// what was left in the replica.
+#[tokio::test]
+async fn a_chunk_begun_before_the_snapshot_comes_back_without_its_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let unindexed = server.begin().await;
+    let damaged = server.begin().await;
+    server.snapshot().await;
+    server.fragment(&unindexed, 2).await;
+    server.fragment(&damaged, 2).await;
+    server.seal_unindexed(&unindexed).await;
+    server.seal(&damaged).await;
+    server.replicate_and_stop().await;
+    let replica = dir.path().join("replica");
+    let mut body = std::fs::read(replica.join(&damaged)).unwrap();
+    // The last byte the seal covers: what follows is the length and magic.
+    let at = body.len() - 13;
+    body[at] ^= 1;
+    std::fs::write(replica.join(&damaged), body).unwrap();
+    std::fs::write(replica.join("cameras/stray"), "someone's").unwrap();
+
+    lose_the_server(dir.path());
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!report.complete, "a damaged index is a fault");
+    let text = report.lines.join("\n");
+    assert!(text.contains("2 chunk(s) in"), "{text}");
+    assert!(text.contains("still being recorded"), "{text}");
+    assert!(text.contains(&damaged), "{text}");
+    assert!(!text.contains("not added"), "{text}");
+    assert!(!text.contains("cannot be added"), "{text}");
+    // Only what nobody knows stayed behind, and it is counted.
+    assert!(text.contains("1 other object(s) in"), "{text}");
+    let restored = |key: &str| dir.path().join("server/segments").join(key).exists();
+    assert!(restored(&unindexed) && restored(&damaged));
+
+    let server = Server::start(&cfg).await;
+    server.seal(&damaged).await;
+    for chunk in [&unindexed, &damaged] {
+        assert_eq!(server.play(chunk).await, ["init", "fragment 1"]);
+    }
 }
 
 /// What was read from one replica is owed to the others, which may never
