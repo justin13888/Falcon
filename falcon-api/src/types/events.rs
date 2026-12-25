@@ -31,6 +31,12 @@ pub struct DetectionEvent {
     /// The review item it was reported under (adr/0038), when one grouped
     /// it.
     pub review_item_id: Option<Uuid>,
+    /// The text of the licence plate that was read (adr/0080), `A` to `Z`
+    /// and `0` to `9`, on a detection labelled `license_plate` and no other.
+    /// Such a detection is deleted with the footage it was read from. The
+    /// event stream leaves the text out, because its journal is not: read
+    /// it from `GET /api/detections`.
+    pub plate: Option<String>,
 }
 
 impl From<DetectionEventRow> for DetectionEvent {
@@ -46,6 +52,7 @@ impl From<DetectionEventRow> for DetectionEvent {
             bbox: r.bbox,
             acknowledged_at: r.acknowledged_at,
             review_item_id: r.review_item_id.map(|id| id.as_uuid()),
+            plate: r.plate,
         }
     }
 }
@@ -342,5 +349,6 @@ fn detection(id: EventId, at: Timestamp, d: falcon_core::DetectionEvent) -> Dete
         bbox: d.bbox,
         acknowledged_at: None,
         review_item_id: d.review_item_id.map(|r| r.as_uuid()),
+        plate: None,
     }
 }

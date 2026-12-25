@@ -43,6 +43,11 @@ pub trait DetectionRepo: Send + Sync + 'static {
         offset: u32,
     ) -> Result<Vec<DetectionEventRow>, DbError>;
     async fn count(&self, filter: &DetectionFilter) -> Result<u64, DbError>;
+    /// Delete the plates read before `before` whose segment is not stored:
+    /// its footage was deleted, or never recorded (adr/0080). Returns how
+    /// many it deleted. A plate read since may name a segment that is still
+    /// being written, so it is left for later.
+    async fn delete_plates_without_footage(&self, before: Timestamp) -> Result<u64, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -59,13 +64,14 @@ impl SqlxDetectionRepo {
 
 #[async_trait]
 impl DetectionRepo for SqlxDetectionRepo {
-    #[instrument(skip(self), fields(event_id = %event.id))]
+    // Not the event itself: a log would keep a plate past its footage.
+    #[instrument(skip(self, event), fields(event_id = %event.id))]
     async fn insert(&self, event: &DetectionEventRow) -> Result<(), DbError> {
         on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO detection_events
              (id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id, plate)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(event.id.to_string())
         .bind(event.camera_id.to_string())
@@ -80,6 +86,7 @@ impl DetectionRepo for SqlxDetectionRepo {
         .bind(event.bbox[3])
         .bind(event.acknowledged_at.map(SqlTimestamp))
         .bind(event.review_item_id.map(|id| id.to_string()))
+        .bind(&event.plate)
         .execute(p)
         .await?
         .rows_affected());
@@ -109,7 +116,8 @@ impl DetectionRepo for SqlxDetectionRepo {
     async fn get(&self, id: EventId) -> Result<Option<DetectionEventRow>, DbError> {
         on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id,
+                    plate
              FROM detection_events WHERE id = $1",
         )
         .bind(id.to_string())
@@ -130,7 +138,8 @@ impl DetectionRepo for SqlxDetectionRepo {
         on_pool!(self.pool, |p| {
             let mut q = QueryBuilder::new(
                 "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                        bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
+                        bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id,
+                    plate
                  FROM detection_events WHERE 1=1",
             );
             push_filter(&mut q, filter);
@@ -154,6 +163,20 @@ impl DetectionRepo for SqlxDetectionRepo {
             q.build_query_scalar().fetch_one(p).await?
         });
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    #[instrument(skip(self))]
+    async fn delete_plates_without_footage(&self, before: Timestamp) -> Result<u64, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM detection_events
+             WHERE plate IS NOT NULL AND occurred_at < $1
+               AND NOT EXISTS (SELECT 1 FROM segments s
+                               WHERE s.id = detection_events.segment_id)"
+        )
+        .bind(SqlTimestamp(before))
+        .execute(p)
+        .await?
+        .rows_affected()))
     }
 }
 
@@ -240,6 +263,7 @@ fn row_to_detection(row: &impl DbRow) -> Result<DetectionEventRow, DbError> {
                 entity: "detection_event",
                 source: format!("invalid review_item_id: {e}").into(),
             })?,
+        plate: row.column("plate")?,
     })
 }
 
@@ -248,15 +272,110 @@ fn row_to_detection(row: &impl DbRow) -> Result<DetectionEventRow, DbError> {
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
+    use falcon_core::CameraState;
+
     use super::*;
+    use crate::repositories::{
+        CameraRepo, ChunkRepo, RecordingRepo, SegmentRepo, SqlxCameraRepo, SqlxChunkRepo,
+        SqlxRecordingRepo, SqlxSegmentRepo,
+    };
     use crate::testing::contract_tests;
+    use crate::types::{Camera, Chunk, ChunkState, ChunkTier, Segment};
 
     contract_tests!(
         insert_list_acknowledge,
         filter_by_label_and_time,
         review_item_link_round_trips_and_filters,
         camera_set_filters_to_granted_cameras,
+        a_plate_goes_with_the_segment_it_was_read_from,
     );
+
+    /// adr/0080: a plate whose segment is stored stays, one whose segment is
+    /// gone or never was goes, and one read since `before`, or a detection
+    /// that is no plate, is not judged at all.
+    async fn a_plate_goes_with_the_segment_it_was_read_from(pool: Pool) {
+        let now = Timestamp::now();
+        let old = now - SignedDuration::from_hours(1);
+        let camera = Camera {
+            id: CameraId::new(),
+            name: "gate".into(),
+            url: "rtsp://".into(),
+            transport: "tcp".into(),
+            state: CameraState::Healthy,
+            state_detail: None,
+            created_at: old,
+            updated_at: old,
+        };
+        SqlxCameraRepo::new(pool.clone())
+            .create(&camera)
+            .await
+            .unwrap();
+        let recording = SqlxRecordingRepo::new(pool.clone())
+            .start(camera.id, old)
+            .await
+            .unwrap();
+        let chunks = SqlxChunkRepo::new(pool.clone());
+        let chunk = Chunk {
+            storage_key: "c/1.chunk".into(),
+            recording_id: recording.id,
+            camera_id: camera.id,
+            started_at: old,
+            ended_at: old,
+            size_bytes: 0,
+            state: ChunkState::Open,
+            motion: false,
+            tier: ChunkTier::Pending,
+        };
+        chunks.open(&chunk).await.unwrap();
+        let segment = SegmentId::new();
+        SqlxSegmentRepo::new(pool.clone())
+            .insert(&Segment {
+                id: segment,
+                recording_id: recording.id,
+                camera_id: camera.id,
+                sequence: 1,
+                started_at: old,
+                duration_seconds: 2.0,
+                size_bytes: 1,
+                storage_key: chunk.storage_key.clone(),
+                byte_offset: 0,
+                content_type: "video/iso.segment".into(),
+                is_keyframe_aligned: true,
+            })
+            .await
+            .unwrap();
+
+        let repo = SqlxDetectionRepo::new(pool);
+        let plate = |segment_id, at| DetectionEventRow {
+            segment_id,
+            plate: Some("AB12CDE".into()),
+            ..make_event(camera.id, DetectionEventRow::LICENSE_PLATE, at)
+        };
+        let stored = plate(Some(segment), old);
+        let unrecorded = plate(None, old);
+        let gone = plate(Some(SegmentId::new()), old);
+        let recent = plate(Some(SegmentId::new()), now);
+        let car = make_event(camera.id, "car", old);
+        for row in [&stored, &unrecorded, &gone, &recent, &car] {
+            repo.insert(row).await.unwrap();
+        }
+        assert_eq!(repo.get(stored.id).await.unwrap(), Some(stored.clone()));
+
+        assert_eq!(repo.delete_plates_without_footage(now).await.unwrap(), 2);
+        for (row, kept) in [
+            (&stored, true),
+            (&unrecorded, false),
+            (&gone, false),
+            (&recent, true),
+            (&car, true),
+        ] {
+            assert_eq!(repo.get(row.id).await.unwrap().is_some(), kept, "{row:?}");
+        }
+
+        chunks.delete(&chunk.storage_key).await.unwrap();
+        assert_eq!(repo.delete_plates_without_footage(now).await.unwrap(), 1);
+        assert_eq!(repo.get(stored.id).await.unwrap(), None);
+    }
 
     /// A caller's granted cameras (adr/0005) bound list and count; an empty
     /// grant set sees nothing.
@@ -299,6 +418,7 @@ mod tests {
             bbox: [0.0, 0.0, 1.0, 1.0],
             acknowledged_at: None,
             review_item_id: None,
+            plate: None,
         }
     }
 

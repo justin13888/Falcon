@@ -415,6 +415,7 @@ fn detection(camera_id: CameraId) -> DetectionEventRow {
         bbox: [0.0, 0.0, 0.5, 0.5],
         acknowledged_at: None,
         review_item_id: None,
+        plate: None,
     }
 }
 

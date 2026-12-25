@@ -2035,6 +2035,14 @@ export interface components {
              *     it.
              */
             review_item_id?: string | null;
+            /**
+             * @description The text of the licence plate that was read (adr/0080), `A` to `Z`
+             *     and `0` to `9`, on a detection labelled `license_plate` and no other.
+             *     Such a detection is deleted with the footage it was read from. The
+             *     event stream leaves the text out, because its journal is not: read
+             *     it from `GET /api/detections`.
+             */
+            plate?: string | null;
         };
         /** @description A classified sound: `sharp_sound`, `alarm`, `glass_break` or `speech`. */
         AudioEvent: {

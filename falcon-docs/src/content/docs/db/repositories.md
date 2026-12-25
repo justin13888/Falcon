@@ -225,6 +225,7 @@ shared by every `ChunkRepo` query above that mentions held chunks.
 | `acknowledge` | Sets `acknowledged_at`; 0 rows → `NotFound` (`detection.rs:83-89`). |
 | `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged, review_item_id }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
 | `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
+| `delete_plates_without_footage` | Deletes the licence plates read before `before` whose segment is not stored; returns how many (adr/0080). |
 
 **`ReviewRepo`** (`repositories/review.rs`): review items (migrations 0012
 and 0025, adr/0038).

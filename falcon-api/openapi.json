@@ -35297,6 +35297,13 @@
             ],
             "format": "uuid",
             "description": "The review item it was reported under (adr/0038), when one grouped\nit."
+          },
+          "plate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text of the licence plate that was read (adr/0080), `A` to `Z`\nand `0` to `9`, on a detection labelled `license_plate` and no other.\nSuch a detection is deleted with the footage it was read from. The\nevent stream leaves the text out, because its journal is not: read\nit from `GET /api/detections`."
           }
         },
         "type": "object",

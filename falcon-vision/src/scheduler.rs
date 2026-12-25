@@ -569,6 +569,7 @@ impl DetectionScheduler {
                 acknowledged_at: None,
                 // The keyframe pipeline groups no review items (adr/0038).
                 review_item_id: None,
+                plate: None,
             };
             if let Err(e) = self.sink.insert_detection(&row).await {
                 match &self.deferred {

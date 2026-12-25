@@ -331,6 +331,7 @@ mod tests {
             bbox: [0.0, 0.0, 1.0, 1.0],
             acknowledged_at: None,
             review_item_id: None,
+            plate: None,
         }
     }
 

@@ -23,6 +23,7 @@ fn detection(camera_id: CameraId, label: &str, at: Timestamp) -> DetectionEventR
         bbox: [0.0, 0.0, 0.5, 0.5],
         acknowledged_at: None,
         review_item_id: None,
+        plate: None,
     }
 }
 
@@ -49,6 +50,28 @@ fn ids(rows: &[Value]) -> Vec<String> {
     rows.iter()
         .map(|r| r["id"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// adr/0080: the text of a plate is on its own detection and on no other.
+#[tokio::test]
+async fn a_plate_is_a_detection_with_its_text() {
+    let h = Harness::new().await;
+    let camera = h.camera("gate").await;
+    let now = Timestamp::now();
+    let plate = DetectionEventRow {
+        plate: Some("AB12CDE".into()),
+        ..detection(camera, DetectionEventRow::LICENSE_PLATE, now)
+    };
+    for row in [&detection(camera, "car", now), &plate] {
+        h.infra.repos.detections.insert(row).await.unwrap();
+    }
+
+    let plates = list(&h, "/api/detections?label=license_plate").await;
+    assert_eq!(ids(&plates), [plate.id.to_string()]);
+    assert_eq!(plates[0]["plate"], "AB12CDE");
+    let cars = list(&h, "/api/detections?label=car").await;
+    assert_eq!(cars.len(), 1);
+    assert!(cars[0]["plate"].is_null());
 }
 
 #[tokio::test]

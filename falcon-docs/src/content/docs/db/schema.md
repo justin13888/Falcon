@@ -585,6 +585,14 @@ milliseconds by the database's clock. `chunks.writer` is the server writing
 an open chunk, `NULL` where a database has one server. SQLite has the tables
 and leaves them empty.
 
+### Migration 0031 — licence plates
+
+`0031_license_plates.sql` (adr/0080, [cv/pipeline](../cv/pipeline.md#licence-plates))
+adds `detection_events.plate`, the text that was read, on rows labelled
+`license_plate` and `NULL` on every other. A row that has it is deleted once
+its `segment_id` names no stored segment; a partial index lists such rows for
+the retention sweep.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -593,7 +601,7 @@ and leaves them empty.
 | `chunks.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their chunk rows go (transitively) |
 | `segments.recording_id` → `recordings`, `segments.storage_key` → `chunks` | `ON DELETE CASCADE` | …and their segment (fragment) rows go (transitively) |
 | `segments.camera_id` | **no FK** (denormalized query column) | — |
-| `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
+| `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive**, but for licence plates, which go at the next retention sweep |
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
