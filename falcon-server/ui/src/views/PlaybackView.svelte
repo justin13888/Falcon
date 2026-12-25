@@ -1,8 +1,7 @@
 <script lang="ts">
-  // Recorded footage (ops-ui.md "Playback timeline"): the timeline of a
-  // window of at most 6 hours, the VOD playlist of that window in the player
-  // the live view uses, and exporting a part of it. A seek into a hole says
-  // so and goes on to the next footage.
+  // Recorded footage: the timeline of a window of at most 6 hours, the VOD
+  // playlist of that window in the player the live view uses, and exporting a
+  // part of it. A seek into a hole says so and goes on to the next footage.
   import { onMount, untrack } from "svelte";
 
   import ExportForm from "../components/ExportForm.svelte";

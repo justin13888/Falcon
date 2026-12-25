@@ -30,7 +30,7 @@ pub struct OpendalStorage {
     /// `writer.close()`, `put` fsyncs the written file and its parent
     /// directory rooted here. opendal 0.50's fs service exposes no fsync
     /// capability, so durability is done directly on the final path (no
-    /// `atomic_write_dir` is configured — see storage/backends.md).
+    /// `atomic_write_dir` is configured).
     fsync_root: Option<PathBuf>,
 }
 
@@ -49,7 +49,7 @@ impl OpendalStorage {
     /// into `falcon_storage_media_condition_total{backend, condition}` with a
     /// loud log line. Every storage composition (encrypted, redundant, bare)
     /// bottoms out in this backend's `put`, so classification lives in exactly
-    /// one place ([storage/interface](../../docs/storage/interface.md)).
+    /// one place.
     fn map_put_err(&self, err: opendal::Error) -> StorageError {
         let mapped = self.map_err(err);
         if let Some(condition) = mapped.media_condition() {
@@ -302,15 +302,14 @@ impl Storage for OpendalStorage {
         limit: usize,
     ) -> Result<Vec<ObjectMetadata>, StorageError> {
         // opendal 0.51 removed `metakey`: a lister now returns only what the
-        // listing response carries. The fs and s3 listers fill in the
-        // content length and last-modified time; an entry whose mode is
-        // unknown (the memory lister's) carries neither, so it is stat'ed
-        // below. No lister reports a content type, so list results leave it
-        // `None` unless that stat supplies one. `recursive(true)` gives S3-style prefix
-        // semantics on every service: all objects *under* the prefix are
-        // yielded, however deep (the fs lister is otherwise
-        // immediate-children only) — the orphan sweep walks `cameras/`
-        // ([stream/retention]) and relies on this.
+        // listing response carries. The fs and s3 listers fill in the content
+        // length and last-modified time; an entry whose mode is unknown (the
+        // memory lister's) carries neither, so it is stat'ed below. No lister
+        // reports a content type, so list results leave it `None` unless that
+        // stat supplies one. `recursive(true)` gives S3-style prefix semantics
+        // on every service: all objects *under* the prefix are yielded,
+        // however deep (the fs lister is otherwise immediate-children only) —
+        // the orphan sweep walks `cameras/` and relies on this.
         let entries = self
             .op
             .lister_with(&prefix)

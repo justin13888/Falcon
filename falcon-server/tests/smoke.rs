@@ -162,11 +162,10 @@ async fn server_boots_serves_livez_and_shuts_down() {
         })
     );
 
-    // Boot camera reconciliation ([server/wiring] startup order): the
-    // configured camera must exist as a DB row and recording must actually
-    // start — `recordings` FK-references `cameras`, and before the
-    // reconciliation fix every config-declared camera retry-looped on
-    // FOREIGN KEY failures without ever recording.
+    // Boot camera reconciliation: the configured camera must exist as a DB row
+    // and recording must actually start — `recordings` FK-references
+    // `cameras`, and before the reconciliation fix every config-declared
+    // camera retry-looped on FOREIGN KEY failures without ever recording.
     let token = testkit::signed_token(&issuer.issuer_url(), "falcon", "smoke", &["admin"]);
     let bearer = token.clone();
     // The REST calls go through the client generated from the committed
@@ -205,9 +204,9 @@ async fn server_boots_serves_livez_and_shuts_down() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    // S70 ([server/wiring] runtime camera lifecycle): a camera added through
-    // the API begins recording in the running process — no restart. The
-    // write commits the row, then the runtime registry starts its chain.
+    // A camera added through the API begins recording in the running process —
+    // no restart. The write commits the row, then the runtime registry starts
+    // its chain.
     let runtime_id = api
         .add_camera(falcon_client::types::AddCameraRequired {
             name: "Runtime cam".to_string(),
@@ -311,7 +310,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     );
 
     // The web app is on by default (`server.enable_ui`): `/ui` serves it with
-    // the `embed-ui` feature, and a stub without ([server/ops-ui], adr/0022).
+    // the `embed-ui` feature, and a stub without (adr/0022).
     let ui = client
         .get(format!("http://{bind}/ui"))
         .send()
@@ -328,7 +327,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     let ui_body = ui.text().await.unwrap();
     assert!(ui_body.contains("Falcon"), "ui body");
     // The shell carries the injected static PKCE config, not the build-time
-    // placeholder ([server/ops-ui] "Auth: browser PKCE").
+    // placeholder.
     assert!(
         !ui_body.contains("__FALCON_UI_CONFIG__"),
         "falcon-config placeholder must be substituted"
@@ -342,9 +341,9 @@ async fn server_boots_serves_livez_and_shuts_down() {
         .await
         .expect("ui asset request");
     assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
-    // SPA fallback ([server/ops-ui] V2 discharge): a deep link under /ui —
-    // the PKCE callback route included — resolves to the app shell with 200
-    // on a hard load, and no axum handler parses the authorization code.
+    // SPA fallback: a deep link under /ui — the PKCE callback route included —
+    // resolves to the app shell with 200 on a hard load, and no axum handler
+    // parses the authorization code.
     let deep = client
         .get(format!("http://{bind}/ui/auth/callback?code=x&state=y"))
         .send()
@@ -359,9 +358,9 @@ async fn server_boots_serves_livez_and_shuts_down() {
         "spa fallback content type"
     );
 
-    // `falcon healthcheck` (S54): reading the same config, it derives the
-    // probe URL from `server.ops_bind`, GETs `/livez`, exits 0 against the
-    // live server, and writes nothing to stdout (server/runtime.md A3).
+    // `falcon healthcheck`: reading the same config, it derives the probe URL
+    // from `server.ops_bind`, GETs `/livez`, exits 0 against the live server,
+    // and writes nothing to stdout.
     let hc = Command::new(exe)
         .args(["--config", cfg_path.to_str().unwrap(), "healthcheck"])
         .output()
@@ -399,9 +398,9 @@ async fn server_boots_serves_livez_and_shuts_down() {
     );
 }
 
-/// `falcon healthcheck` exit codes without a server (server/runtime.md):
-/// a dead port is a probe failure (exit `2`), a malformed `--url` is a usage
-/// error (exit `1`), and neither writes to stdout.
+/// `falcon healthcheck` exit codes without a server: a dead port is a probe
+/// failure (exit `2`), a malformed `--url` is a usage error (exit `1`), and
+/// neither writes to stdout.
 #[test]
 fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
     let exe = env!("CARGO_BIN_EXE_falcon");
@@ -507,9 +506,9 @@ async fn metrics_are_served_only_on_the_ops_bind() {
         Some("text/plain; version=0.0.4")
     );
     // The pinned always-on metric families render: the HTTP middleware saw the
-    // /livez poll above, and the db-pool sampler ticks immediately at
-    // boot ([core/observability] catalog). Camera-dependent gauges (HLS
-    // window, bus receivers) can't appear in a zero-camera config.
+    // /livez poll above, and the db-pool sampler ticks immediately at boot.
+    // Camera-dependent gauges (HLS window, bus receivers) can't appear in a
+    // zero-camera config.
     let exposition = ops_metrics.text().await.expect("metrics body");
     for family in ["falcon_http_requests_total", "falcon_db_pool_connections"] {
         assert!(
@@ -519,7 +518,7 @@ async fn metrics_are_served_only_on_the_ops_bind() {
     }
 
     // `server.enable_ui = false` ⇒ the ops UI is not mounted at all (404, not
-    // 403 — api/http.md D3).
+    // 403).
     let ui = client
         .get(format!("http://{bind}/ui"))
         .send()

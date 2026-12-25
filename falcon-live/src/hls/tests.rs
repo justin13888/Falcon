@@ -270,8 +270,8 @@ fn annexb(nal: &[u8]) -> Bytes {
 }
 
 /// `CODECS` is what the init segment says; a stream known to be HEVC whose
-/// configuration does not parse falls back to HEVC, and only an unknown one
-/// to H.264 (stream/hls.md D7).
+/// configuration does not parse falls back to HEVC, and only an unknown one to
+/// H.264.
 #[tokio::test]
 async fn the_master_playlist_names_the_codec_of_the_init_segment() {
     let hevc = |sps: &[u8]| StreamParameters {
@@ -300,9 +300,8 @@ async fn get_vod(app: &Router, camera_id: CameraId, query: &str) -> (StatusCode,
 
 /// The pinned VOD format across a recording switch: PLAYLIST-TYPE:VOD,
 /// explicit `?rec=` on EVERY MAP (including the first), a discontinuity +
-/// fresh MAP at the boundary, `(recording, sequence)` ordering, ENDLIST —
-/// and no DISCONTINUITY-SEQUENCE (stream/hls.md "Time-range VOD
-/// playlists"). Asserted byte-for-byte.
+/// fresh MAP at the boundary, `(recording, sequence)` ordering, ENDLIST — and
+/// no DISCONTINUITY-SEQUENCE. Asserted byte-for-byte.
 #[tokio::test]
 async fn vod_playlist_across_recording_switch_is_pinned_format() {
     let (camera_id, rec_a, rec_b, base, _, app) = vod_fixture().await;
@@ -333,9 +332,8 @@ async fn vod_playlist_across_recording_switch_is_pinned_format() {
     assert!(!body.contains("#EXT-X-DISCONTINUITY-SEQUENCE"));
 }
 
-/// A range whose middle was retention-deleted yields a gap — the missing
-/// time is simply absent from a 200 playlist, never an error
-/// (stream/hls.md "Retention gaps are gaps, not errors").
+/// A range whose middle was retention-deleted yields a gap — the missing time
+/// is simply absent from a 200 playlist, never an error.
 #[tokio::test]
 async fn vod_range_over_deleted_footage_yields_gap_not_error() {
     let (camera_id, rec_a, rec_b, base, chunks, app) = vod_fixture().await;
@@ -406,8 +404,8 @@ async fn vod_range_is_half_open() {
     assert!(!body.contains(&format!("rec={rec_b}")));
 }
 
-/// A span above VOD_MAX_SPAN_SECONDS is a 400 with the pinned message;
-/// exactly the maximum span is accepted (stream/hls.md "Maximum span").
+/// A span above VOD_MAX_SPAN_SECONDS is a 400 with the pinned message; exactly
+/// the maximum span is accepted.
 #[tokio::test]
 async fn vod_span_above_maximum_rejected_with_pinned_message() {
     let (camera_id, _, _, base, _, app) = vod_fixture().await;

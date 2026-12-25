@@ -5,7 +5,6 @@
 //!
 //! Objects are copied as the primary stores them, sealed when footage
 //! encryption is on, so a target never holds more than the primary does.
-//! Design: [storage/redundancy](../../docs/storage/redundancy.md).
 
 mod attempt;
 mod outbox;

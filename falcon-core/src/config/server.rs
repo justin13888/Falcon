@@ -9,7 +9,7 @@ use validator::{Validate, ValidationError};
 #[serde(deny_unknown_fields, default)]
 #[validate(schema(function = "validate_server_config"))]
 pub struct ServerConfig {
-    /// `host:port` to bind the HTTP/GraphQL/HLS server.
+    /// `host:port` to bind the HTTP server (API, streams, web app).
     #[validate(length(min = 3))]
     pub bind: String,
     /// `host:port` of the operations listener (adr/0076): `/metrics`, served
@@ -19,18 +19,18 @@ pub struct ServerConfig {
     #[validate(length(min = 3))]
     pub ops_bind: String,
     /// Origin (`https://…`) used when materializing absolute URLs (HLS
-    /// playlist `liveStream` query, share links). Falls back to the bind
+    /// playlists, share links). Falls back to the bind
     /// address if unset.
     pub public_origin: Option<Url>,
     /// Comma-separated CORS origins; empty means same-origin only.
     pub cors_allow_origins: Vec<Url>,
-    /// Whether to expose the ops UI at `/ui` (status, live view,
-    /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
+    /// Whether to expose the ops UI at `/ui` (status, live view, diagnostics).
+    /// Disabled ⇒ 404.
     pub enable_ui: bool,
     /// Trusted reverse-proxy allowlist: CIDR strings (IPv4 or IPv6; a bare
     /// address means `/32` / `/128`) naming the proxies whose
-    /// `X-Forwarded-For` is honored when resolving the client IP
-    /// (docs/api/http.md). The empty default is deliberate — honoring the
+    /// `X-Forwarded-For` is honored when resolving the client IP. The empty
+    /// default is deliberate — honoring the
     /// header unconditionally lets any direct client forge its own address —
     /// so trust is opt-in per deployment. An entry that fails to parse is a
     /// **startup** validation error, never a silently-dropped rule.

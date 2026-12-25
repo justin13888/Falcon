@@ -15,8 +15,8 @@ Falcon is a modern, open surveillance service. It ingests surveillance streams o
 
 - Architecture decisions live in `adr/` as Pkl records (`adr/NNNN-slug.pkl`) that amend the schema `adr/Adr.pkl`; there is no free prose.
 - A decision changes only through an ADR in the same change: a new record, or a new record that supersedes the old one (`supersedes` on the new, `status = "superseded"` and `supersededBy` on the old). Never rewrite an accepted record's decision in place.
-- Scaffold with `mise run adr:new -- 'Title'`; `mise run adr:render` renders the records into the docs site's Developer > Decisions section.
-- The D/A/V numbering in `docs/`, the `philosophy.md` tenets and case law, and `SLICES.md` are no longer authoritative. Where they conflict with an ADR, the ADR wins. The tenets that still hold are ADRs: minimal dependencies and no unsafe code (0031), and the error ladder (0032).
+- Scaffold with `mise run adr:new -- 'Title'`; `mise run adr:render` renders the records into the docs site's Contributing > Decisions section.
+- `docs/` explains and `adr/` decides: where they conflict, the ADR wins. Two hold for every change: minimal dependencies and no unsafe code (0031), and the error ladder (0032).
 
 ## Workspace
 

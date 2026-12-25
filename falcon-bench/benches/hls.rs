@@ -1,6 +1,5 @@
-//! The live path's hot path ([operations/benchmarks]): muxing a camera's
-//! frames into parts, and rendering the playlist every viewer reloads per
-//! part.
+//! The live path's hot path: muxing a camera's frames into parts, and
+//! rendering the playlist every viewer reloads per part.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

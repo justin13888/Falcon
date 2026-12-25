@@ -5,7 +5,7 @@
 //! [`KeyframeDecoder`] is [`OpenH264Decoder`] (CPU, H.264 only). There is no
 //! hardware decode (adr/0013): an H.265 stream is recorded but not analysed.
 //!
-//! Licensing note (cv/pipeline.md D4): the `openh264` crate compiles the codec
+//! Licensing note: the `openh264` crate compiles the codec
 //! **from vendored source** (BSD-2-Clause) via the `source` feature. Cisco's
 //! royalty-free H.264 patent grant covers only Cisco's *prebuilt* OpenH264
 //! binaries, so it does **not** attach to this source build — any H.264
@@ -25,11 +25,11 @@ use crate::error::CvError;
 
 /// Video codec of a keyframe access unit.
 ///
-/// Mirrors `falcon_media::VideoCodec` exactly like `SchedulerKeyframe`
-/// mirrors `KeyframeNotice` (cv/pipeline.md D1), so the scheduler's input is
-/// not the ingest's broadcast type; the composition root maps one to the other.
-/// The match there is exhaustive, so a new stream-side codec is a compile
-/// error here rather than a silently misrouted keyframe.
+/// Mirrors `falcon_media::VideoCodec` exactly like `SchedulerKeyframe` mirrors
+/// `KeyframeNotice`, so the scheduler's input is not the ingest's broadcast
+/// type; the composition root maps one to the other. The match there is
+/// exhaustive, so a new stream-side codec is a compile error here rather than
+/// a silently misrouted keyframe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyframeCodec {
     H264,
@@ -60,11 +60,10 @@ pub trait KeyframeDecoder: Send + Sync + 'static {
     /// Decode a single Annex-B NAL access unit into an RGB image.
     async fn decode(&self, keyframe: &[u8]) -> Result<DynamicImage, CvError>;
 
-    /// Whether this backend can decode `codec` **at all** (cv/pipeline.md
-    /// "Codec capability", D7). The scheduler consults this before every
-    /// decode: a keyframe in an unsupported codec never reaches
-    /// [`decode`](Self::decode), is never counted as a decode failure, and
-    /// excludes its camera from analysis loudly, exactly once.
+    /// Whether this backend can decode `codec` **at all**. The scheduler
+    /// consults this before every decode: a keyframe in an unsupported codec
+    /// never reaches [`decode`](Self::decode), is never counted as a decode
+    /// failure, and excludes its camera from analysis loudly, exactly once.
     fn supports(&self, codec: KeyframeCodec) -> bool;
 
     /// Stable name for metrics.
@@ -73,8 +72,7 @@ pub trait KeyframeDecoder: Send + Sync + 'static {
 
 /// Wraps any [`KeyframeDecoder`] and records `falcon_cv_decode_seconds`
 /// (histogram, `backend` label = the inner decoder's [`name`]) around every
-/// decode call — the per-keyframe decode wall time pinned in the
-/// core/observability.md catalog. The composition root wraps the
+/// decode call — the per-keyframe decode wall time. The composition root wraps the
 /// production backend with this exactly once.
 ///
 /// [`name`]: KeyframeDecoder::name
@@ -126,10 +124,10 @@ impl KeyframeDecoder for TimedDecoder {
 /// Production keyframe decoder backed by the in-process `openh264` codec.
 ///
 /// Each call decodes a **self-contained** Annex-B access unit: the in-band
-/// SPS/PPS parameter sets followed by the IDR slice (cv/pipeline.md A1). A
-/// fresh `openh264` decoder is created per call so decoding is stateless and
-/// safe to share across interleaved cameras — no decoder state leaks from one
-/// camera's keyframe into another's.
+/// SPS/PPS parameter sets followed by the IDR slice. A fresh `openh264`
+/// decoder is created per call so decoding is stateless and safe to share
+/// across interleaved cameras — no decoder state leaks from one camera's
+/// keyframe into another's.
 #[derive(Debug, Default, Clone)]
 pub struct OpenH264Decoder {
     _private: (),
@@ -186,8 +184,8 @@ impl KeyframeDecoder for OpenH264Decoder {
             .map_err(|e| CvError::Scheduler(format!("keyframe decode task panicked: {e}")))?
     }
 
-    /// `openh264` decodes H.264 only — and per cv/pipeline.md D7 that is
-    /// now **by design**, not a gap: there is no CPU HEVC decode path in
+    /// `openh264` decodes H.264 only — and that is
+    /// **by design** (adr/0013), not a gap: there is no CPU HEVC decode path in
     /// Falcon. An H.265 camera on this backend is excluded from analysis
     /// by the scheduler's codec gate (loudly, once), never fed to
     /// `decode`.
@@ -204,8 +202,7 @@ impl KeyframeDecoder for OpenH264Decoder {
 /// the detection pipeline that don't care about the actual frame pixels.
 ///
 /// Test double only: gated behind `test`/`mocks` so it can never be wired as a
-/// production decoder (cv/pipeline.md; server/wiring.md matrix). Production is
-/// always [`OpenH264Decoder`].
+/// production decoder. Production is always [`OpenH264Decoder`].
 #[cfg(any(test, feature = "mocks"))]
 #[derive(Debug, Clone)]
 pub struct ConstantDecoder {

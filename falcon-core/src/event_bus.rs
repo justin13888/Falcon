@@ -90,8 +90,7 @@ impl EventBus for BroadcastEventBus {
             Ok(event) => Some(event),
             Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
                 // A lag is silent data loss for this subscriber; count every
-                // lost event so operators can size the bus capacity
-                // ([core/observability] catalog).
+                // lost event so operators can size the bus capacity.
                 metrics::counter!("falcon_event_bus_lagged_events_total").increment(n);
                 Some(Event::new(EventPayload::Lagged { lost: n }))
             }

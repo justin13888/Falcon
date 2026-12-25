@@ -1,15 +1,14 @@
-//! Sound-event classification ([cv/audio](../../docs/cv/audio.md)): the
-//! `AudioClassifier` trait, the stub fallback, and the `AudioAnalyzer` — the
-//! supervised consumer that decodes camera audio to PCM (via [`crate::pcm`]),
-//! runs one classifier over each full 4.8 s analysis buffer, and turns
-//! accepted classifications into `audio_events` rows, bus events, and
-//! (optionally) a one-way "open the motion gate" trigger.
+//! Sound-event classification: the `AudioClassifier` trait, the stub fallback,
+//! and the `AudioAnalyzer` — the supervised consumer that decodes camera audio
+//! to PCM (via [`crate::pcm`]), runs one classifier over each full 4.8 s
+//! analysis buffer, and turns accepted classifications into `audio_events`
+//! rows, bus events, and (optionally) a one-way "open the motion gate"
+//! trigger.
 //!
-//! The analyzer is structurally separate from the recording path
-//! (cv/audio.md D3): it consumes a *copy* of the audio frames off a tee, its
-//! only output into recording is the fire-and-forget [`RecordingTrigger`],
-//! and every failure here is logged and counted, never propagated to a
-//! recorder.
+//! The analyzer is structurally separate from the recording path: it consumes
+//! a *copy* of the audio frames off a tee, its only output into recording is
+//! the fire-and-forget [`RecordingTrigger`], and every failure here is logged
+//! and counted, never propagated to a recorder.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +16,7 @@ use std::time::{Duration, Instant};
 
 // `AudioClass` is canonical in `falcon-core` (the bus payload carries it);
 // re-exported here as part of the audio surface, like the scheduler's use of
-// core IDs (cv/audio.md "Types").
+// core IDs.
 pub use falcon_core::AudioClass;
 use falcon_core::{
     CameraId, Clock, DetectionSink, EventBus, HealthRegistry, HealthSignal, RecordingCursors,
@@ -52,16 +51,16 @@ pub use config::{AnalyzerAudioFrame, AudioAnalyzerConfig, AudioStreamSpec};
 use state::{CameraSlot, PcmDecoder, build_camera_state};
 
 /// How often the deferred-write queue retries failed audio rows — the same
-/// cadence as the CV scheduler's flush tick (cv/pipeline.md deferred writes).
+/// cadence as the CV scheduler's flush tick.
 const DEFERRED_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
-/// One-way, non-blocking, infallible signal into the recording path
-/// (cv/audio.md "Audio-triggered recording"): a qualifying sound event
-/// forces the camera's motion gate open for the configured cooldown. The
-/// audio path can open the gate and can do nothing else — it cannot close
-/// it, cannot block it, and cannot fail it. Defined here (and implemented by
-/// the composition root over the motion-gate directory) so the analyzer names
-/// no gate type, mirroring [`crate::DecodedKeyframeSink`].
+/// One-way, non-blocking, infallible signal into the recording path: a
+/// qualifying sound event forces the camera's motion gate open for the
+/// configured cooldown. The audio path can open the gate and can do nothing
+/// else — it cannot close it, cannot block it, and cannot fail it. Defined
+/// here (and implemented by the composition root over the motion-gate
+/// directory) so the analyzer names no gate type, mirroring
+/// [`crate::DecodedKeyframeSink`].
 pub trait RecordingTrigger: Send + Sync + 'static {
     /// Force the camera's gate open for `cooldown` from `at`, the instant
     /// the analyzer emitted the event, on the clock that stamps each frame's
@@ -69,9 +68,9 @@ pub trait RecordingTrigger: Send + Sync + 'static {
     fn force_open(&self, camera_id: CameraId, at: Timestamp, cooldown: Duration);
 }
 
-/// The supervised audio classification consumer ([server/wiring] task
-/// inventory): consumes audio frames off the per-camera tees, maintains each
-/// camera's PCM chain, and runs the classifier once per full 4.8 s buffer.
+/// The supervised audio classification consumer: consumes audio frames off the
+/// per-camera tees, maintains each camera's PCM chain, and runs the classifier
+/// once per full 4.8 s buffer.
 pub struct AudioAnalyzer {
     config: AudioAnalyzerConfig,
     classifier: Arc<dyn AudioClassifier>,
@@ -80,28 +79,27 @@ pub struct AudioAnalyzer {
     sink: Arc<dyn DetectionSink>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
-    /// Per-(camera, class) debounce (cv/audio.md D2): monotonic `Instant`,
-    /// the same key shape as the detection scheduler's `(CameraId, label)`.
+    /// Per-(camera, class) debounce: monotonic `Instant`, the same key shape
+    /// as the detection scheduler's `(CameraId, label)`.
     last_emit: Mutex<HashMap<(CameraId, AudioClass), Instant>>,
     cameras: Mutex<HashMap<CameraId, CameraSlot>>,
     /// The one-way gate-open signal; `None` when `audio.trigger_recording`
     /// is off.
     trigger: Option<Arc<dyn RecordingTrigger>>,
-    /// Failed row inserts enqueue here for bounded retry (cv/audio.md
-    /// "Persistence and events"); without a queue an insert failure is
-    /// logged and the row lost — the event still publishes.
+    /// Failed row inserts enqueue here for bounded retry; without a queue an
+    /// insert failure is logged and the row lost — the event still publishes.
     deferred: Option<Arc<DeferredWriteQueue>>,
     /// Shared per-component `HealthSignal` construction point: the analyzer
     /// degrades the SAME `cv:camera:{id}` instance the detection scheduler
     /// uses (wiring hands both the one registry), under its own
-    /// [`CAUSE_AUDIO_DECODE`] cause (core/event-bus.md `HealthSignal`).
+    /// [`CAUSE_AUDIO_DECODE`] cause.
     health: Arc<HealthRegistry>,
     /// Per-camera consecutive audio-decode failure count backing the
-    /// `audio-decode` cause (cv/audio.md "Health").
+    /// `audio-decode` cause.
     decode_failures: Mutex<HashMap<CameraId, u32>>,
     /// Read-only view of where each camera's recording is, so audio events
-    /// name their footage ([core/recording-cursor]). `None` leaves them
-    /// unlinked, which is legal and was the only prior behaviour.
+    /// name their footage. `None` leaves them unlinked, which is legal and was
+    /// the only prior behaviour.
     cursors: Option<RecordingCursors>,
     /// Most buffers classifying at once; [`MAX_BUFFERS_IN_FLIGHT`] outside
     /// tests, which lower it to reach the backpressure path cheaply.
@@ -153,9 +151,9 @@ impl AudioAnalyzer {
         self
     }
 
-    /// Share the wiring's `HealthRegistry` so this analyzer degrades the
-    /// same `cv:camera:{id}` signal instances the detection scheduler uses
-    /// (core/event-bus.md `HealthSignal` — one instance per component).
+    /// Share the wiring's `HealthRegistry` so this analyzer degrades the same
+    /// `cv:camera:{id}` signal instances the detection scheduler uses (one
+    /// instance per component).
     #[must_use]
     pub fn with_health_registry(mut self, health: Arc<HealthRegistry>) -> Self {
         self.health = health;
@@ -167,12 +165,12 @@ impl AudioAnalyzer {
         self.health.component(format!("cv:camera:{camera_id}"))
     }
 
-    /// Drop every per-camera entry held for `camera_id` — the PCM chain
-    /// slot, per-class debounce, and audio-decode failure count — recovering
-    /// any degradation this analyzer holds on its `cv:camera:{id}`
-    /// component. Called by the server's camera registry when the camera's
-    /// chain is stopped or rebuilt (cv/pipeline.md), so a long-lived process
-    /// never accumulates state for removed cameras.
+    /// Drop every per-camera entry held for `camera_id` — the PCM chain slot,
+    /// per-class debounce, and audio-decode failure count — recovering any
+    /// degradation this analyzer holds on its `cv:camera:{id}` component.
+    /// Called by the server's camera registry when the camera's chain is
+    /// stopped or rebuilt, so a long-lived process never accumulates state for
+    /// removed cameras.
     pub fn forget_camera(&self, camera_id: CameraId) {
         self.cameras.lock().remove(&camera_id);
         self.last_emit.lock().retain(|(id, _), _| *id != camera_id);
@@ -326,7 +324,7 @@ impl AudioAnalyzer {
                     Ok(state) => CameraSlot::Active(Box::new(state)),
                     Err(err) => {
                         // One WARN, then silence: analysis is disabled for
-                        // this camera; recording is unaffected (D3).
+                        // this camera; recording is unaffected.
                         warn!(camera_id = %frame.camera_id, error = %err,
                             "unsupported audio configuration; audio analysis \
                              disabled for this camera");
@@ -348,10 +346,10 @@ impl AudioAnalyzer {
                     counter!("falcon_cv_audio_decode_failures_total",
                         "camera" => frame.camera_id.to_string())
                     .increment(1);
-                    // Consecutive-failure health accounting (cv/audio.md
-                    // "Health"): mirrors the keyframe decode-failure path so
-                    // a camera streaming corrupt AAC degrades once instead
-                    // of warning per frame forever.
+                    // Consecutive-failure health accounting: mirrors the
+                    // keyframe decode-failure path so a camera streaming
+                    // corrupt AAC degrades once instead of warning per frame
+                    // forever.
                     self.note_audio_decode_failure(frame.camera_id);
                     return Err(e);
                 }

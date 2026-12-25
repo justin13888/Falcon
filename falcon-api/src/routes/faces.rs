@@ -1,9 +1,8 @@
 //! `/api/faces`: enrolled identities, their enrollments, the matches
 //! against them, and every face seen.
 //!
-//! Every write that changes what can match refreshes the face matcher after
-//! it commits, so the change applies without a restart (cv/face.md
-//! freshness contract).
+//! Every write that changes what can match refreshes the face matcher after it
+//! commits, so the change applies without a restart.
 
 pub(crate) mod unassigned;
 

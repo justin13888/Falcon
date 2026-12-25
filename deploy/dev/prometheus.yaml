@@ -1,7 +1,7 @@
 global:
   scrape_interval: 15s
 
-# Worked alerting-rule example (disk free space, docs/operations/host-setup.md).
+# Worked alerting-rule example (disk free space, docs/operations/monitoring.md).
 # Prometheus only takes rules from separate files, so the rule lives in
 # deploy/dev/prometheus-rules.yaml; compose mounts it at this path.
 rule_files:

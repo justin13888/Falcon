@@ -13,7 +13,7 @@ use crate::motion::LumaDeltaGate;
 /// A gate that prefers Falcon's own visual analysis and falls back to the
 /// camera's detector once that analysis is known blind.
 ///
-/// This is the case [stream/recording.md] D11's fail-open latch exists for,
+/// This is the case the fail-open latch exists for,
 /// improved rather than replaced: when `LumaDeltaGate` latches — the codec
 /// is undecodable on the selected backend, or verdicts never arrive — it
 /// records unconditionally because it has no other information. With a
@@ -21,11 +21,11 @@ use crate::motion::LumaDeltaGate;
 /// on a CPU-only host stops recording 24/7 and starts gating on what the
 /// device reports.
 ///
-/// The latch is still taken, once and loudly, by the inner gate: the
-/// operator is told analysis is unavailable even though the outcome is no
-/// longer "record everything". Codec support is only knowable after connect
-/// (D11), which is why this is a runtime handover rather than a wiring-time
-/// choice between two gates.
+/// The latch is still taken, once and loudly, by the inner gate: the operator
+/// is told analysis is unavailable even though the outcome is no longer
+/// "record everything". Codec support is only knowable after connect, which is
+/// why this is a runtime handover rather than a wiring-time choice between two
+/// gates.
 #[derive(Debug)]
 pub struct OnvifBackedGate {
     luma: Arc<LumaDeltaGate>,

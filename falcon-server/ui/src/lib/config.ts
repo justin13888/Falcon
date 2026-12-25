@@ -1,8 +1,7 @@
-// Static frontend configuration, served as part of the app shell
-// (docs/server/ops-ui.md, docs/api/auth.md): the server replaces the
-// `falcon-config` meta placeholder with HTML-escaped JSON at startup. The
-// frontend never asks Falcon for issuer metadata — it fetches the issuer's
-// own discovery document itself (auth.ts).
+// Static frontend configuration, served as part of the app shell: the server
+// replaces the `falcon-config` meta placeholder with HTML-escaped JSON at
+// startup. The frontend never asks Falcon for issuer metadata — it fetches the
+// issuer's own discovery document itself (auth.ts).
 
 export interface FalconUiConfig {
   /** `auth.enabled`: false is the dev-noauth path — skip login entirely. */

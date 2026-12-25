@@ -1,4 +1,4 @@
-/* Falcon web app base styles (docs/server/ops-ui.md): the elements and the
+/* Falcon web app base styles: the elements and the
    few shared pieces every screen is made of; what only one component needs is
    in its .svelte file. No inline styles anywhere, as the CSP the server sends
    has no 'unsafe-inline'. Text colours keep 4.5:1 on both backgrounds. */

@@ -1,7 +1,7 @@
 //! Build identity, and the AGPL-3.0 source offer that depends on it.
 //!
 //! Falcon is AGPL-3.0-only and is, by design, reached over a network: the
-//! embedded web frontend and the GraphQL API are its whole product surface.
+//! embedded web frontend and the HTTP API are its whole product surface.
 //! Section 13 of the licence attaches precisely there — a user interacting
 //! with the program remotely must be offered the Corresponding Source of
 //! *the version they are talking to*. A repository link alone does not

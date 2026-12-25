@@ -213,7 +213,7 @@ pub struct ApiContext {
     pub public_origin: Url,
     /// Face-match index. Enrolling or deleting a face calls
     /// [`FaceMatcher::refresh`] after committing, so the change is visible to
-    /// matching without a restart (cv/face.md freshness contract).
+    /// matching without a restart.
     pub matcher: Arc<dyn FaceMatcher>,
     /// Embeds the faces in enrolled photos (adr/0073). `None` while face
     /// recognition is off or one of its models is missing.

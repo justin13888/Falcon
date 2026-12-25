@@ -34973,7 +34973,7 @@
           "name",
           "polygon"
         ],
-        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left (stream/recording.md \"Per-camera polygon zones\"), with the\nobject filters that make a review item an alert (adr/0038)."
+        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left, with the object filters that make a review item an alert\n(adr/0038)."
       },
       "CameraMask": {
         "properties": {

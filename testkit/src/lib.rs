@@ -3,7 +3,7 @@
 //! Anything in here is `pub` and intended for use from `tests/` directories
 //! and `#[cfg(test)]` modules. Production code MUST NOT depend on `testkit`.
 //!
-//! Fixture families (see `docs/operations/testing.md`):
+//! Fixture families:
 //!
 //! - [`clock`] — [`TestClock`], a manual-advance [`falcon_core::Clock`].
 //! - [`config`] — [`ConfigBuilder`] presets for wiring / server tests.

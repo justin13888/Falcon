@@ -29,8 +29,7 @@ pub struct AnalyzerAudioFrame {
     pub spec: AudioStreamSpec,
 }
 
-/// Analyzer tuning, wired from the `[audio]` section
-/// ([configuration](../../docs/configuration.md)).
+/// Analyzer tuning, wired from the `[audio]` section.
 #[derive(Debug, Clone)]
 pub struct AudioAnalyzerConfig {
     /// Drop events below this mapped-class score (`audio.confidence_threshold`).
@@ -47,8 +46,7 @@ pub struct AudioAnalyzerConfig {
     /// `cv:camera:{id}` health component degrades under the analyzer's
     /// `audio-decode` cause; the first successful decode recovers it. Wired
     /// from the same `detection.decode_failure_threshold` knob as keyframe
-    /// decode ([cv/audio](../../docs/cv/audio.md) "Health"); `0` disables
-    /// the signal (failures still count in
+    /// decode; `0` disables the signal (failures still count in
     /// `falcon_cv_audio_decode_failures_total`).
     pub decode_failure_threshold: u32,
 }

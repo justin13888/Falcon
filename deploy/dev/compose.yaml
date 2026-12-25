@@ -80,7 +80,7 @@ services:
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
       # Worked alerting rules (disk free space,
-      # docs/operations/host-setup.md); loaded via rule_files in
+      # docs/operations/monitoring.md); loaded via rule_files in
       # prometheus.yaml.
       - ./prometheus-rules.yaml:/etc/prometheus/falcon-rules.yaml:ro
 

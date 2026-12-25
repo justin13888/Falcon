@@ -68,17 +68,15 @@ pub trait CameraRepo: Send + Sync + 'static {
         state: CameraState,
         detail: Option<String>,
     ) -> Result<bool, DbError>;
-    /// The camera's motion-zone runtime override (`cameras.zones_json`,
-    /// db/schema.md migration 0006). `Ok(None)` = the column is NULL and
-    /// zones are config-managed for this camera; `Ok(Some(zones))` = a
-    /// mutation-written override, authoritative over the config file
-    /// (stream/recording.md precedence rule). A missing camera row is
-    /// `NotFound`; an unparsable column is `InvalidRow`.
+    /// The camera's motion-zone runtime override (`cameras.zones_json`, migration
+    /// 0006). `Ok(None)` = the column is NULL and zones
+    /// are config-managed for this camera; `Ok(Some(zones))` = a
+    /// mutation-written override, authoritative over the config file. A
+    /// missing camera row is `NotFound`; an unparsable column is `InvalidRow`.
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError>;
     /// Write (`Some`) or clear (`None`) the zone override. Validation is the
-    /// caller's contract (api/graphql.md zone mutations run falcon-core's
-    /// zone validation before persisting); the repository stores what it is
-    /// given. 0 rows → `NotFound`.
+    /// caller's contract; the repository stores what it is given. 0 rows →
+    /// `NotFound`.
     async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError>;
     /// The camera's analysis-mask runtime override (`cameras.masks_json`,
     /// migration 0011, adr/0038), with `get_zones`' semantics: `Ok(None)` =

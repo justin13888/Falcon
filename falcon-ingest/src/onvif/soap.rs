@@ -1,14 +1,14 @@
-//! Minimal hand-rolled SOAP 1.2 plumbing (stream/onvif.md D1, philosophy.md
-//! T2): request envelopes are string templates with escaped interpolations,
-//! responses are parsed with quick-xml into a small local-name tree. There is
-//! no WSDL codegen and no XML data-binding layer — the handful of ONVIF
-//! operations Falcon speaks does not justify one.
+//! Minimal hand-rolled SOAP 1.2 plumbing: request envelopes are string
+//! templates with escaped interpolations, responses are parsed with quick-xml
+//! into a small local-name tree. There is no WSDL codegen and no XML
+//! data-binding layer — the handful of ONVIF operations Falcon speaks does not
+//! justify one.
 //!
 //! Response parsing is **namespace-prefix-agnostic**: elements are matched by
-//! local name only (stream/onvif.md D2). Cameras disagree wildly about
-//! prefixes (`s:`/`env:`/`SOAP-ENV:`, `tds:`/`ns1:` …), and the ONVIF
-//! response vocabulary has no local-name collisions that matter to the
-//! fields Falcon reads.
+//! local name only. Cameras disagree wildly about prefixes
+//! (`s:`/`env:`/`SOAP-ENV:`, `tds:`/`ns1:` …), and the ONVIF response
+//! vocabulary has no local-name collisions that matter to the fields Falcon
+//! reads.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;

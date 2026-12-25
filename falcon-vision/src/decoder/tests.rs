@@ -60,12 +60,12 @@ async fn garbage_input_maps_to_nal_decode_error() {
 }
 
 // ---------------------------------------------------------------------------
-// Codec capability (cv/pipeline.md "Codec capability", D7) — the declaration
+// Codec capability — the declaration
 // the scheduler's codec gate consults, unit-tested on both backend kinds.
 // ---------------------------------------------------------------------------
 
-/// S63: the CPU backend decodes H.264 only — HEVC is rejected **by design**
-/// (D7: no CPU H.265 decode path exists in Falcon).
+/// The CPU backend decodes H.264 only — HEVC is rejected **by design** (no
+/// CPU H.265 decode path exists in Falcon).
 #[test]
 fn openh264_supports_h264_and_rejects_hevc_by_design() {
     let decoder = OpenH264Decoder::new();
@@ -92,7 +92,7 @@ fn keyframe_codec_names_are_stable() {
 }
 
 // ---------------------------------------------------------------------------
-// Metric emission (core/observability.md catalog rows)
+// Metric emission
 // ---------------------------------------------------------------------------
 
 #[test]

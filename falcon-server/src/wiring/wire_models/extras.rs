@@ -9,7 +9,7 @@ use falcon_vision::{
 };
 use tracing::{info, warn};
 
-/// Plate reading per the [server/wiring] matrix (Plate reader row), or `None`
+/// Plate reading, or `None`
 /// with `plates.enabled = false`, the default, when no model is looked for
 /// (adr/0080). `vehicles_found` says whether object detection runs.
 ///
@@ -89,8 +89,7 @@ pub(in crate::wiring) async fn select_plates_with(
     }
 }
 
-/// The embedder events are searched in words with (adr/0081), per the
-/// [server/wiring] matrix (Event search row), or `None` with
+/// The embedder events are searched in words with (adr/0081), or `None` with
 /// `search.enabled = false`, the default, when no model is looked for.
 ///
 /// - **all three files present (verified)** → [`OrtClip`];

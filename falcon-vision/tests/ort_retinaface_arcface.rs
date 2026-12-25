@@ -1,7 +1,5 @@
 //! Model-gated integration test for the production ORT face stack:
-//! `OrtRetinaFaceDetector` + `OrtArcFaceEmbedder` (cv/face.md
-//! `OrtRetinaFaceDetector` / `OrtArcFaceEmbedder`, discharges cv/face.md V1+V2
-//! and server/wiring.md V7).
+//! `OrtRetinaFaceDetector` + `OrtArcFaceEmbedder`.
 //!
 //! These tests are `#[ignore]` by default because they need real RetinaFace and
 //! ArcFace ONNX model artefacts and a working ONNX Runtime — none of which live

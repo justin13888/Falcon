@@ -11,8 +11,7 @@ publish.workspace = true
 default = []
 # Exports the mockall-generated mocks of this crate's traits; always on under
 # cfg(test). falcon-vision's tests consume the port mocks. A crate keeps a
-# `mocks` feature only while another crate's tests consume it
-# (docs/architecture.md).
+# `mocks` feature only while another crate's tests consume it.
 mocks = ["dep:mockall"]
 
 [dependencies]

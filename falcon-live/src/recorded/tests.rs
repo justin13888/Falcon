@@ -5,8 +5,8 @@ use falcon_db::{ChunkRepo as _, SqlxChunkRepo};
 use super::*;
 use crate::test_helpers::Footage;
 
-/// Sequences restart at 0 per recording, so a segment is found by the pair
-/// and never by its sequence alone (stream/hls.md D8).
+/// Sequences restart at 0 per recording, so a segment is found by the pair and
+/// never by its sequence alone.
 #[tokio::test]
 async fn a_segment_is_named_by_its_recording_and_sequence() {
     let footage = Footage::new().await;

@@ -2,9 +2,9 @@
 //!
 //! The probe speaks the WS-Discovery revision the ONVIF core specification
 //! normatively references (April 2005, with WS-Addressing 200408) — that is
-//! the dialect actual Profile S devices answer (stream/onvif.md D5). The
-//! response parser matches by local name only, so a device answering with
-//! the OASIS 2009 (WS-Discovery 1.1) namespaces parses identically.
+//! the dialect actual Profile S devices answer. The response parser matches by
+//! local name only, so a device answering with the OASIS 2009 (WS-Discovery
+//! 1.1) namespaces parses identically.
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};

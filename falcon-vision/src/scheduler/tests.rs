@@ -393,9 +393,9 @@ impl KeyframeDecoder for FlakyDecoder {
     }
 }
 
-/// S48: crossing `decode_failure_threshold` consecutive decode failures
-/// publishes exactly one `cv:camera:{id}` Degraded event, and the first
-/// successful decode afterwards publishes exactly one Up.
+/// Crossing `decode_failure_threshold` consecutive decode failures publishes
+/// exactly one `cv:camera:{id}` Degraded event, and the first successful
+/// decode afterwards publishes exactly one Up.
 #[tokio::test]
 async fn consecutive_decode_failures_degrade_then_recover() {
     use falcon_core::{HealthStatus, SystemHealthEvent};
@@ -580,8 +580,8 @@ async fn decode_and_codec_paths_share_one_camera_signal() {
 }
 
 /// `forget_camera` clears every per-camera map entry and recovers the
-/// degradation this scheduler holds, so runtime camera removal leaves no
-/// stale throttle/debounce/health state behind (cv/pipeline.md).
+/// degradation this scheduler holds, so runtime camera removal leaves no stale
+/// throttle/debounce/health state behind.
 #[tokio::test]
 async fn forget_camera_clears_state_and_recovers_health() {
     use falcon_core::{HealthStatus, SystemHealthEvent};
@@ -667,8 +667,7 @@ async fn forget_camera_clears_state_and_recovers_health() {
 }
 
 /// Deterministic hand-rolled clock: each `now()` call advances virtual
-/// time by a fixed step. `falcon-core` gains a shared `TestClock` in S25;
-/// until then this local stand-in drives the throttle without real sleeps.
+/// time by a fixed step. It drives the throttle without real sleeps.
 struct StepClock {
     start: Timestamp,
     step_ms: i64,
@@ -716,7 +715,7 @@ impl ObjectDetector for CountingDetector {
     }
 }
 
-/// cv/pipeline.md step 6: the `last_emit` debounce entry records the last
+/// The `last_emit` debounce entry records the last
 /// EMISSION. A failed insert with no deferred queue emits nothing, so it
 /// must not arm the debounce — otherwise one DB hiccup suppresses the
 /// next detection for the whole window despite nothing being persisted
@@ -779,9 +778,9 @@ async fn failed_insert_without_deferred_queue_does_not_arm_debounce() {
     );
 }
 
-/// cv/pipeline.md: only `sample_interval = 0` disables the throttle. A
-/// sub-millisecond interval must still throttle — `as_millis()`
-/// truncation used to zero it out and process every keyframe.
+/// Only `sample_interval = 0` disables the throttle. A sub-millisecond
+/// interval must still throttle — `as_millis()` truncation used to zero it out
+/// and process every keyframe.
 #[tokio::test]
 async fn sub_millisecond_sample_interval_still_throttles() {
     /// Deterministic clock advancing 100µs per `now()` call.
@@ -845,7 +844,7 @@ async fn sub_millisecond_sample_interval_still_throttles() {
     );
 }
 
-/// S18 verification (SLICES.md): 10 keyframes spanning ~1s at a 500ms
+/// 10 keyframes spanning ~1s at a 500ms
 /// `sample_interval` yield at most 3 inferences. Uses `StepClock` so the
 /// per-camera pre-inference throttle is exercised deterministically without
 /// real time. With the empty-detection detector the scheduler calls
@@ -910,11 +909,10 @@ impl DecodedKeyframeSink for RecordingSink {
     }
 }
 
-/// S64 short-GOP fixture ([stream/keyframes] "Two consumers"): keyframes
-/// every 100ms against a 500ms `detection.interval`. The motion sink must
-/// see EVERY keyframe (decode-then-throttle) while inference stays
-/// throttled to 1..=3 runs — the exact ordering that would silently miss
-/// motion if the throttle sat in front of the decode.
+/// Keyframes every 100ms against a 500ms `sample_interval`. The motion sink must see EVERY keyframe
+/// (decode-then-throttle) while inference stays throttled to 1..=3 runs — the
+/// exact ordering that would silently miss motion if the throttle sat in front
+/// of the decode.
 #[tokio::test]
 async fn short_gop_gate_sees_every_keyframe_while_inference_is_throttled() {
     let detector = Arc::new(CountingDetector::default());
@@ -1008,14 +1006,13 @@ impl KeyframeDecoder for H264OnlyDecoder {
     }
 }
 
-/// S63 codec gate (cv/pipeline.md D7): a burst of H.265 keyframes
-/// against the CPU backend excludes the camera exactly once — one
-/// `cv:camera:{id}` Degraded event, zero decode attempts, zero
-/// decode-failure accounting — and H.264 keyframes from the same
-/// camera afterwards recover the component and run analysis normally.
-/// No per-keyframe failure storm: `decode_failure_threshold` is set
-/// BELOW the number of H.265 keyframes, so if the gate misrouted them
-/// into the decode-failure path this test would see extra events.
+/// A burst of H.265 keyframes against the CPU backend excludes
+/// the camera exactly once — one `cv:camera:{id}` Degraded event, zero decode
+/// attempts, zero decode-failure accounting — and H.264 keyframes from the
+/// same camera afterwards recover the component and run analysis normally. No
+/// per-keyframe failure storm: `decode_failure_threshold` is set BELOW the
+/// number of H.265 keyframes, so if the gate misrouted them into the
+/// decode-failure path this test would see extra events.
 #[tokio::test]
 async fn hevc_on_cpu_backend_is_excluded_once_then_h264_recovers() {
     use falcon_core::{HealthStatus, SystemHealthEvent};
@@ -1102,8 +1099,8 @@ async fn hevc_on_cpu_backend_is_excluded_once_then_h264_recovers() {
     );
 }
 
-/// S63: an H.264 camera on the CPU backend is byte-for-byte unaffected
-/// by the codec gate — no exclusion event, every keyframe decoded.
+/// An H.264 camera on the CPU backend is byte-for-byte unaffected by the codec
+/// gate — no exclusion event, every keyframe decoded.
 #[tokio::test]
 async fn h264_on_cpu_backend_is_unaffected_by_the_codec_gate() {
     let decoder = Arc::new(H264OnlyDecoder::new());
@@ -1156,11 +1153,10 @@ async fn h264_on_cpu_backend_is_unaffected_by_the_codec_gate() {
     );
 }
 
-/// S63: every codec-gate skip is counted
-/// (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`,
-/// core/observability.md), while the `cv:camera:{id}` degradation fires
-/// exactly once — ongoing exclusion is visible from metrics alone, but
-/// never a per-keyframe event storm.
+/// Every codec-gate skip is counted
+/// (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`), while the
+/// `cv:camera:{id}` degradation fires exactly once — ongoing exclusion is
+/// visible from metrics alone, but never a per-keyframe event storm.
 #[tokio::test]
 async fn unsupported_codec_skips_are_counted_but_degrade_once() {
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};

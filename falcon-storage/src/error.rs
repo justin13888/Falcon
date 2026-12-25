@@ -145,8 +145,7 @@ pub enum BackendError {
 /// full (ENOSPC) or the filesystem was remounted read-only (EROFS) — the two
 /// degradation modes a failing/full local disk presents. Classified from the
 /// error source chain by [`BackendError::media_condition`]; surfaced as the
-/// `falcon_storage_media_condition_total` counter and in readiness detail
-/// ([storage/interface](../../docs/storage/interface.md)).
+/// `falcon_storage_media_condition_total` counter and in readiness detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCondition {
     Full,

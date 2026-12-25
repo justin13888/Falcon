@@ -133,9 +133,9 @@ pub(super) async fn select(
         None
     };
     // Face matcher: a `CosineFaceMatcher` is built unconditionally so the
-    // API's face enrollment and deletion always have a handle
-    // to `refresh()` after they commit (cv/face.md freshness contract). It is
-    // only handed to the scheduler for live matching when `face.enabled`.
+    // API's face enrollment and deletion always have a handle to `refresh()`
+    // after they commit. It is only handed to the scheduler for live matching
+    // when `face.enabled`.
     let models = Models::assemble(
         object_detector,
         face_detector,

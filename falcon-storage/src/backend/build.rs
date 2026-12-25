@@ -20,7 +20,7 @@ impl OpendalStorage {
     /// lossy conversion would silently write under a different directory than
     /// the durable variant's fsync path uses. Non-UTF-8 roots are rejected
     /// loudly here so both paths derive from the same canonical
-    /// representation (storage/backends.md).
+    /// representation.
     pub fn filesystem(root: impl AsRef<Path>) -> Result<Self, StorageError> {
         let root = root.as_ref();
         let Some(root_str) = root.to_str() else {
@@ -52,9 +52,9 @@ impl OpendalStorage {
 
     /// Filesystem-backed storage whose `put` fsyncs the file and its parent
     /// directory after close, so a completed write survives power loss
-    /// (`storage.fsync_on_write`, storage/backends.md). Inherits
-    /// [`filesystem`](Self::filesystem)'s UTF-8 root requirement, so the
-    /// fsync path and opendal's write path always name the same directory.
+    /// (`storage.fsync_on_write`). Inherits [`filesystem`](Self::filesystem)'s
+    /// UTF-8 root requirement, so the fsync path and opendal's write path
+    /// always name the same directory.
     pub fn filesystem_durable(root: impl AsRef<Path>) -> Result<Self, StorageError> {
         let mut this = Self::filesystem(root.as_ref())?;
         this.fsync_root = Some(root.as_ref().to_path_buf());

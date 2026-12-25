@@ -42,9 +42,9 @@ pub trait SegmentRepo: Send + Sync + 'static {
         byte_offset: u64,
     ) -> Result<u64, DbError>;
     /// Point read on the unique `(recording_id, sequence)` pair — the exact
-    /// identity a `segments/<sequence>.m4s?rec=<recording_id>` URI names
-    /// ([stream/hls](../../../docs/stream/hls.md) D8). Backs segment fetch
-    /// for VOD playback, where the pair may be arbitrarily old.
+    /// identity a `segments/<sequence>.m4s?rec=<recording_id>` URI names.
+    /// Backs segment fetch for VOD playback, where the pair may be arbitrarily
+    /// old.
     async fn get_by_recording_and_sequence(
         &self,
         recording_id: RecordingId,
@@ -56,11 +56,9 @@ pub trait SegmentRepo: Send + Sync + 'static {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError>;
-    /// Segments whose `started_at` falls in the half-open `[from, to)`
-    /// window, `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the
-    /// `playbackTimeline` page feed and the VOD playlist generator's query
-    /// ([api/graphql](../../../docs/api/graphql.md),
-    /// [stream/hls](../../../docs/stream/hls.md)). Without the fragments
+    /// Segments whose `started_at` falls in the half-open `[from, to)` window,
+    /// `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the playback
+    /// timeline's page feed and the VOD playlist generator's query. Without the fragments
     /// spooled at a replica that is gone: nothing can read them until it is
     /// back to seal them (adr/0075).
     async fn list_for_camera_in_window(
@@ -565,8 +563,7 @@ mod tests {
     }
 
     /// The window query pages with `LIMIT ? OFFSET ?` in ascending
-    /// `started_at` order — the `playbackTimeline` resolver's feed
-    /// (api/graphql.md pagination policy).
+    /// `started_at` order — the playback timeline's feed.
     async fn list_for_camera_in_window_orders_ascending_and_paginates(pool: Pool) {
         let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
@@ -610,9 +607,9 @@ mod tests {
         assert!(page.is_empty());
     }
 
-    /// `get_by_recording_and_sequence` resolves the exact unique pair —
-    /// same sequence under a different recording is a distinct segment
-    /// (stream/hls.md D8) — and misses as `None`, not an error.
+    /// `get_by_recording_and_sequence` resolves the exact unique pair — same
+    /// sequence under a different recording is a distinct segment — and misses
+    /// as `None`, not an error.
     async fn get_by_recording_and_sequence_resolves_exact_pair(pool: Pool) {
         let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool.clone());

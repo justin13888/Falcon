@@ -22,10 +22,10 @@ use super::tracks::{select_audio_stream, stream_parameters_from_video, supported
 use super::{CameraIngest, FrameStream, USER_AGENT, build_credentials};
 
 /// Production ingest for `rtsp://` cameras, built on the pure-Rust `retina`
-/// RTSP/RTP client (stream/ingest.md D2). Constructed lazily: `new` captures
-/// URL, credentials, and transport; no I/O happens until [`start`], which runs
-/// exactly one DESCRIBE/SETUP/PLAY attempt and never retries internally —
-/// reconnection is the supervisor's job (`falcon_record::CameraSupervisor`, D4).
+/// RTSP/RTP client. Constructed lazily: `new` captures URL, credentials, and
+/// transport; no I/O happens until [`start`], which runs exactly one
+/// DESCRIBE/SETUP/PLAY attempt and never retries internally — reconnection is
+/// the supervisor's job (`falcon_record::CameraSupervisor`).
 ///
 /// [`start`]: RetinaCameraIngest::start
 #[derive(Debug, Clone)]
@@ -44,12 +44,11 @@ pub struct RetinaCameraIngest {
     /// redacted in `Debug` and zeroized on drop.
     inline_password: Option<CameraPassword>,
     transport: RtspTransport,
-    /// Timeouts + invalid-frame budget ([configuration] `[ingest]`).
+    /// Timeouts + invalid-frame budget.
     ingest_cfg: IngestConfig,
-    /// Whether to SETUP a supported SDP audio stream alongside video
-    /// (stream/ingest.md "Audio demux"). **Off by default**: audio capture is
-    /// legally restricted in many jurisdictions (cv/audio.md D7), so the
-    /// composition root opts in explicitly via [`with_audio`] when
+    /// Whether to SETUP a supported SDP audio stream alongside video. **Off by
+    /// default**: audio capture is legally restricted in many jurisdictions,
+    /// so the composition root opts in explicitly via [`with_audio`] when
     /// `audio.enabled` is set.
     ///
     /// [`with_audio`]: Self::with_audio
@@ -75,10 +74,9 @@ impl RetinaCameraIngest {
         }
     }
 
-    /// Opt in to demuxing the camera's audio stream (AAC per RFC 3640 or
-    /// G.711 PCM) alongside video. A camera without a supported audio stream
-    /// is unaffected; audio setup failure is never fatal to video
-    /// (stream/ingest.md "Audio demux").
+    /// Opt in to demuxing the camera's audio stream (AAC per RFC 3640 or G.711
+    /// PCM) alongside video. A camera without a supported audio stream is
+    /// unaffected; audio setup failure is never fatal to video.
     #[must_use]
     pub fn with_audio(mut self, enabled: bool) -> Self {
         self.audio_enabled = enabled;
@@ -86,7 +84,7 @@ impl RetinaCameraIngest {
     }
 
     /// Whether audio demux is opted in — the composition root's wiring of
-    /// `audio.enabled` is asserted through this ([server/wiring] matrix).
+    /// `audio.enabled` is asserted through this.
     #[must_use]
     pub fn audio_enabled(&self) -> bool {
         self.audio_enabled
@@ -121,7 +119,7 @@ impl RetinaCameraIngest {
     /// Resolve credentials, reading the password from the env var named by
     /// `password_env` (or taking an inline password verbatim). `Ok(None)`
     /// means anonymous. A missing/unreadable env var is a
-    /// `StreamError::Ingest` (stream/ingest.md: credentials at `start`).
+    /// `StreamError::Ingest` (credentials at `start`).
     pub(crate) fn resolve_credentials(&self) -> Result<Option<Credentials>, StreamError> {
         if let (Some(username), Some(password)) = (&self.username, &self.inline_password) {
             return Ok(Some(Credentials {
@@ -200,9 +198,8 @@ impl CameraIngest for RetinaCameraIngest {
         // Audio: when opted in and the SDP offers a supported audio stream
         // (AAC per RFC 3640, G.711 PCM), SETUP it alongside video on the same
         // session. Failure is never fatal to video: an unsupported or
-        // malformed audio stream is dropped here with a warn naming the
-        // codec, and the session continues video-only (stream/ingest.md
-        // "Audio demux").
+        // malformed audio stream is dropped here with a warn naming the codec,
+        // and the session continues video-only.
         let mut audio: Option<(usize, AudioParameters)> = if self.audio_enabled {
             select_audio_stream(self.camera_id, session.streams())
         } else {
@@ -266,9 +263,8 @@ impl CameraIngest for RetinaCameraIngest {
             // pts/dts are normalized to the first frame's timestamp. The
             // origin is shared between the video and audio streams (retina
             // aligns their elapsed clocks via the PLAY response's RTP-Info
-            // rtptime under its default timestamp policy), so an audio
-            // frame's pts shares the video stream's origin
-            // (stream/recording.md A5).
+            // rtptime under its default timestamp policy), so an audio frame's
+            // pts shares the video stream's origin.
             let mut first_secs: Option<f64> = None;
             let mut invalid_gate = InvalidFrameGate::new(max_invalid);
             loop {
@@ -280,7 +276,7 @@ impl CameraIngest for RetinaCameraIngest {
                 let item = match tokio::time::timeout(read_timeout, demuxed.next()).await {
                     Ok(Some(item)) => item,
                     // `None`: clean teardown by the camera. Ending the stream
-                    // lets the supervisor reconnect with backoff (D4).
+                    // lets the supervisor reconnect with backoff.
                     Ok(None) => return,
                     Err(_) => {
                         yield Err(timeout_error(camera_id, "read", read_timeout));
@@ -334,7 +330,7 @@ impl CameraIngest for RetinaCameraIngest {
                             payload,
                             kind: FrameKind::Video(codec),
                             pts,
-                            // No B-frames from these cameras: dts == pts (A2).
+                            // No B-frames from these cameras: dts == pts.
                             dts: pts,
                             is_keyframe,
                             received_at: Timestamp::now(),
@@ -362,7 +358,7 @@ impl CameraIngest for RetinaCameraIngest {
                             dts: pts,
                             // Keyframes have no meaning for audio; the
                             // recorder's cut policy never keys on an audio
-                            // frame (stream/ingest.md "Audio demux").
+                            // frame.
                             is_keyframe: false,
                             received_at: Timestamp::now(),
                         });

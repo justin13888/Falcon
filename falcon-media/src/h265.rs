@@ -1,13 +1,11 @@
-//! H.265 (HEVC) NAL-layer helpers for the ingest path (stream/ingest.md
-//! "H.265 (HEVC) demux").
+//! H.265 (HEVC) NAL-layer helpers for the ingest path.
 //!
 //! RTP depacketization itself (RFC 7798 single NAL / AP / FU reassembly) is
-//! retina's job — Falcon never sees an RTP packet boundary (ingest.md A1).
-//! What lives here is the NAL-header arithmetic the ingest needs on top of
-//! whole access units: the 6-bit `nal_unit_type` read, IRAP classification
-//! (keyframe rule D3), and extraction of VPS/SPS/PPS from the
-//! `HEVCDecoderConfigurationRecord` retina exposes as `extra_data` — the
-//! exact H.265 counterpart of the avcC path.
+//! retina's job — Falcon never sees an RTP packet boundary. What lives here is
+//! the NAL-header arithmetic the ingest needs on top of whole access units:
+//! the 6-bit `nal_unit_type` read, IRAP classification (what counts as a keyframe), and
+//! extraction of VPS/SPS/PPS from the `HEVCDecoderConfigurationRecord` retina
+//! exposes as `extra_data` — the exact H.265 counterpart of the avcC path.
 
 use bytes::Bytes;
 
@@ -32,7 +30,7 @@ pub fn nal_unit_type(first_header_byte: u8) -> Option<u8> {
 /// True for IRAP NAL unit types — `BLA_W_LP` (16) through `RSV_IRAP_VCL23`
 /// (23) inclusive, covering `IDR_W_RADL` (19), `IDR_N_LP` (20), and `CRA_NUT`
 /// (21). An access unit containing any of these is a keyframe, the H.265 half
-/// of the codec-symmetric rule (ingest.md D3).
+/// of the codec-symmetric rule.
 pub fn is_irap(nal_unit_type: u8) -> bool {
     (16..=23).contains(&nal_unit_type)
 }

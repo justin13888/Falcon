@@ -1,5 +1,5 @@
-// Glass-to-glass latency of a camera's live stream in a headless browser
-// (docs/operations/testing.md "Live latency"). Driven by
+// Glass-to-glass latency of a camera's live stream in a headless browser (adr/0068).
+// Driven by
 // falcon-server/tests/live_latency.rs, which films a clock: every frame
 // carries the wall-clock millisecond it was drawn at. This plays the stream
 // with the ops UI's own player, reads the clock off the displayed pixels, and

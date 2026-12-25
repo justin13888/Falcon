@@ -200,10 +200,10 @@ where
     };
 
     // The tonic exporter's channel spawns its worker with `tokio::spawn`,
-    // which panics outside a runtime context. Refuse
-    // with a typed startup error instead so the requirement (A2 in
-    // core/observability.md) is enforced rather than assumed; `serve` builds
-    // its runtime first and calls `init` under `Runtime::enter`.
+    // which panics outside a runtime context. Refuse with a typed startup
+    // error instead so the requirement is enforced rather than assumed;
+    // `serve` builds its runtime first and calls `init` under
+    // `Runtime::enter`.
     if tokio::runtime::Handle::try_current().is_err() {
         return Err(ObservabilityError::Otlp(
             "the OTLP batch exporter requires a running Tokio runtime; \
@@ -214,9 +214,9 @@ where
 
     let sampler = sampler_for(config.trace_sample_ratio);
 
-    // `builder_empty`, not `builder`: the default detectors read
-    // `OTEL_*` environment variables, and the resource comes from config
-    // only, as the log filter does (D2).
+    // `builder_empty`, not `builder`: the default detectors read `OTEL_*`
+    // environment variables, and the resource comes from config only, as the
+    // log filter does.
     let resource = Resource::builder_empty()
         .with_service_name(config.service_name.clone())
         .build();
@@ -284,9 +284,8 @@ mod tests {
         }
     }
 
-    /// D2 (core/observability.md): the filter comes from config only —
-    /// `RUST_LOG` must be inert because the filter is built with `try_new`,
-    /// never `from_default_env`.
+    /// The filter comes from config only — `RUST_LOG` must be inert
+    /// because the filter is built with `try_new`, never `from_default_env`.
     #[test]
     fn rust_log_env_is_inert() {
         Jail::expect_with(|jail| {
@@ -348,9 +347,9 @@ mod tests {
         }
     }
 
-    /// Regression for S55 / observability.md A2: installing the OTLP batch
+    /// Installing the OTLP batch
     /// exporter outside a Tokio runtime must be a typed startup error, never
-    /// a `tokio::spawn` panic (the pre-S55 failure mode).
+    /// a `tokio::spawn` panic.
     #[test]
     fn otlp_install_outside_runtime_is_a_typed_error() {
         assert!(

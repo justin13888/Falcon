@@ -31,8 +31,7 @@ pub enum StreamError {
     /// boxes the muxer writes — the 16.16 fixed-point fields (`tkhd`
     /// width/height, the audio sample entry's `samplerate`) hold at most
     /// 65535. Left unguarded, `value << 16` silently wraps and the init
-    /// segment lies to every player; the muxer refuses instead
-    /// (stream/recording.md "Audio track").
+    /// segment lies to every player; the muxer refuses instead.
     #[error(
         "{field} {value} exceeds the fMP4 16.16 fixed-point range (max 65535); \
          refusing to write a wrapped init segment"

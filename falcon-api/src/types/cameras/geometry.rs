@@ -5,8 +5,8 @@ use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
-/// top-left (stream/recording.md "Per-camera polygon zones"), with the
-/// object filters that make a review item an alert (adr/0038).
+/// top-left, with the object filters that make a review item an alert
+/// (adr/0038).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraZone {
     pub name: String,

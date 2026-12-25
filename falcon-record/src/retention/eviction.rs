@@ -42,8 +42,7 @@ const VISITS_PER_DELETION: u32 = 8;
 /// tick: past this many it is the store that fails, not the chunks.
 const EVICTION_MAX_FAILURES: usize = 16;
 
-/// Tunables for eviction ([stream/retention](../../docs/stream/retention.md)
-/// eviction).
+/// Tunables for eviction.
 #[derive(Debug, Clone)]
 pub struct EvictionConfig {
     /// How long the cameras must be able to go on writing at the rate they
@@ -59,9 +58,9 @@ pub struct EvictionConfig {
 }
 
 impl RetentionSweeper {
-    /// Keep the disk `pressure` reads, the one footage is stored on, able to take `config.horizon` of
-    /// recording by evicting footage, regardless of every camera's recording
-    /// settings ([stream/retention] eviction, D5).
+    /// Keep the disk `pressure` reads, the one footage is stored on, able to
+    /// take `config.horizon` of recording by evicting footage, regardless of
+    /// every camera's recording settings.
     #[must_use]
     pub fn with_disk_eviction(
         mut self,

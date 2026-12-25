@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use falcon_media::VideoCodec;
 
-/// Which stream codecs the process's selected CV decode backend can turn
-/// into pixels for analysis, plus the backend's name for diagnostics.
-/// Populated by the composition root from `KeyframeDecoder::supports`
-/// (cv/pipeline.md "Codec capability", D7) and handed to each
-/// [`LumaDeltaGate`](super::LumaDeltaGate); the gate itself never touches the decoder. A camera
-/// whose stream codec is absent from `codecs` can never receive an analysis
-/// verdict, so the gate fails open on the first frame instead of waiting out
-/// the starvation latch ([stream/recording] D11).
+/// Which stream codecs the process's selected CV decode backend can turn into
+/// pixels for analysis, plus the backend's name for diagnostics. Populated by
+/// the composition root from `KeyframeDecoder::supports` and handed to each
+/// [`LumaDeltaGate`](super::LumaDeltaGate); the gate itself never touches the
+/// decoder. A camera whose stream codec is absent from `codecs` can never
+/// receive an analysis verdict, so the gate fails open on the first frame
+/// instead of waiting out the starvation latch.
 #[derive(Debug, Clone)]
 pub struct AnalysisCapability {
     /// The decode backend's `name()` (`"openh264"`).
@@ -28,8 +27,8 @@ impl AnalysisCapability {
     }
 }
 
-/// Per-camera thresholds for [`LumaDeltaGate`](super::LumaDeltaGate), populated from the
-/// `cameras.<label>.motion_*` config keys ([configuration](../../docs/configuration.md)).
+/// Per-camera thresholds for [`LumaDeltaGate`](super::LumaDeltaGate),
+/// populated from the `cameras.<label>.motion_*` config keys.
 #[derive(Debug, Clone)]
 pub struct LumaDeltaConfig {
     /// Fraction of the (zone's) analysis pixels that must change before the
@@ -41,15 +40,13 @@ pub struct LumaDeltaConfig {
     /// Per-pixel absolute luma delta (of 0..255) counted as changed
     /// (`motion_luma_threshold`); below it is sensor noise.
     pub luma_threshold: u8,
-    /// Media time (PTS delta, never wall clock — recording.md D2) that must
-    /// pass with no confirmed trigger before `Active` releases to `Idle`
+    /// Media time (PTS delta, never wall clock) that must pass with no
+    /// confirmed trigger before `Active` releases to `Idle`
     /// (`motion_cooldown_seconds`).
     pub cooldown: Duration,
-    /// Named polygon zones (`cameras.<label>.zones`,
-    /// [stream/recording] "Per-camera polygon zones"), sensitivities already
+    /// Named polygon zones (`cameras.<label>.zones`), sensitivities already
     /// resolved. Empty = one implicit zone covering the whole frame at
-    /// [`Self::sensitivity`], reported under the `zone="frame"` metric
-    /// label.
+    /// [`Self::sensitivity`], reported under the `zone="frame"` metric label.
     pub zones: Vec<MotionZone>,
 }
 

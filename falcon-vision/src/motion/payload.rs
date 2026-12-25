@@ -9,7 +9,7 @@ use falcon_media::{MediaFrame, MotionDecision, MotionGate, StreamError};
 /// current frame differs from the previous frame's by more than
 /// `delta_bytes`.
 ///
-/// **Retired to a dev/test stand-in** ([stream/recording] Design): it
+/// **Retired to a dev/test stand-in**: it
 /// approximates "something changed" only because keyframes and inter-frames
 /// differ in size — a property of the encoder, not of the scene. It survives
 /// for tests and benchmarks that need a deterministic, decode-free gate and

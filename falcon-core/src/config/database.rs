@@ -35,12 +35,11 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     /// Run pending migrations automatically on startup.
     pub auto_migrate: bool,
-    /// WAL auto-checkpoint threshold in pages ([db/repositories] D9). SQLite
-    /// applies 1000 implicitly; Falcon states it so the durability policy is
-    /// readable in one place and tunable for flash-wear-sensitive installs
-    /// ([operations/host-setup]). `0` disables auto-checkpointing entirely,
-    /// which is only safe alongside `checkpoint_on_shutdown` plus an
-    /// operator-driven checkpoint schedule.
+    /// WAL auto-checkpoint threshold in pages. SQLite applies 1000 implicitly;
+    /// Falcon states it so the durability policy is readable in one place and
+    /// tunable for flash-wear-sensitive installs. `0` disables
+    /// auto-checkpointing entirely, which is only safe alongside
+    /// `checkpoint_on_shutdown` plus an operator-driven checkpoint schedule.
     #[validate(range(max = 1_000_000))]
     pub wal_autocheckpoint_pages: u32,
     /// Cap on the `-wal` file after a checkpoint, in bytes
@@ -51,9 +50,8 @@ pub struct DatabaseConfig {
     #[validate(range(max = 68_719_476_736u64))]
     pub journal_size_limit_bytes: u64,
     /// Run `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown, after
-    /// every writer has drained ([db/repositories] D9). Leaves a clean,
-    /// empty WAL so the next boot's `quick_check` reads only the main
-    /// database file.
+    /// every writer has drained. Leaves a clean, empty WAL so the next boot's
+    /// `quick_check` reads only the main database file.
     pub checkpoint_on_shutdown: bool,
 }
 

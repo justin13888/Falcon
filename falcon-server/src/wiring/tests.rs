@@ -23,9 +23,9 @@ use super::wire_motion::{
     select_motion_gate,
 };
 
-/// S43: a `SystemHealth` bus event lands as a `system_events` row with
-/// the pinned severity mapping, making `GET /api/system/health-events`
-/// observe live degradations ([core/event-bus] convention).
+/// A `SystemHealth` bus event lands as a `system_events` row with the pinned
+/// severity mapping, making `GET /api/system/health-events` observe live
+/// degradations.
 #[tokio::test]
 async fn health_recorder_persists_system_health_events() {
     use falcon_core::{Event, EventPayload, HealthStatus, SystemHealthEvent};
@@ -70,8 +70,8 @@ async fn health_recorder_persists_system_health_events() {
 }
 
 /// Mirrors the wiring pattern: a long-running task that dies (a retention
-/// sweeper, a CV scheduler) is made again and run again, and the process
-/// keeps running ([core/shutdown] D1, adr/0054).
+/// sweeper, a CV scheduler) is made again and run again, and the process keeps
+/// running (adr/0054).
 #[tokio::test(start_paused = true)]
 async fn a_dead_supervised_task_restarts_without_tripping_the_root() {
     let shutdown = GracefulShutdown::new();
@@ -252,7 +252,7 @@ fn keyframe_decoder_is_timed_openh264_with_h264_only_capability() {
 }
 
 /// Stand-in for the keyframe decoder in gate-selection tests: the CPU
-/// backend's capability (H.264 only, cv/pipeline.md D7).
+/// backend's capability (H.264 only).
 fn cpu_capability() -> AnalysisCapability {
     AnalysisCapability {
         backend: "openh264".to_string(),
@@ -261,9 +261,8 @@ fn cpu_capability() -> AnalysisCapability {
 }
 
 /// The capability handed to the gates mirrors `KeyframeDecoder::supports`
-/// exactly: the CPU backend declares H.264 only (cv/pipeline.md D7), so
-/// an H.265 camera's gate fails open instead of starving
-/// ([stream/recording] D11).
+/// exactly: the CPU backend declares H.264 only, so an H.265 camera's gate
+/// fails open instead of starving.
 #[test]
 fn analysis_capability_mirrors_decoder_supports() {
     let decoder: Arc<dyn falcon_vision::KeyframeDecoder> =
@@ -273,7 +272,7 @@ fn analysis_capability_mirrors_decoder_supports() {
     assert!(cap.supports(VideoCodec::H264));
     assert!(
         !cap.supports(VideoCodec::H265),
-        "openh264 must not claim HEVC — that is exactly the starvation the D11 latch guards"
+        "openh264 must not claim HEVC — that is exactly the starvation the fail-open latch guards"
     );
 }
 
@@ -281,8 +280,7 @@ fn analysis_capability_mirrors_decoder_supports() {
 fn motion_mode_selects_luma_delta_gate() {
     // A camera whose recording settings use motion mode gets the production
     // `LumaDeltaGate` built from the camera's thresholds; the
-    // `PayloadDeltaGate` stand-in is never reachable from config
-    // ([stream/recording] Design, [server/wiring] matrix).
+    // `PayloadDeltaGate` stand-in is never reachable from config.
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
         recording: falcon_core::RecordingSettings {
@@ -300,9 +298,9 @@ fn motion_mode_selects_luma_delta_gate() {
     assert!(selected.onvif.is_none(), "onvif_events is off by default");
 }
 
-/// S80: with both sensors the composite leads with vision and keeps the
+/// With both sensors the composite leads with vision and keeps the
 /// device-backed gate in hand for the moment analysis turns out to be
-/// impossible ([stream/recording] D11 handover).
+/// impossible.
 #[test]
 fn onvif_events_with_motion_mode_selects_the_composite() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
@@ -445,10 +443,9 @@ fn no_onvif_events_means_no_driver() {
     );
 }
 
-/// S65: `cameras.<label>.zones` reach the gate with each zone's
-/// sensitivity resolved — an explicit `sensitivity` wins, an absent one
-/// inherits the camera's `motion_sensitivity`
-/// ([configuration] `zones[].sensitivity`).
+/// `cameras.<label>.zones` reach the gate with each zone's sensitivity
+/// resolved — an explicit `sensitivity` wins, an absent one inherits the
+/// camera's `motion_sensitivity`.
 #[test]
 fn motion_zones_resolve_inherited_sensitivity() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
@@ -500,8 +497,8 @@ fn no_motion_mode_selects_always_record() {
     );
 }
 
-/// S64: the `MotionGateDirectory` sink routes a decoded keyframe to the
-/// right camera's gate and ignores cameras with no registered gate.
+/// The `MotionGateDirectory` sink routes a decoded keyframe to the right
+/// camera's gate and ignores cameras with no registered gate.
 #[test]
 fn motion_gate_directory_routes_by_camera() {
     use falcon_vision::DecodedKeyframeSink as _;
@@ -520,22 +517,21 @@ fn motion_gate_directory_routes_by_camera() {
     dir.keyframe_decoded(gated, std::time::Duration::from_secs(2), &image);
 }
 
-/// S68 Verify: `audio.enabled = false` (the default) wires NOTHING — no
+/// `audio.enabled = false` (the default) wires NOTHING — no
 /// classifier is selected, no frame channel exists, and (at the spawn
 /// site, which is gated on this same `Option`) no analyzer task is ever
 /// spawned.
 #[tokio::test]
 async fn audio_disabled_builds_no_rig_at_all() {
     let audio = falcon_core::AudioConfig::default();
-    assert!(!audio.enabled, "audio must default off (cv/audio.md D7)");
+    assert!(!audio.enabled, "audio must default off");
     let rig = build_audio_rig(&audio).await.expect("rig build");
     assert!(rig.is_none(), "no classifier, no channel, no task");
 }
 
-/// S68 Verify: with audio on and no model file, the stub classifier is
-/// selected (and the selection path logs the loud warning) instead of
-/// failing startup — recording is never hostage to a CV asset
-/// ([server/wiring] D3 exception, cv/audio.md D4).
+/// With audio on and no model file, the stub classifier is selected (and the
+/// selection path logs the loud warning) instead of failing startup —
+/// recording is never hostage to a CV asset.
 #[tokio::test]
 async fn audio_on_with_missing_model_selects_stub() {
     let audio = falcon_core::AudioConfig {
@@ -1087,8 +1083,8 @@ async fn both_face_models_give_an_enroller_that_shares_them() {
     }
 }
 
-/// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
-/// model must never silently degrade to the stub.
+/// An integrity failure aborts startup — a wrong-hash model must never
+/// silently degrade to the stub.
 #[tokio::test]
 async fn audio_integrity_failure_aborts() {
     use std::io::Write as _;
@@ -1105,9 +1101,9 @@ async fn audio_integrity_failure_aborts() {
     assert!(matches!(err, CvError::IntegrityFailed { .. }));
 }
 
-/// S68: the analyzer's trigger path — `MotionGateDirectory` as
-/// `RecordingTrigger` — forces exactly the target camera's gate open;
-/// a camera with no registered gate (AlwaysRecord) is a no-op.
+/// The analyzer's trigger path — `MotionGateDirectory` as `RecordingTrigger` —
+/// forces exactly the target camera's gate open; a camera with no registered
+/// gate (AlwaysRecord) is a no-op.
 #[tokio::test]
 async fn recording_trigger_forces_only_the_target_gate() {
     use falcon_media::{FrameKind, MediaFrame, MotionDecision, MotionGate as _, VideoCodec};

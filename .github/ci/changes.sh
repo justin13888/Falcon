@@ -7,7 +7,8 @@
 #   rust     fmt, clippy, the feature union, nextest, rustdoc, OpenAPI drift
 #   ui       the ops UI (falcon-server/ui): typecheck, tests, build
 #            and API-type drift
-#   site     the docs site build (falcon-docs, docs, adr)
+#   site     the docs site build (falcon-docs, docs, adr, the OpenAPI
+#            document)
 #   adr      decision records and their renderer
 #   commits  the commit-message rule and its fixtures
 #
@@ -39,12 +40,13 @@ else
     esac
 
     # The OpenAPI document generates the ops UI's committed API types
-    # (adr/0002), so a change to it must run the UI's drift guard.
+    # (adr/0002) and the site's API reference (adr/0085), so a change to it
+    # must run the UI's drift guard and the site build.
     case "$path" in
       falcon-server/ui/* | falcon-api/openapi.json) hit[ui]=true ;;
     esac
     case "$path" in
-      falcon-docs/* | docs/* | docs | adr/*) hit[site]=true ;;
+      falcon-docs/* | docs/* | docs | adr/* | falcon-api/openapi.json) hit[site]=true ;;
     esac
     case "$path" in
       adr/* | falcon-docs/scripts/*) hit[adr]=true ;;

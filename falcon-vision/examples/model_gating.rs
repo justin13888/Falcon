@@ -4,12 +4,11 @@
 //! cargo run -p falcon-vision --example model_gating
 //! ```
 //!
-//! Falcon ships no ONNX models: YOLOv8's weights are AGPL-3.0 with a
-//! separate commercial licence, so redistributing them is not ours to do
-//! ([cv/detection.md], [cv/models.md] D3). An operator provisions the files
-//! themselves. That makes "detection is silently doing nothing" the single
-//! most likely first-run confusion, and this example walks the exact
-//! decision the composition root makes.
+//! Falcon ships no ONNX models: YOLOv8's weights are AGPL-3.0 with a separate
+//! commercial licence, so redistributing them is not ours to do. An operator
+//! provisions the files themselves. That makes "detection is silently doing
+//! nothing" the single most likely first-run confusion, and this example walks
+//! the exact decision the composition root makes.
 //!
 //! `ModelStore::ensure` has three outcomes, and the difference between them
 //! is the whole design:
@@ -20,11 +19,10 @@
 //! | **file absent** | no camera is analysed, and a loud startup warning |
 //! | **hash configured and mismatched** | **startup aborts** |
 //!
-//! The asymmetry is deliberate ([cv/models.md] D2). A missing model is a
-//! deployment that has not finished, which should run and complain. A model
-//! whose hash does not match is a file that is not what the operator
-//! declared, which is a security question -- so it fails closed rather than
-//! degrading quietly.
+//! The asymmetry is deliberate. A missing model is a deployment that has not
+//! finished, which should run and complain. A model whose hash does not match
+//! is a file that is not what the operator declared, which is a security
+//! question -- so it fails closed rather than degrading quietly.
 
 use falcon_vision::{CvError, ModelStore};
 
@@ -46,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. A file that exists, with no hash pinned. `ensure` still computes
     //    and reports the SHA-256, so an operator can pin it afterwards
-    //    without hunting for the value ([cv/models.md] D1).
+    //    without hunting for the value.
     println!();
     let present = dir.path().join("model.onnx");
     std::fs::write(&present, b"not a real onnx model, but a real file")?;

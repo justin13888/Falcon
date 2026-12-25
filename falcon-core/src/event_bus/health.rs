@@ -29,8 +29,7 @@ use super::events::{Event, EventPayload, HealthStatus, SystemHealthEvent};
 /// [`degrade`](Self::degrade) / [`recover`](Self::recover) pair is the
 /// single-writer convenience over one default cause.
 ///
-/// The pinned component-name convention lives in
-/// [core/event-bus](../../docs/core/event-bus.md).
+/// `docs/operations/monitoring.md` lists the component names operators see.
 pub struct HealthSignal {
     component: String,
     bus: Arc<dyn EventBus>,

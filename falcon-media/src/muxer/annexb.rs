@@ -3,16 +3,14 @@
 use super::hevc;
 
 /// Repackage one Annex-B access unit into AVCC (4-byte big-endian
-/// length-prefixed) form. Every NAL is kept — the H.264 path never filters
-/// (stream/recording.md Design).
+/// length-prefixed) form. Every NAL is kept — the H.264 path never filters.
 pub(super) fn annexb_to_avcc(au: &[u8]) -> Vec<u8> {
     annexb_to_length_prefixed(au, |_| true)
 }
 
 /// Repackage one Annex-B H.265 access unit into HVCC form, dropping
-/// VPS/SPS/PPS (32/33/34) and AUD (35) NALs: the `hvc1` sample entry
-/// promises the parameter sets live only in the `hvcC`
-/// (stream/recording.md D10). Slice data is untouched.
+/// VPS/SPS/PPS (32/33/34) and AUD (35) NALs: the `hvc1` sample entry promises
+/// the parameter sets live only in the `hvcC`. Slice data is untouched.
 pub(super) fn annexb_to_hvcc(au: &[u8]) -> Vec<u8> {
     annexb_to_length_prefixed(au, |nal| !hevc::is_hevc_config_nal(nal))
 }
@@ -20,10 +18,9 @@ pub(super) fn annexb_to_hvcc(au: &[u8]) -> Vec<u8> {
 /// Walk the Annex-B start codes of one access unit and rewrite each kept NAL
 /// as a 4-byte big-endian length prefix + NAL bytes. The walk is
 /// codec-independent — it never interprets NAL payloads beyond the caller's
-/// `keep` filter. Handles both 3- and 4-byte start codes and multi-NAL
-/// access units. Empty NALs are skipped; input with no start code is treated
-/// as a single NAL. Never panics (stream/recording.md: garbage in, valid
-/// boxes out).
+/// `keep` filter. Handles both 3- and 4-byte start codes and multi-NAL access
+/// units. Empty NALs are skipped; input with no start code is treated as a
+/// single NAL. Never panics (garbage in, valid boxes out).
 fn annexb_to_length_prefixed(au: &[u8], keep: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(au.len() + 8);
     let mut nal_start = match find_start_code(au, 0) {

@@ -6,7 +6,7 @@ status: draft
 One row per `falcon-camera-report/v2` document: one physical camera, one
 firmware version, one `falcon camera doctor` run. The report format is
 [camera report v2](../reference/camera-report-v2.md); how a report becomes
-a row is [the submission workflow](../operations/camera-compatibility.md#submission-workflow).
+a row is [the submission workflow](../contributing/camera-reports.md#submit-a-report).
 
 Rows come only from submitted reports that `falcon camera verify` accepts,
 never from a datasheet, a forum post or a vendor claim. A row whose report

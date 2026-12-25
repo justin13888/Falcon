@@ -57,8 +57,7 @@ pub enum AudioCodec {
 }
 
 /// G.711 companding law (RFC 3551 payload types 0 and 8). Carried in
-/// [`AudioParameters`] so the muxer can pick the `ulaw`/`alaw` sample entry
-/// ([recording](../../docs/stream/recording.md) "Audio track").
+/// [`AudioParameters`] so the muxer can pick the `ulaw`/`alaw` sample entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PcmLaw {
@@ -68,15 +67,13 @@ pub enum PcmLaw {
     Alaw,
 }
 
-/// Audio session metadata captured at RTSP setup time, fixed for the
-/// lifetime of one ingest `start` ([ingest](../../docs/stream/ingest.md)
-/// A7). The muxer needs it to build the audio sample entry; nothing here
-/// changes per frame.
+/// Audio session metadata captured at RTSP setup time, fixed for the lifetime
+/// of one ingest `start`. The muxer needs it to build the audio sample entry;
+/// nothing here changes per frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioParameters {
     pub codec: AudioCodec,
-    /// Samples per second; also the audio track's fMP4 timescale
-    /// ([recording](../../docs/stream/recording.md) "Audio track").
+    /// Samples per second; also the audio track's fMP4 timescale.
     pub sample_rate: u32,
     pub channels: u16,
     /// AAC only: the AudioSpecificConfig verbatim from the SDP fmtp
@@ -104,20 +101,18 @@ pub struct StreamParameters {
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// Source framerate. We don't act on this -- segments are cut on
-    /// keyframe boundaries -- but it's nice for the GraphQL `Camera.info`.
+    /// keyframe boundaries -- but it's nice for the API.
     pub framerate: Option<f32>,
     /// Audio stream metadata when the session carries a supported audio
     /// stream; `None` for the (majority) audio-less camera, whose output is
-    /// byte-identical to the audio-free format
-    /// ([recording](../../docs/stream/recording.md) "Audio track").
+    /// byte-identical to the audio-free format.
     pub audio: Option<AudioParameters>,
 }
 
 impl StreamParameters {
     /// Byte-exact comparison of the codec configuration against in-band
     /// parameter sets. Cameras that re-send identical parameter sets on every
-    /// keyframe compare equal — only a *changed* configuration differs
-    /// ([recording](../../docs/stream/recording.md) parameter rollover). The
+    /// keyframe compare equal — only a *changed* configuration differs. The
     /// comparison is codec-symmetric: on H.264 both `vps` sides are empty and
     /// compare trivially equal, so H.265's third set costs H.264 nothing.
     #[must_use]

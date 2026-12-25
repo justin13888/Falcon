@@ -1,5 +1,4 @@
-//! Resolving the client IP through the trusted-proxy allowlist
-//! (docs/api/http.md).
+//! Resolving the client IP through the trusted-proxy allowlist.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -10,11 +9,10 @@ use axum::middleware::Next;
 use axum::response::Response;
 use ipnet::IpNet;
 
-/// The client IP resolved for one request through the trusted-proxy
-/// allowlist ([`client_ip`]). Injected as a request extension by
-/// [`resolve_client_ip`] and consumed by the auth-failure telemetry and
-/// audit entries. Telemetry only, never an authorization input (api/http.md
-/// D7).
+/// The client IP resolved for one request through the trusted-proxy allowlist
+/// ([`client_ip`]). Injected as a request extension by [`resolve_client_ip`]
+/// and consumed by the auth-failure telemetry and audit entries. Telemetry
+/// only, never an authorization input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientIp(pub IpAddr);
 
@@ -24,7 +22,7 @@ impl std::fmt::Display for ClientIp {
     }
 }
 
-/// Resolve the client IP for a request (docs/api/http.md):
+/// Resolve the client IP for a request:
 ///
 /// 1. A peer **not** in `trusted` is the client — `X-Forwarded-For` is
 ///    ignored entirely (any direct client can set it; believing it would let
@@ -35,7 +33,7 @@ impl std::fmt::Display for ClientIp {
 ///    Falcon does not trust and is discarded.
 /// 3. Every entry trusted, or the header absent/malformed/unparseable ⇒ fall
 ///    back to the peer address. A malformed header is never a request error:
-///    client IP is telemetry, not authorization input (api/http.md D7).
+///    client IP is telemetry, not authorization input.
 #[must_use]
 pub fn client_ip(peer_addr: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr {
     let is_trusted = |ip: IpAddr| trusted.iter().any(|net| net.contains(&ip));
@@ -44,7 +42,7 @@ pub fn client_ip(peer_addr: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> I
     }
     // Join repeated X-Forwarded-For headers in arrival order — per RFC 9110
     // list semantics that is equivalent to one comma-separated header, which
-    // is what append-style proxy chains produce (api/http.md A4).
+    // is what append-style proxy chains produce.
     let mut chain = String::new();
     for value in headers.get_all("x-forwarded-for") {
         let Ok(part) = value.to_str() else {

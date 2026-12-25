@@ -36,7 +36,7 @@ async fn payload_delta_skips_steady_state() {
 }
 
 // ---------------------------------------------------------------------------
-// LumaDeltaGate ([stream/recording] `LumaDeltaGate` design; S64 Verify line)
+// LumaDeltaGate
 // ---------------------------------------------------------------------------
 
 /// A keyframe at `pts` seconds (payload content is irrelevant to the gate).
@@ -434,7 +434,7 @@ async fn resolution_change_reseeds_baseline() {
 }
 
 // ---------------------------------------------------------------------------
-// Motion zones ([stream/recording] "Per-camera polygon zones"; S65 Verify)
+// Motion zones
 // ---------------------------------------------------------------------------
 
 /// Rectangle helper in normalized coordinates.
@@ -487,7 +487,7 @@ async fn motion_inside_a_zone_triggers_and_outside_does_not() {
     );
 
     // The identical block at (200, 40): x 200..280 lies entirely outside the
-    // zone — with S64's whole-frame gate this triggered (5.6% of the frame);
+    // zone — with a whole-frame gate this triggered (5.6% of the frame);
     // with the zone it must not.
     let g = zoned_gate(zones());
     observe_and_decide(&g, 0.0, &flat(100)).await;
@@ -664,11 +664,10 @@ async fn small_source_rebuilds_masks_at_native_dimensions() {
 }
 
 // ---------------------------------------------------------------------------
-// Audio-triggered force-open (S68; [stream/recording] "Audio-triggered
-// force-open", cv/audio.md "Audio-triggered recording")
+// Audio-triggered force-open
 // ---------------------------------------------------------------------------
 
-/// S68 Verify: `force_open` records unconditionally on a visually static
+/// `force_open` records unconditionally on a visually static
 /// scene — every frame kind, keyframe or not — and after the cooldown the
 /// gate returns to its normal visual decision with no state carried over.
 /// The window is over frame arrival, so the frames carry their own
@@ -848,7 +847,7 @@ async fn a_lagging_recorder_keeps_every_armed_window() {
 }
 
 // ---------------------------------------------------------------------------
-// Fail-open latch ([stream/recording] D11): a starved gated camera records.
+// Fail-open latch: a starved gated camera records.
 // ---------------------------------------------------------------------------
 
 /// An H.265 keyframe on a stream the analysis backend cannot decode.

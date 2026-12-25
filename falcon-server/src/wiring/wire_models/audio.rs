@@ -10,28 +10,25 @@ use falcon_vision::{
 };
 use tracing::{info, warn};
 
-/// Capacity of the hand-off channel between the per-camera audio tees and
-/// the audio analyzer ([server/wiring] pinned constants). Sized for a few
-/// seconds of coded audio frames across the camera set (~50 AAC access
-/// units/s/camera); the tee's `try_send` drops on overflow, so a stalled
-/// analyzer costs analysis latency, never recording throughput
-/// (cv/audio.md D3).
+/// Capacity of the hand-off channel between the per-camera audio tees and the
+/// audio analyzer. Sized for a few seconds of coded audio frames across the
+/// camera set (~50 AAC access units/s/camera); the tee's `try_send` drops on
+/// overflow, so a stalled analyzer costs analysis latency, never recording
+/// throughput.
 const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 
-/// Resolve the audio classifier per the [server/wiring] matrix (Audio
-/// classifier row), mirroring
+/// Resolve the audio classifier, mirroring
 /// [`select_object_detector`](super::detectors::select_object_detector) exactly:
 /// `audio.model_path` through [`ModelStore::ensure`], verifying
 /// `audio.model_sha256` when set:
 ///
 /// - **file present (verified)** → the production [`OrtYamnetClassifier`]
 ///   behind an [`AudioBatchScheduler`] batching windows across cameras
-///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four
-///   pinned classes, cv/audio.md);
+///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four pinned classes);
 /// - **file absent** → [`StubAudioClassifier`] + a prominent startup `warn!`
-///   that audio classification is inert (cv/audio.md D4);
+///   that audio classification is inert;
 /// - **integrity failure** / any other error → propagated so startup aborts
-///   (fail closed, cv/models.md D2).
+///   (fail closed).
 ///
 /// Callers gate on `audio.enabled` — with the subsystem off (the default)
 /// this function is never reached and no classifier exists at all.
@@ -101,7 +98,7 @@ pub(in crate::wiring) async fn select_audio_classifier_with(
 /// Everything the audio subsystem needs at wiring time, or `None` when
 /// `audio.enabled = false` — in which case **nothing** audio-related exists:
 /// no classifier, no channel, no tee sender, and (at the spawn site) no
-/// analyzer task ([server/wiring] step 8; the S68 Verify line).
+/// analyzer task.
 pub(in crate::wiring) struct AudioRig {
     pub(in crate::wiring) classifier: Arc<dyn AudioClassifier>,
     pub(in crate::wiring) frames_tx: tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>,
@@ -131,12 +128,11 @@ pub(in crate::wiring) async fn build_audio_rig(
     }))
 }
 
-/// Map one teed audio frame onto the analyzer's crate-local shape
-/// (cv/audio.md `AudioStreamSpec`, the analyzer's own decode contract).
-/// Frames from a session whose audio parameters the
-/// analyzer cannot decode from (no audio params at all, Opus, or PCM with
-/// no companding law) are skipped; ingest only SETUPs supported codecs, so
-/// these are defensive.
+/// Map one teed audio frame onto the analyzer's crate-local shape (the
+/// analyzer's own decode contract). Frames from a session whose audio
+/// parameters the analyzer cannot decode from (no audio params at all, Opus,
+/// or PCM with no companding law) are skipped; ingest only SETUPs supported
+/// codecs, so these are defensive.
 pub(in crate::wiring) fn analyzer_audio_frame(
     n: falcon_ingest::AudioFrameNotice,
 ) -> Option<AnalyzerAudioFrame> {
@@ -151,7 +147,7 @@ pub(in crate::wiring) fn analyzer_audio_frame(
                 falcon_media::PcmLaw::Alaw => G711Law::Alaw,
             },
         },
-        // Opus is never SETUP today ([stream/ingest] "Audio demux").
+        // Opus is never SETUP today.
         falcon_media::AudioCodec::Opus => return None,
     };
     Some(AnalyzerAudioFrame {

@@ -63,8 +63,8 @@ impl DetectionScheduler {
                     None => return Err(e.into()),
                 }
             }
-            // Publish with the persisted row's identity (see api/graphql.md);
-            // deferred rows still publish immediately (see emit_detections).
+            // Publish with the persisted row's identity; deferred rows still
+            // publish immediately (see emit_detections).
             self.event_bus.publish(Event::with_identity(
                 row.id,
                 row.occurred_at,

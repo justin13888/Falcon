@@ -149,8 +149,8 @@ impl Storage for RedundantStorage {
                 return self.owe_replicas(key).await;
             }
             // Time ran out (pre-check or timeout): the chain stops here with
-            // the budget error — untried fallbacks stay untried
-            // (docs/storage/redundancy.md, disjoint terminal errors).
+            // the budget error — untried fallbacks stay untried (disjoint
+            // terminal errors).
             Err(AttemptError::Exhausted(e)) => {
                 counter!("falcon_storage_put_total", "backend" => primary_name.clone(), "result" => "err")
                     .increment(1);
@@ -320,7 +320,7 @@ impl Storage for RedundantStorage {
 }
 
 /// Outcome of one failed backend attempt. The distinction drives the two
-/// disjoint terminal errors pinned in docs/storage/redundancy.md: an
+/// disjoint terminal errors: an
 /// `Exhausted` attempt means the wall-clock budget ran out and the chain must
 /// stop with `BudgetExhausted`; a `Failed` attempt means the backend itself
 /// failed within budget and the chain may continue toward
@@ -472,7 +472,7 @@ mod tests {
         );
     }
 
-    /// docs/storage/redundancy.md pins the two terminal errors as disjoint:
+    /// The two terminal errors are disjoint:
     /// `BudgetExhausted` = time ran out. With zero fallbacks, a primary that
     /// times out must therefore surface `BudgetExhausted`, not
     /// `AllBackendsFailed`.
@@ -630,7 +630,7 @@ mod tests {
     }
 
     /// try_put's budget pre-check: with a zero budget the backend is never
-    /// invoked and the error is `BudgetExhausted` (redundancy.md, `put` step 1).
+    /// invoked and the error is `BudgetExhausted`.
     #[tokio::test]
     async fn zero_budget_is_budget_exhausted_without_invoking_backends() {
         let primary = Arc::new(FlakyBackend::new("p", 0));
@@ -781,8 +781,8 @@ mod tests {
     }
 
     /// Only a PRIMARY delete failure propagates; secondary failures are
-    /// swallowed (redundancy.md D4) — and the secondaries are still attempted
-    /// even when the primary fails.
+    /// swallowed — and the secondaries are still attempted even when the
+    /// primary fails.
     #[tokio::test]
     async fn delete_propagates_only_primary_failure() {
         let key = StorageKey::new("a.bin").unwrap();
@@ -809,7 +809,7 @@ mod tests {
     }
 
     /// Unlike `get`, `head` propagates backend errors immediately — from the
-    /// primary and from fallbacks alike (redundancy.md read table).
+    /// primary and from fallbacks alike.
     #[tokio::test]
     async fn head_propagates_backend_errors() {
         let key = StorageKey::new("a.bin").unwrap();
@@ -841,7 +841,7 @@ mod tests {
         assert!(r.head(&key).await.unwrap().is_some());
     }
 
-    /// `list` consults the primary namespace only (redundancy.md D5).
+    /// `list` consults the primary namespace only.
     #[tokio::test]
     async fn list_is_primary_only() {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());

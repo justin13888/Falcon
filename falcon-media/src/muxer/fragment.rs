@@ -21,8 +21,7 @@ struct Sample {
 }
 
 /// One audio sample for the segment's audio `traf`: the coded audio frame
-/// verbatim (passthrough, stream/recording.md D6) and its duration in the
-/// audio track's own timescale.
+/// verbatim (passthrough) and its duration in the audio track's own timescale.
 struct AudioSample {
     data: Bytes,
     duration: u32,
@@ -30,7 +29,7 @@ struct AudioSample {
 
 /// The audio half of one media segment: samples plus the audio-timescale
 /// `tfdt.baseMediaDecodeTime`, derived from the same recording origin as the
-/// video track's (stream/recording.md "Audio track").
+/// video track's.
 pub(super) struct AudioRun {
     samples: Vec<AudioSample>,
     base_media_decode_time: u64,
@@ -67,8 +66,7 @@ pub(super) fn build_audio_run(
     }
 }
 
-/// Nominal duration of one coded audio frame in track-timescale ticks
-/// (stream/recording.md "Audio track" duration rule).
+/// Nominal duration of one coded audio frame in track-timescale ticks.
 fn nominal_audio_frame_ticks(audio: &AudioParameters, payload_len: usize) -> u32 {
     match audio.codec {
         AudioCodec::Aac => audio.frame_length.unwrap_or(1024),
@@ -90,8 +88,8 @@ pub(super) fn build_media_segment(
     let samples = build_samples(frames, seg_duration);
 
     let mut out = Vec::with_capacity(64 + samples.iter().map(|s| s.data.len() + 20).sum::<usize>());
-    // Only the first fragment of a segment opens it with a `styp`; later
-    // parts continue the same segment (stream/hls.md `EXT-X-PART`).
+    // Only the first fragment of a segment opens it with a `styp`; later parts
+    // continue the same segment.
     if with_styp {
         write_styp(&mut out);
     }
@@ -103,9 +101,9 @@ pub(super) fn build_media_segment(
         write_moof(&mut moof, sequence, base_media_decode_time, &samples, audio);
     // default-base-is-moof: data_offset is relative to the moof start; the
     // mdat payload begins right after the moof and the 8-byte mdat header.
-    // Interleaving is per-fragment run, video first then audio
-    // (stream/recording.md "Audio track"): the video trun points at the
-    // start of the mdat payload, the audio trun just past the video bytes.
+    // Interleaving is per-fragment run, video first then audio: the video trun
+    // points at the start of the mdat payload, the audio trun just past the
+    // video bytes.
     let video_bytes: usize = samples.iter().map(|s| s.data.len()).sum();
     let data_offset = (moof.len() + 8) as i32;
     moof[data_offset_pos..data_offset_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
@@ -149,8 +147,7 @@ fn build_samples(frames: &[MediaFrame], seg_duration: Duration) -> Vec<Sample> {
             let composition_offset = (ticks_90k(f.pts) as i64 - ticks_90k(f.dts) as i64) as i32;
             // Codec dispatch per frame: H.265 access units additionally drop
             // parameter-set and AUD NALs from mdat (hvc1 places the sets in
-            // the hvcC, stream/recording.md D10); everything else takes the
-            // H.264 conversion unchanged.
+            // the hvcC); everything else takes the H.264 conversion unchanged.
             let data = match f.kind {
                 FrameKind::Video(VideoCodec::H265) => annexb_to_hvcc(&f.payload),
                 _ => annexb_to_avcc(&f.payload),
@@ -170,7 +167,7 @@ fn write_styp(buf: &mut Vec<u8>) {
     buf.extend_from_slice(b"msdh"); // major_brand
     buf.extend_from_slice(&0u32.to_be_bytes()); // minor_version
     // Only `msdh`: `msix` would promise a `sidx` box that is never written
-    // (the doc pins `styp + moof + mdat`, stream/recording.md).
+    // (`styp + moof + mdat`).
     buf.extend_from_slice(b"msdh");
     close_box(buf, start);
 }
@@ -207,8 +204,7 @@ fn write_moof(
     // trun
     let data_offset_pos = write_trun(buf, samples);
     close_box(buf, traf);
-    // traf (audio) — same moof, interleaved per fragment
-    // (stream/recording.md "Audio track").
+    // traf (audio) — same moof, interleaved per fragment.
     let audio_offset_pos = audio.map(|run| {
         let traf = open_box(buf, b"traf");
         let tfhd = open_box(buf, b"tfhd");
@@ -276,8 +272,8 @@ pub(super) fn ticks_90k(d: Duration) -> u64 {
     ticks(d, VIDEO_TIMESCALE)
 }
 
-/// Duration → ticks at an arbitrary timescale (the audio track runs on its
-/// own sample rate, stream/recording.md "Audio track").
+/// Duration → ticks at an arbitrary timescale (the audio track runs on its own
+/// sample rate).
 fn ticks(d: Duration, timescale: u32) -> u64 {
     ((d.as_nanos() * u128::from(timescale)) / 1_000_000_000) as u64
 }

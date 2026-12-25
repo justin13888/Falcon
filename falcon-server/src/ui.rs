@@ -1,5 +1,4 @@
-//! Web frontend: the Vite + Svelte + TypeScript bundle, embedded
-//! ([server/ops-ui](../../docs/server/ops-ui.md), adr/0022).
+//! Web frontend: the Vite + Svelte + TypeScript bundle, embedded (adr/0022).
 //!
 //! With the `embed-ui` feature the production build under
 //! `falcon-server/ui/dist/` is compiled into the binary, so the runtime does
@@ -7,7 +6,7 @@
 //! and the image builds it in a stage of its own. Without the feature `/ui`
 //! serves a stub that says so, and a Rust build needs no node toolchain.
 //! Served under `/ui`, mounted by the composition root only when
-//! `server.enable_ui` (404 when disabled, api/http.md D3).
+//! `server.enable_ui` (404 when disabled).
 //!
 //! Three properties are pinned here:
 //!
@@ -15,7 +14,7 @@
 //!   `200`, which is what lets client-side routes — critically
 //!   `/ui/auth/callback`, the PKCE redirect target — resolve on a hard
 //!   reload. No axum handler parses an authorization code; Falcon stays a
-//!   pure resource server (api/auth.md D5).
+//!   pure resource server.
 //! - **Static frontend configuration**: the shell's `falcon-config` meta
 //!   placeholder is substituted once at router construction with HTML-escaped
 //!   JSON (`authEnabled`, `issuer`, `audience`, `clientId`) — the three
@@ -41,12 +40,12 @@ struct Bundle {
     file: fn(&str) -> Option<&'static [u8]>,
 }
 
-/// The production build (docs/server/ops-ui.md "Build and embedding").
+/// The production build.
 #[cfg(feature = "embed-ui")]
 mod embedded {
     use include_dir::{Dir, include_dir};
 
-    /// `vendor/hls.min.js` — hls.js 1.6.16, SHA-256 pinned in ops-ui.md — is
+    /// `vendor/hls.min.js` — hls.js 1.6.16, pinned by its bytes in git — is
     /// copied into it byte-identical by the build.
     pub(super) static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
 
@@ -160,7 +159,7 @@ fn router(bundle: &Bundle, auth: &AuthConfig) -> Router {
 }
 
 /// Serve one `/ui/{path}` request: a real embedded asset when the path names
-/// one, the app shell for everything else (the SPA fallback, ops-ui.md).
+/// one, the app shell for everything else (the SPA fallback).
 fn serve_path(path: &str, shell: &Shell) -> Response {
     // `index.html` holds the unsubstituted placeholder — serve the rendered
     // shell for it, never the raw file.
@@ -218,10 +217,9 @@ fn shell_response(shell: &Shell) -> Response {
 }
 
 /// Substitute the `falcon-config` placeholder with HTML-escaped JSON: the
-/// static configuration the PKCE flow needs (ops-ui.md "Auth: browser
-/// PKCE"), plus the build identity behind the footer's AGPL-3.0 source
-/// offer. Under dev-noauth the frontend sees `authEnabled: false` and skips
-/// login entirely.
+/// static configuration the PKCE flow needs, plus the build identity behind
+/// the footer's AGPL-3.0 source offer. Under dev-noauth the frontend sees
+/// `authEnabled: false` and skips login entirely.
 ///
 /// The build identity is injected rather than fetched so the offer renders
 /// on the very first paint, before any request could fail or be refused:
@@ -260,7 +258,7 @@ fn escape_attribute(value: &str) -> String {
     out
 }
 
-/// Build the UI's Content-Security-Policy (ops-ui.md "Serving").
+/// Build the UI's Content-Security-Policy.
 ///
 /// Baseline is self-only — no CDN, no external host, matching the vendored
 /// asset discipline. The additions, each load-bearing:
@@ -271,7 +269,7 @@ fn escape_attribute(value: &str) -> String {
 /// - `img-src blob:`: signed in with OIDC the app holds a bearer token, which
 ///   an `<img>` cannot send, so it fetches stills itself.
 /// - the issuer origin in `connect-src` (discovery + token exchange from the
-///   browser, auth.md flow §1/§5) and `frame-src` (the `prompt=none`
+///   browser) and `frame-src` (the `prompt=none`
 ///   silent-renew iframe). Only present when auth is enabled and an issuer
 ///   is configured.
 fn content_security_policy(auth: &AuthConfig) -> String {
@@ -419,7 +417,7 @@ mod tests {
     #[tokio::test]
     async fn spa_fallback_serves_shell_for_deep_links() {
         // Client-side routes — critically the PKCE callback — must resolve on
-        // a hard reload (ops-ui.md V2 discharge; api/auth.md flow §4).
+        // a hard reload.
         for deep_link in [
             "/ui/",
             "/ui/auth/callback?code=abc&state=xyz",

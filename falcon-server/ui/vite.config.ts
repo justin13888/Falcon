@@ -1,9 +1,9 @@
-// Vite build of the Falcon web app (docs/server/ops-ui.md).
+// Vite build of the Falcon web app.
 //
 // - `base: '/ui/'`: the bundle is served by the falcon binary under `/ui`.
 // - `publicDir: 'vendor'`: vendored, SHA-256-pinned third-party assets
 //   (hls.min.js) are copied byte-identical into dist/ rather than bundled,
-//   so the pin in ops-ui.md stays verifiable against the shipped file.
+//   so that what ships can be checked against the vendored file.
 // - The production `dist/` is not committed; the `embed-ui` feature embeds it
 //   (falcon-server/src/ui.rs).
 import { createHash } from "node:crypto";

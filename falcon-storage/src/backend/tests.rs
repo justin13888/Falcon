@@ -94,9 +94,9 @@ async fn memory_round_trip() {
 }
 
 /// opendal's `Fs` root is a `String`, so a non-UTF-8 root cannot be
-/// represented faithfully — a lossy conversion would make the write path
-/// and the durable variant's fsync path diverge. Both constructors must
-/// reject such roots loudly at construction (storage/backends.md).
+/// represented faithfully — a lossy conversion would make the write path and
+/// the durable variant's fsync path diverge. Both constructors must reject
+/// such roots loudly at construction.
 #[cfg(unix)]
 #[tokio::test]
 async fn non_utf8_root_is_rejected_at_construction() {
@@ -198,9 +198,9 @@ async fn filesystem_paginated_walk_is_globally_sorted() {
     paginated_walk_is_globally_sorted(&s).await;
 }
 
-/// S50: the durable variant behaves identically at the API level (put /
-/// get / head / list / delete round-trip, nested keys included) while
-/// fsyncing behind the scenes.
+/// The durable variant behaves identically at the API level (put / get / head
+/// / list / delete round-trip, nested keys included) while fsyncing behind the
+/// scenes.
 #[tokio::test]
 async fn durable_filesystem_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
@@ -218,7 +218,7 @@ async fn durable_filesystem_round_trip() {
     assert_eq!(&s.get(&key).await.unwrap()[..], b"seg");
 }
 
-/// S50: `from_config` selects the durable fs variant only when asked, and
+/// `from_config` selects the durable fs variant only when asked, and
 /// non-filesystem backends ignore the flag.
 #[tokio::test]
 async fn from_config_fsync_flag_selects_variant() {

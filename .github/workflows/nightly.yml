@@ -1,6 +1,6 @@
 # Falcon CI, nightly tier (adr/0026): benchmarks on master's head.
 # Informational only, never gating — shared runners are too noisy for
-# thresholds (docs/operations/benchmarks.md D4). Authoritative numbers come
+# thresholds (docs/contributing/benchmarks.md). Authoritative numbers come
 # from on-device runs of the same commands, recorded under
 # falcon-bench/baselines/. The one benchmark that gates, the CPU budget,
 # gates release PRs (release-pr.yml), not this tier.
@@ -34,7 +34,7 @@ jobs:
       - name: E2E harness (reduced)
         # `all` includes crash-recovery (SIGKILL loop, reduced to 3 × 10 s
         # here); its bounds are recorded as booleans in the report, never
-        # gating (benchmarks.md D4) — the harness exits 0 regardless.
+        # gating — the harness exits 0 regardless.
         run: |
           cargo run -p falcon-bench --release -- \
             --cameras 2 --fps 30 --duration 30 --queries 50 \

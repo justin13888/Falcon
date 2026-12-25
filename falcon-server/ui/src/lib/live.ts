@@ -1,7 +1,7 @@
-// Playing a camera's HLS in a <video> (docs/stream/hls.md). A stream URL
-// carries a token that admits it for minutes, and hls.js resolves every
-// media URL against the playlist it loaded, so the token is put on each
-// request as it is sent: renewing it never interrupts playback.
+// Playing a camera's HLS in a <video>. A stream URL carries a token that
+// admits it for minutes, and hls.js resolves every media URL against the
+// playlist it loaded, so the token is put on each request as it is sent:
+// renewing it never interrupts playback.
 import type { components } from "../api/schema";
 import { apiFetch } from "./auth";
 

@@ -39,9 +39,8 @@ pub struct KeyframeNotice {
     /// Annex-B framed access unit.
     pub payload: Bytes,
     /// The keyframe's presentation timestamp, copied from the frame. Media
-    /// time, not wall clock: the motion gate's late-motion report and
-    /// cooldown arithmetic key on it ([stream/recording] `LumaDeltaGate`),
-    /// matching the recorder's own PTS-based timing (D2).
+    /// time, not wall clock: the motion gate's late-motion report and cooldown
+    /// arithmetic key on it, matching the recorder's own PTS-based timing.
     pub pts: std::time::Duration,
     pub received_at: Timestamp,
     /// Copy of the stream parameters at the time of subscription. The CV
@@ -58,7 +57,7 @@ pub struct KeyframeBroadcaster {
     /// (tests, ad-hoc fan-out), which count lag without a `camera` label.
     camera: Option<String>,
     /// When present, subscriber lag degrades this component and sustained
-    /// clean delivery recovers it (core/event-bus.md component table).
+    /// clean delivery recovers it.
     health: Option<Arc<HealthSignal>>,
 }
 
@@ -211,7 +210,7 @@ mod tests {
         bcaster.publish(notice());
     }
 
-    /// S44: subscriber lag degrades the attached health component once, and
+    /// Subscriber lag degrades the attached health component once, and
     /// sustained clean delivery afterwards recovers it once.
     #[tokio::test]
     async fn lag_degrades_and_clean_delivery_recovers() {
@@ -266,8 +265,8 @@ mod tests {
         assert_eq!(statuses, vec![HealthStatus::Degraded, HealthStatus::Up]);
     }
 
-    /// S44: with one broadcaster per camera, lag on one camera's subscriber
-    /// neither degrades nor drops keyframes for another camera.
+    /// With one broadcaster per camera, lag on one camera's subscriber neither
+    /// degrades nor drops keyframes for another camera.
     #[tokio::test]
     async fn per_camera_broadcasters_isolate_lag() {
         use falcon_core::SystemHealthEvent;

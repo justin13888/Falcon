@@ -1,7 +1,6 @@
-//! Runtime camera registry ([server/wiring](../../docs/server/wiring.md)
-//! "Runtime camera lifecycle"): the live map from `camera_id` to that
-//! camera's supervised chain (child cancellation token, task join handles,
-//! HLS assembler registration, keyframe broadcaster + CV feed when teed).
+//! Runtime camera registry: the live map from `camera_id` to that camera's
+//! supervised chain (child cancellation token, task join handles, HLS
+//! assembler registration, keyframe broadcaster + CV feed when teed).
 //!
 //! The reconciler (`crate::reconciler`) is its only driver: it starts,
 //! rebuilds and stops chains to match the cameras stored in the database
@@ -28,15 +27,13 @@ use tracing::{info, warn};
 use crate::snapshots::Snapshots;
 use crate::wiring::{MotionGateDirectory, WiringError};
 
-/// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
-/// keyframe every ~2s this is minutes of backlog before a lagging CV
-/// consumer starts losing that camera's keyframes (counted + degraded via
-/// `cv:keyframes:{id}` — never silent).
+/// Per-camera keyframe ring capacity: at one keyframe every ~2s this is
+/// minutes of backlog before a lagging CV consumer starts losing that camera's
+/// keyframes (counted + degraded via `cv:keyframes:{id}` — never silent).
 pub(crate) const KEYFRAME_RING_CAPACITY: usize = 128;
 
 /// Bounded deadline when awaiting a removed / rebuilt camera's chain — the
-/// same figure as the process-wide shutdown drain ([core/shutdown],
-/// server/wiring.md runtime lifecycle).
+/// same figure as the process-wide shutdown drain.
 const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Everything a camera chain is built from. One instance, owned by the
@@ -59,30 +56,28 @@ pub(crate) struct CameraRegistryDeps {
     /// not running, so no camera is analysed.
     pub analysis: Option<Arc<crate::wiring::AnalysisRig>>,
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
-    /// decoded-keyframe feed to the recorders' gates ([server/wiring]
-    /// `MotionGateDirectory`); `start` registers a gate per
-    /// chain whose recording settings use motion mode, `stop` removes it.
+    /// decoded-keyframe feed to the recorders' gates; `start` registers a gate
+    /// per chain whose recording settings use motion mode, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
     /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
     /// decode fails open — records continuously — instead of holding `Idle`
-    /// forever on a starved analysis feed ([stream/recording] D11,
-    /// [server/wiring] matrix "Motion gate" row).
+    /// forever on a starved analysis feed.
     pub analysis_capability: falcon_vision::AnalysisCapability,
     /// Feed into the audio analyzer's frame channel; `Some` iff
-    /// `audio.enabled` ([cv/audio], [server/wiring] step 8). Its presence
-    /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
-    /// and installs the per-camera audio tee.
+    /// `audio.enabled`. Its presence also switches on ingest audio demux
+    /// (`RetinaCameraIngest::with_audio`) and installs the per-camera audio
+    /// tee.
     pub audio_frames: Option<mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
-    /// CV-side per-camera teardown ([cv/pipeline] camera removal): `stop`
-    /// invokes these so the detection scheduler and audio analyzer forget
-    /// the camera's throttle/debounce/decode-health state instead of
-    /// accumulating entries for removed cameras.
+    /// CV-side per-camera teardown: `stop` invokes these so the detection
+    /// scheduler and audio analyzer forget the camera's
+    /// throttle/debounce/decode-health state instead of accumulating entries
+    /// for removed cameras.
     pub cv_cleanup: Arc<crate::wiring::CameraCleanupHooks>,
-    /// Shared per-camera recording positions ([core/recording-cursor]). The
-    /// recorder publishes into this map; the CV scheduler and audio analyzer
-    /// read from it to stamp `recording_id`/`segment_id` on their events.
-    /// One map for the whole process, cloned to both sides.
+    /// Shared per-camera recording positions. The recorder publishes into this
+    /// map; the CV scheduler and audio analyzer read from it to stamp
+    /// `recording_id`/`segment_id` on their events. One map for the whole
+    /// process, cloned to both sides.
     pub recording_cursors: RecordingCursors,
     /// Per-camera measurements behind the health API (adr/0060): `start`
     /// begins a meter the chain writes to, `stop` ends it.
@@ -168,9 +163,9 @@ impl CameraRegistry {
         }
     }
 
-    /// Teardown-then-rebuild — not in-place mutation (server/wiring.md): the
-    /// old chain is cancelled and awaited, then a fresh chain is built from
-    /// `cfg`. The rebuild is a recording boundary, not a data loss.
+    /// Teardown-then-rebuild — not in-place mutation: the old chain is
+    /// cancelled and awaited, then a fresh chain is built from `cfg`. The
+    /// rebuild is a recording boundary, not a data loss.
     pub(crate) async fn rebuild(
         &self,
         cfg: &CameraConfig,
@@ -218,9 +213,8 @@ impl CameraRegistry {
             .recover_cause(id.to_string(), "the camera is no longer recorded");
         self.deps.snapshots.remove(id);
         // CV-side per-camera state (scheduler + audio analyzer maps, shared
-        // `cv:camera:{id}` health entry) is forgotten with the chain
-        // ([cv/pipeline] camera removal). A rebuild re-creates it lazily
-        // from the fresh chain's first frames.
+        // `cv:camera:{id}` health entry) is forgotten with the chain. A
+        // rebuild re-creates it lazily from the fresh chain's first frames.
         self.deps.cv_cleanup.camera_removed(id);
         info!(camera_id = %id, "camera chain stopped");
         true

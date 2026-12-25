@@ -1,17 +1,15 @@
-//! PCM extraction for sound-event classification (cv/audio.md "PCM
-//! extraction"): decode camera audio access units to PCM, downmix to mono,
-//! resample to the classifier's 16 kHz contract, and accumulate the 4.8 s
-//! analysis buffer one `classify` call consumes.
+//! PCM extraction for sound-event classification: decode camera audio access
+//! units to PCM, downmix to mono, resample to the classifier's 16 kHz
+//! contract, and accumulate the 4.8 s analysis buffer one `classify` call
+//! consumes.
 //!
 //! Ingest delivers **encoded** audio (AAC-LC in practice, G.711 on older
 //! cameras) over the same RTSP session as video. AAC-LC decodes through
-//! `symphonia` (pure Rust — `unsafe_code = "forbid"` stays intact, a clean
-//! T2 case); G.711 is a fixed companding table expanded inline. Opus is the
+//! `symphonia` (pure Rust — `unsafe_code = "forbid"` stays intact); G.711 is a fixed companding table expanded inline. Opus is the
 //! recorded gap: `symphonia`'s Opus support is not production-grade and the
 //! mature options are FFI, so a camera whose audio is Opus has analysis
-//! disabled with one WARN at stream start (cv/audio.md "PCM extraction") —
-//! recording is unaffected, and the fMP4 muxer still carries Opus as
-//! passthrough.
+//! disabled with one WARN at stream start — recording is unaffected, and the
+//! fMP4 muxer still carries Opus as passthrough.
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::audioadapter_buffers::owned::InterleavedOwned;
@@ -23,7 +21,7 @@ use symphonia::core::packet::PacketRef;
 
 use crate::error::CvError;
 
-/// The classifier's required sample rate (cv/audio.md "Audio framing").
+/// The classifier's required sample rate.
 pub const ANALYSIS_SAMPLE_RATE: u32 = 16_000;
 /// One classification window: 0.96 s at 16 kHz.
 pub const ANALYSIS_WINDOW_SAMPLES: usize = 15_360;
@@ -53,7 +51,7 @@ pub struct PcmChunk {
 }
 
 // ---------------------------------------------------------------------------
-// Step 1 — decode
+// Decode
 // ---------------------------------------------------------------------------
 
 /// AAC-LC decoder over raw access units (AU-header section already stripped
@@ -118,7 +116,7 @@ impl AacPcmDecoder {
     }
 
     /// Decode one raw AAC access unit to interleaved normalized `f32` PCM
-    /// (steps 1 + 4 of the cv/audio.md pipeline — symphonia's `f32` output
+    /// (symphonia's `f32` output
     /// is already full-scale-normalized).
     pub fn decode(&mut self, access_unit: &[u8]) -> Result<PcmChunk, CvError> {
         let packet = PacketRef::new(0, 0.into(), 0u64.into(), access_unit);
@@ -138,7 +136,7 @@ impl AacPcmDecoder {
 
 /// Decode one packet of G.711 8-bit companded samples (8000 Hz mono, RFC
 /// 3551) to normalized `f32` PCM. Companding expansion is a fixed formula —
-/// no dependency earns its place here (T2).
+/// no dependency earns its place here (adr/0031).
 #[must_use]
 pub fn decode_g711(law: G711Law, payload: &[u8]) -> PcmChunk {
     let expand: fn(u8) -> i16 = match law {
@@ -191,12 +189,12 @@ fn alaw_to_linear(byte: u8) -> i16 {
 }
 
 // ---------------------------------------------------------------------------
-// Step 2 — downmix
+// Downmix
 // ---------------------------------------------------------------------------
 
-/// Downmix interleaved PCM to mono by unweighted channel average
-/// (cv/audio.md step 2). Mono input passes through untouched; a trailing
-/// partial frame (corrupt decode) is dropped rather than misread.
+/// Downmix interleaved PCM to mono by unweighted channel average. Mono input
+/// passes through untouched; a trailing partial frame (corrupt decode) is
+/// dropped rather than misread.
 #[must_use]
 pub fn downmix_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
     if channels <= 1 {
@@ -209,14 +207,14 @@ pub fn downmix_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
 }
 
 // ---------------------------------------------------------------------------
-// Step 3 — resample
+// Resample
 // ---------------------------------------------------------------------------
 
 /// Input chunk size (frames) fed to the sinc resampler per process call.
 const RESAMPLE_CHUNK: usize = 1024;
 
 /// Streaming mono resampler to [`ANALYSIS_SAMPLE_RATE`], windowed-sinc via
-/// `rubato` (cv/audio.md step 3 — nearest-sample decimation aliases the
+/// `rubato` (nearest-sample decimation aliases the
 /// narrowband alarm tones classification must keep). Input already at
 /// 16 kHz passes through untouched.
 pub struct MonoResampler {
@@ -287,12 +285,12 @@ impl MonoResampler {
 }
 
 // ---------------------------------------------------------------------------
-// Step 5 — accumulate
+// Accumulate
 // ---------------------------------------------------------------------------
 
-/// Accumulates 16 kHz mono samples into 4.8 s analysis buffers (cv/audio.md
-/// step 5). A camera whose audio stalls mid-buffer never yields a partial
-/// buffer — it simply produces nothing until audio resumes.
+/// Accumulates 16 kHz mono samples into 4.8 s analysis buffers. A camera whose
+/// audio stalls mid-buffer never yields a partial buffer — it simply produces
+/// nothing until audio resumes.
 #[derive(Debug, Default)]
 pub struct AnalysisAccumulator {
     buffer: Vec<f32>,

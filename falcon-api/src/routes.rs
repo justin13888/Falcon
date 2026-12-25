@@ -249,7 +249,7 @@ pub(crate) fn router() -> ApiRouter {
 /// Write one audit entry for an administrative write that committed. The
 /// request's client IP, when the host established one, is recorded in
 /// `details_json` as `client_ip`. Warn-only: a failed insert never fails the
-/// operation (api/graphql.md D2).
+/// operation.
 pub(crate) async fn record_audit(
     api: &ApiContext,
     caller: &Principal,

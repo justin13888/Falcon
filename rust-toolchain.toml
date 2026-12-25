@@ -6,5 +6,5 @@
 channel = "stable"
 # CI's `rustup toolchain install` defaults to the minimal profile, which
 # omits rustfmt and clippy; pin them so every environment that honors this
-# file can run the fmt/clippy gates (operations/deployment.md).
+# file can run the fmt/clippy gates.
 components = ["rustfmt", "clippy"]

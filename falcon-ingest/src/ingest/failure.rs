@@ -17,7 +17,7 @@ pub(super) enum InvalidFrameVerdict {
     Teardown,
 }
 
-/// Bounded tolerance for malformed access units ([stream/ingest] Design).
+/// Bounded tolerance for malformed access units.
 ///
 /// A single corrupt frame (RTP loss, camera glitch) is not worth a full
 /// session teardown + reconnect; a stream that is *only* corrupt frames is

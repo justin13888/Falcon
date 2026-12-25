@@ -21,10 +21,9 @@ use tokio::task::JoinHandle;
 
 use super::WiringError;
 
-/// Interval between disk free-space samples for the `disk-monitor` task
-/// ([storage/interface] disk monitoring). Frequent enough to catch a filling
-/// disk well before the retention sweep cadence matters; cheap (one statvfs
-/// per filesystem root).
+/// Interval between disk free-space samples for the `disk-monitor` task.
+/// Frequent enough to catch a filling disk well before the retention sweep
+/// cadence matters; cheap (one statvfs per filesystem root).
 const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Interval between identity checks of every store: how long a volume
@@ -224,11 +223,11 @@ fn report_stores(stores: &StoreIdentities, health: &HealthSignal) {
 
 /// The disk monitor over every filesystem backend root, if any exists.
 pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
-    // Disk monitor over every filesystem backend root ([storage/interface]):
-    // publishes the disk gauges and drives the retention sweeper's eviction
-    // from the primary's ([`primary_pressure`]). It never feeds `/readyz`
-    // (adr/0076). Only built when a filesystem backend exists — S3/memory
-    // have no local medium to watch.
+    // Disk monitor over every filesystem backend root: publishes the disk
+    // gauges and drives the retention sweeper's eviction from the primary's
+    // ([`primary_pressure`]). It never feeds `/readyz` (adr/0076). Only built
+    // when a filesystem backend exists — S3/memory have no local medium to
+    // watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
         .chain(config.storage.fallbacks.iter())
         .chain(config.storage.replicas.iter())

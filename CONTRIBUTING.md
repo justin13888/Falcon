@@ -3,26 +3,15 @@
 Falcon is AGPL-3.0-only. By contributing you agree your work is licensed
 the same way.
 
-## The one rule that surprises people
+## Decisions and documentation
 
-**`docs/` is the source of truth, and it changes first.**
+A decision changes only through a record in [`adr/`](adr/), in the same pull
+request as the code it decides. `mise run adr:new -- 'Title'` starts one, and
+an accepted record is superseded, never rewritten.
 
-Every source file in the workspace is owned by exactly one document — the
-[ownership index](docs/README.md) is authoritative. If code and its owning
-document disagree, the document wins: either the code is wrong, or the
-document must be changed **in the same pull request** as the code.
-
-So a behaviour change is not "code plus a doc update afterwards". It is one
-change to a specification and its implementation together. A PR that
-changes what Falcon does without touching the document that specifies it
-will be sent back, and a PR that adds a `pub` item to a `lib.rs` with no
-document owning it will be too.
-
-Design decisions get a `D<n>` in the owning document, with the alternatives
-that were rejected and why. Anything designed but not yet built is a
-`V<n>` in that document's *Current deviations* register, mapped to a slice
-in [`SLICES.md`](SLICES.md). This is how the corpus stays honest about the
-gap between what is designed and what runs.
+[`docs/`](docs/) is for the people who run Falcon, and is kept terse. A change
+to what Falcon does updates the page that describes it in the same pull
+request. How the code works belongs in its rustdoc.
 
 ## Getting set up
 
@@ -97,10 +86,10 @@ the owning crate's `examples/`.
 ## Rust conventions
 
 - `unsafe_code = "forbid"` workspace-wide. A dependency that needs unsafe
-  glue is a design discussion ([philosophy](docs/philosophy.md) T2), not a
+  glue is a design discussion ([`adr/0031`](adr/)), not a
   patch.
 - `thiserror` in library crates; `eyre` only at the binary edge; no
-  `anyhow` anywhere ([core/errors](docs/core/errors.md)).
+  `anyhow` anywhere ([`adr/0032`](adr/)).
 - Shared dependency versions live in `[workspace.dependencies]`; a member
   crate takes one with `workspace = true` only when it actually consumes it.
 - A module becomes a directory once it holds two independently-changing
@@ -108,8 +97,7 @@ the owning crate's `examples/`.
   sibling `tests.rs`. `falcon-server/tests/module_bound.rs` fails on a
   module over the bound that its `EXCEPTIONS` list does not name with a
   reason (`adr/0084`).
-- New dependencies are argued against
-  [philosophy](docs/philosophy.md) T2 in the PR: what hard domain it
+- New dependencies are argued for in the PR (`adr/0031`): what hard domain it
   covers, and why plain code will not do.
 
 ## Submitting a tested camera
@@ -137,8 +125,8 @@ The redaction is automatic and the confirmation is yours: check for RTSP
 URLs, IPs, hostnames, and credentials before you paste. Serials are hashed
 unconditionally. Full rules, including the anti-fraud consistency checks a
 reviewer applies, are in
-[operations/camera-compatibility](docs/operations/camera-compatibility.md); the report format is in
-[reference/camera-report-v2](docs/reference/camera-report-v2.md).
+[camera reports](docs/contributing/camera-reports.md); the report format is in
+[camera report v2](docs/reference/camera-report-v2.md).
 
 ## Security
 

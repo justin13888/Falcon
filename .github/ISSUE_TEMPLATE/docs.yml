@@ -16,7 +16,7 @@ body:
     attributes:
       label: Page
       description: The site URL, or the path under `falcon-docs/src/content/docs/`.
-      placeholder: "operations/host-setup.md"
+      placeholder: "operations/sizing.md"
     validations:
       required: true
   - type: dropdown

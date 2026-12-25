@@ -13,11 +13,10 @@ use crate::detector::Detection;
 use crate::error::CvError;
 
 impl DetectionScheduler {
-    /// Sampling throttle (cv/pipeline.md Design step 3): drop from
+    /// Sampling throttle: drop from
     /// *inference* a keyframe that arrives within `sample_interval` of the
     /// last inferred keyframe for the same camera. Runs AFTER decode and
-    /// after the motion sink — it gates inference only ([stream/keyframes]
-    /// "Two consumers"). Returns `true` and records `now` as the new
+    /// after the motion sink — it gates inference only. Returns `true` and records `now` as the new
     /// last-inferred time when the keyframe should run inference; returns
     /// `false` (leaving the map untouched) when it should be skipped. A
     /// skipped keyframe never advances the window, so a steady stream is
@@ -29,10 +28,10 @@ impl DetectionScheduler {
         let mut guard = self.last_processed.lock();
         match guard.get(&camera_id).copied() {
             // Full-Duration precision: `as_millis()` truncation used to zero
-            // out sub-millisecond intervals and silently disable the
-            // throttle; only exactly 0 disables it (cv/pipeline.md). A
-            // backward wall-clock step (negative elapsed) clamps to zero and
-            // is treated as "too soon", matching the previous behavior.
+            // out sub-millisecond intervals and silently disable the throttle;
+            // only exactly 0 disables it. A backward wall-clock step (negative
+            // elapsed) clamps to zero and is treated as "too soon", matching
+            // the previous behavior.
             Some(last)
                 if Duration::try_from(now.duration_since(last)).unwrap_or(Duration::ZERO)
                     < self.config.sample_interval =>
@@ -49,23 +48,21 @@ impl DetectionScheduler {
     #[instrument(skip(self, kf), fields(camera_id = %kf.camera_id, bytes = kf.payload.len()))]
     pub(super) async fn handle_one(&self, kf: &SchedulerKeyframe) -> Result<(), CvError> {
         let started = std::time::Instant::now();
-        // Codec gate (cv/pipeline.md "Codec capability", D7) — ahead of
-        // decode: a codec the backend cannot decode at all is a deployment
-        // property (H.265 camera on the CPU backend), not a per-keyframe
-        // failure. Excluded loudly once, then skipped silently; returning
-        // Ok keeps it out of every failure counter.
+        // Codec gate — ahead of decode: a codec the backend cannot decode at
+        // all is a deployment property (H.265 camera on the CPU backend), not
+        // a per-keyframe failure. Excluded loudly once, then skipped silently;
+        // returning Ok keeps it out of every failure counter.
         if !self.decoder.supports(kf.codec) {
             self.note_unsupported_codec(kf.camera_id, kf.codec);
             return Ok(());
         }
         self.note_codec_supported(kf.camera_id);
-        // Decode-then-throttle (cv/pipeline.md Design, [stream/keyframes]
-        // "Two consumers"): EVERY keyframe is decoded exactly once, the
+        // Decode-then-throttle: EVERY keyframe is decoded exactly once, the
         // image is handed to the motion sink unconditionally, and only then
         // does the sampling throttle gate inference. Throttling before the
-        // decode would starve the motion gate of the keyframes between
-        // samples — invisible at 0.5-1 Hz keyframe rates, motion-missing on
-        // short-GOP cameras.
+        // decode would starve the motion gate of the keyframes between samples
+        // — invisible at 0.5-1 Hz keyframe rates, motion-missing on short-GOP
+        // cameras.
         let image = match self.decoder.decode(&kf.payload).await {
             Ok(image) => {
                 self.note_decode_success(kf.camera_id);
@@ -154,15 +151,14 @@ impl DetectionScheduler {
             }
             // Arm the debounce only now — after the row was persisted (or
             // enqueued for deferred retry, which still publishes below). The
-            // `last_emit` entry records the last EMISSION (cv/pipeline.md
-            // step 6), so a failed, unqueued insert must not arm it.
+            // `last_emit` entry records the last EMISSION, so a failed,
+            // unqueued insert must not arm it.
             self.last_emit.lock().insert(key, now);
             // Publish the envelope with the persisted row's identity so a
-            // subscriber's Event.id matches the DB row (correlation /
-            // acknowledgeDetection). See api/graphql.md. The event publishes
-            // even when the row was deferred: alert timeliness beats
-            // row/event consistency — `acknowledgeDetection` may transiently
-            // 404 until the deferred row flushes (cv/pipeline.md Decision).
+            // subscriber's Event.id matches the DB row (correlation,
+            // acknowledging). The event publishes even when the row was
+            // deferred: alert timeliness beats row/event consistency, so
+            // acknowledging may briefly answer 404 until the row flushes.
             self.event_bus.publish(Event::with_identity(
                 row.id,
                 row.occurred_at,

@@ -1,10 +1,9 @@
-//! H.265 (HEVC) half of the fMP4 muxer (stream/recording.md "H.265 video
-//! track", stream/hls.md "CODECS, H.265").
+//! H.265 (HEVC) half of the fMP4 muxer.
 //!
 //! Everything here is passthrough bookkeeping over an unmodified elementary
 //! stream — `hvcC` construction, HEVC SPS parsing for dimensions and
 //! profile/tier/level, and the `hvc1.*` codec-string derivation (ISO/IEC
-//! 14496-15 §E.3 / RFC 6381). No transcoding (recording.md D6/D3).
+//! 14496-15 §E.3 / RFC 6381). No transcoding.
 
 use crate::frame::StreamParameters;
 use crate::h265::{NAL_AUD, NAL_PPS, NAL_SPS, NAL_VPS, nal_unit_type};
@@ -143,9 +142,9 @@ pub(super) fn parse_hevc_sps(sps: &[u8]) -> Option<HevcSpsInfo> {
     })
 }
 
-/// Track dimensions for the HEVC path (stream/recording.md Design): prefer
-/// the ingest-provided resolution, else parse the SPS (with conformance
-/// cropping), else the fallback. Always non-zero.
+/// Track dimensions for the HEVC path: prefer the ingest-provided resolution,
+/// else parse the SPS (with conformance cropping), else the fallback. Always
+/// non-zero.
 pub(super) fn track_dimensions_hevc(params: &StreamParameters, sps: &[&[u8]]) -> (u32, u32) {
     match (params.width, params.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
@@ -162,11 +161,11 @@ pub(super) fn track_dimensions_hevc(params: &StreamParameters, sps: &[&[u8]]) ->
 /// §8.3.3.1). The profile/tier/level header fields are read from the SPS's
 /// `profile_tier_level` — never guessed — and zeroed only when the SPS is
 /// unparsable (the derived codec string then rejects the record and the HLS
-/// fallback constant takes over, stream/hls.md). `lengthSizeMinusOne = 3`
-/// matches the H.264 path's 4-byte NAL lengths. The parameter sets are
-/// emitted as one array per non-empty class in VPS (32), SPS (33), PPS (34)
-/// order, each with `array_completeness = 1`: the sample entry is `hvc1`,
-/// which promises no in-band parameter sets (recording.md D10).
+/// fallback constant takes over). `lengthSizeMinusOne = 3` matches the H.264
+/// path's 4-byte NAL lengths. The parameter sets are emitted as one array per
+/// non-empty class in VPS (32), SPS (33), PPS (34) order, each with
+/// `array_completeness = 1`: the sample entry is `hvc1`, which promises no
+/// in-band parameter sets.
 pub(super) fn write_hvcc(buf: &mut Vec<u8>, vps: &[&[u8]], sps: &[&[u8]], pps: &[&[u8]]) {
     let start = open_box(buf, b"hvcC");
     let info = sps.first().and_then(|s| parse_hevc_sps(s));
@@ -217,11 +216,10 @@ pub(super) fn write_hvcc(buf: &mut Vec<u8>, vps: &[&[u8]], sps: &[&[u8]], pps: &
     close_box(buf, start);
 }
 
-/// True for the NAL types the H.265 `mdat` path drops: parameter sets
-/// (VPS 32 / SPS 33 / PPS 34, which `hvc1` places exclusively in the `hvcC`,
-/// recording.md D10) and the access-unit delimiter (35). A corrupt header
-/// (forbidden bit set) classifies as nothing and is kept — garbage in, valid
-/// boxes out.
+/// True for the NAL types the H.265 `mdat` path drops: parameter sets (VPS 32
+/// / SPS 33 / PPS 34, which `hvc1` places exclusively in the `hvcC`) and the
+/// access-unit delimiter (35). A corrupt header (forbidden bit set) classifies
+/// as nothing and is kept — garbage in, valid boxes out.
 pub(super) fn is_hevc_config_nal(nal: &[u8]) -> bool {
     nal.first()
         .and_then(|&b| nal_unit_type(b))
@@ -259,8 +257,8 @@ pub fn hevc_codec_string(hvcc: &[u8]) -> Option<String> {
 }
 
 /// Derive the `hvc1.*` codec string straight from an HEVC SPS NAL. Test-only
-/// alongside `codec_info_from_params`: the production codec string comes
-/// from the init segment's `hvcC` (`hevc_codec_string`, stream/hls.md D7).
+/// alongside `codec_info_from_params`: the production codec string comes from
+/// the init segment's `hvcC` (`hevc_codec_string`).
 #[cfg(test)]
 #[must_use]
 pub(super) fn hevc_codec_string_from_sps(sps: &[u8]) -> Option<String> {
@@ -275,7 +273,7 @@ pub(super) fn hevc_codec_string_from_sps(sps: &[u8]) -> Option<String> {
     ))
 }
 
-/// ISO/IEC 14496-15 §E.3 formatting, pinned in stream/hls.md:
+/// ISO/IEC 14496-15 §E.3 formatting:
 /// `hvc1.[space]<profile_idc>.<reversed-compat-hex>.[LH]<level>.<constraints>`
 /// — profile space `''`/`'A'`/`'B'`/`'C'`, compatibility flags bit-reversed
 /// and written as uppercase hex without leading zeros, tier `L`/`H` with the

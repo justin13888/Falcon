@@ -11,8 +11,8 @@ pub(crate) const GET_PROFILES: &str =
     r#"<trt:GetProfiles xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#;
 
 /// Request body for `GetStreamUri`, pinned to `RTP-Unicast`/`RTSP` — the
-/// transport Falcon ingests (stream/ingest.md); interleaved-vs-UDP RTP is
-/// then negotiated inside the RTSP session by `cameras.*.transport`.
+/// transport Falcon ingests; interleaved-vs-UDP RTP is then negotiated inside
+/// the RTSP session by `cameras.*.transport`.
 pub(crate) fn get_stream_uri_body(profile_token: &str) -> String {
     let token = xml_escape(profile_token);
     format!(
@@ -30,11 +30,10 @@ pub struct MediaProfile {
     pub token: String,
     /// `tt:Name` (empty when the device omits it).
     pub name: String,
-    /// The `AudioEncoderConfiguration/Encoding` value (`AAC`, `G711`,
-    /// `G726`), when the profile carries an audio encoder. `None` means the
-    /// profile is video-only. Consumed by the compatibility report's
-    /// `onvif.audio` / `onvif.audio_codec` fields
-    /// (operations/camera-compatibility.md).
+    /// The `AudioEncoderConfiguration/Encoding` value (`AAC`, `G711`, `G726`),
+    /// when the profile carries an audio encoder. `None` means the profile is
+    /// video-only. Consumed by the compatibility report's `onvif.audio` /
+    /// `onvif.audio_codec` fields.
     pub audio_encoding: Option<String>,
 }
 

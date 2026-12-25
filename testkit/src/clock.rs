@@ -5,7 +5,7 @@
 //! test advances it explicitly with [`TestClock::advance`], and only the
 //! `sleep`s whose deadline has passed wake up. This gives debounce / backoff /
 //! retention / JWKS-TTL logic a clock the test fully owns, exactly as
-//! `falcon-core/src/clock.rs` and `docs/core/ids-and-time.md` promise.
+//! `falcon-core/src/clock.rs` promises.
 
 use std::sync::Arc;
 use std::time::Duration;

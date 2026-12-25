@@ -1,8 +1,7 @@
 //! `falcon discover`: find ONVIF devices on the local network and, with
-//! credentials, turn them into ready-to-paste camera configuration
-//! (server/runtime.md, stream/onvif.md).
+//! credentials, turn them into ready-to-paste camera configuration.
 //!
-//! Falcon has spoken WS-Discovery since S74 — `falcon_ingest::onvif::discovery`
+//! Falcon has long spoken WS-Discovery — `falcon_ingest::onvif::discovery`
 //! is a complete SOAP-over-UDP probe — but nothing called it: no CLI, no
 //! API, no wiring. An operator adding a camera had to find its IP by other
 //! means and hand-write an RTSP URL, which is exactly the step this removes.
@@ -19,8 +18,8 @@
 //!   pasted. Nearly every camera refuses these unauthenticated, which is
 //!   why `--toml` requires credentials rather than emitting a template.
 
-// Discovery output is the point of the subcommand: the listing and the TOML
-// go to stdout, diagnostics to stderr (server/runtime.md A3).
+// Discovery output is the point of the subcommand: the listing and the TOML go
+// to stdout, diagnostics to stderr.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::io::Write as _;
@@ -284,7 +283,7 @@ fn write_toml(out: &mut impl std::io::Write, devices: &[Resolved]) -> Result<()>
     } else {
         eprintln!(
             "discover: {emitted} block(s) written. Credentials are NOT included -- set them \
-             per docs/configuration.md before starting the server."
+             per docs/reference/configuration.md before starting the server."
         );
     }
     Ok(())
@@ -317,7 +316,7 @@ fn label_for(r: &Resolved, index: usize) -> String {
 /// Strip any `user:pass@` a device embedded in the URI it returned. Some
 /// cameras answer `GetStreamUri` with credentials inline; printing them
 /// would put a password in a terminal scrollback and, with `--toml`, in a
-/// config file -- which `configuration.md` D5 keeps out of TOML on purpose.
+/// config file -- which holds no secret on purpose.
 fn redact_credentials(uri: &Url) -> String {
     if uri.username().is_empty() && uri.password().is_none() {
         return uri.to_string();

@@ -1,5 +1,4 @@
-//! Ingest selection: which [`CameraIngest`] a camera's configuration
-//! builds ([server/wiring](../../docs/server/wiring.md) selection matrix).
+//! Ingest selection: which [`CameraIngest`] a camera's configuration builds.
 //! Used by the server's camera chains; the camera doctor builds its RTSP
 //! ingest directly, since it takes only `rtsp://` URLs.
 
@@ -15,12 +14,11 @@ use crate::ingest::{CameraIngest, RetinaCameraIngest, SyntheticCameraIngest};
 #[derive(Debug, thiserror::Error)]
 #[error(
     "unsupported camera URL scheme `{0}` reached wiring; config validation accepts only \
-     rtsp:// and synthetic:// (configuration.md `[cameras.<label>]`)"
+     rtsp:// and synthetic:// (docs/reference/configuration.md)"
 )]
 pub struct UnsupportedCameraScheme(pub String);
 
-/// Which ingest implementation a camera's URL selects
-/// ([server/wiring](../../docs/server/wiring.md) matrix). Pure so the scheme
+/// Which ingest implementation a camera's URL selects. Pure so the scheme
 /// dispatch is unit-testable without opening any connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngestKind {
@@ -43,9 +41,8 @@ pub fn select_ingest_kind(url: &Url) -> Result<IngestKind, UnsupportedCameraSche
 /// frames at a frame interval of `segment_duration / 30`, i.e. exactly one
 /// keyframe (and one segment cut) per target segment duration. `?fps=`
 /// overrides the frame interval to `1/fps`; `?keyframe_every=` overrides the
-/// keyframe cadence. Both were range-checked at config load
-/// (configuration.md `[cameras.<label>]`), so unparsable values here keep the
-/// defaults defensively.
+/// keyframe cadence. Both were range-checked at config load, so unparsable
+/// values here keep the defaults defensively.
 pub fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
     let mut keyframe_every = 30u32;
     let mut frame_interval =
@@ -75,10 +72,10 @@ pub enum BuiltCameraIngest {
 /// Build the camera's ingest per the selection matrix. `rtsp://` cameras get
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
-/// defensive error (unreachable past config validation). `audio_enabled`
-/// wires `audio.enabled` to `RetinaCameraIngest::with_audio`
-/// ([stream/ingest] "Audio demux"): with the subsystem off (the default) no
-/// audio stream is ever SETUP — ingest audio stays off end to end.
+/// defensive error (unreachable past config validation). `audio_enabled` wires
+/// `audio.enabled` to `RetinaCameraIngest::with_audio`: with the subsystem off
+/// (the default) no audio stream is ever SETUP — ingest audio stays off end to
+/// end.
 pub fn construct_camera_ingest(
     cam_cfg: &CameraConfig,
     ingest_cfg: &falcon_core::IngestConfig,
@@ -182,7 +179,7 @@ mod tests {
         assert_eq!(sub.camera_id(), cam.id);
     }
 
-    /// [stream/ingest] "Audio demux": `audio.enabled` reaches
+    /// `audio.enabled` reaches
     /// `RetinaCameraIngest::with_audio` through the wiring's own dispatch
     /// (`construct_camera_ingest`) — asserted on the constructed concrete
     /// ingest for both flag values — and stays off by default.
@@ -219,8 +216,8 @@ mod tests {
 
     #[test]
     fn rtsp_scheme_selects_retina_ingest() {
-        // `cameras.*.url` with an `rtsp://` scheme selects the production ingest
-        // ([server/wiring] matrix, Camera ingest row).
+        // `cameras.*.url` with an `rtsp://` scheme selects the production
+        // ingest.
         let url = Url::parse("rtsp://cam.example/stream").unwrap();
         assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Retina);
     }
@@ -228,7 +225,7 @@ mod tests {
     #[test]
     fn synthetic_scheme_selects_synthetic_ingest() {
         // Only the explicit `synthetic://` scheme selects the test-pattern
-        // generator ([server/wiring] matrix, Camera ingest row).
+        // generator.
         let url = Url::parse("synthetic://cam/stream").unwrap();
         assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Synthetic);
     }

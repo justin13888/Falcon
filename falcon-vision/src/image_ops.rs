@@ -32,9 +32,9 @@ pub(crate) fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32
     (DynamicImage::ImageRgb8(canvas), scale, pad_x, pad_y)
 }
 
-/// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor in
-/// `[0, 1]` (`x / 255`). Used by the YOLO and RetinaFace detectors, whose
-/// preprocessing shares this convention (cv/detection.md, cv/face.md).
+/// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor in `[0,
+/// 1]` (`x / 255`). Used by the YOLO and RetinaFace detectors, whose
+/// preprocessing shares this convention.
 ///
 /// # Errors
 ///
@@ -48,10 +48,10 @@ pub(crate) fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f3
 /// Convert an RGB face crop into a `(1, 3, H, W)` f32 tensor normalized to
 /// `[-1, 1]` via the ArcFace/InsightFace convention `(x/255 − 0.5) / 0.5`
 /// (equivalently mean 127.5, std 127.5). This is the pinned ArcFace input
-/// normalization (cv/face.md D1): `x = 0 → −1`, `x = 255 → +1`, and a
-/// mid-grey `x = 128 → ≈0.00392`. Feeding `[0, 1]` inputs to a standard
-/// `arcface.onnx` export silently degrades embeddings, so the convention is
-/// pinned here rather than left per-model.
+/// normalization: `x = 0 → −1`, `x = 255 → +1`, and a mid-grey `x = 128 →
+/// ≈0.00392`. Feeding `[0, 1]` inputs to a standard `arcface.onnx` export
+/// silently degrades embeddings, so the convention is pinned here rather than
+/// left per-model.
 ///
 /// # Errors
 ///
@@ -67,7 +67,7 @@ pub(crate) fn rgb_to_tensor_arcface(
 
 /// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor with
 /// SCRFD's InsightFace normalization `(x − 127.5) / 128`, so `x = 0 → −0.996`
-/// and `x = 255 → +0.996` ([cv/face.md] `OrtScrfdDetector`).
+/// and `x = 255 → +0.996`.
 ///
 /// # Errors
 ///
@@ -83,13 +83,12 @@ pub(crate) fn rgb_to_tensor_scrfd(image: &DynamicImage, side: u32) -> Result<Arr
 /// `(scale, bias)` for their model's normalization ([`rgb_to_tensor`] for
 /// `[0, 1]`, [`rgb_to_tensor_arcface`] for `[-1, 1]`).
 ///
-/// The tensor is `side × side`; an image **larger** than `side` on either
-/// axis is a [`CvError::InvalidDimensions`] error — indexing a `side`-sized
-/// buffer with a wider image would silently wrap rows (corrupting the
-/// tensor) and a taller one would panic. This is a shared primitive
-/// (cv/detection.md), so the contract is checked here, not left to each
-/// caller's letterbox/resize discipline. A smaller image remains legal and
-/// is zero-padded on the bottom/right.
+/// The tensor is `side × side`; an image **larger** than `side` on either axis
+/// is a [`CvError::InvalidDimensions`] error — indexing a `side`-sized buffer
+/// with a wider image would silently wrap rows (corrupting the tensor) and a
+/// taller one would panic. This is a shared primitive, so the contract is
+/// checked here, not left to each caller's letterbox/resize discipline. A
+/// smaller image remains legal and is zero-padded on the bottom/right.
 fn rgb_to_tensor_scaled(
     image: &DynamicImage,
     side: u32,
@@ -147,10 +146,9 @@ pub(crate) fn unletterbox_bbox(
 }
 
 /// Inverse of [`letterbox`] for a single `(x, y)` point (a facial landmark):
-/// map network coordinates back to source-image pixels with the same
-/// `(v - pad)/scale` transform and clamp used by [`unletterbox_bbox`]. Used to
-/// carry RetinaFace's 5-point landmarks into source coordinates ([cv/face.md]
-/// `OrtRetinaFaceDetector`).
+/// map network coordinates back to source-image pixels with the same `(v -
+/// pad)/scale` transform and clamp used by [`unletterbox_bbox`]. Used to carry
+/// RetinaFace's 5-point landmarks into source coordinates.
 #[must_use]
 pub(crate) fn unletterbox_point(
     x: f32,
@@ -201,8 +199,8 @@ mod tests {
         assert!((recovered[3] - 479.0).abs() < 1.5);
     }
 
-    /// An image larger than `side` used to silently wrap rows (wider) or
-    /// panic (taller); it is now a typed error (cv/pipeline.md `CvError`).
+    /// An image larger than `side` used to silently wrap rows (wider) or panic
+    /// (taller); it is now a typed error.
     #[test]
     fn rgb_to_tensor_rejects_oversized_images() {
         let wide = DynamicImage::new_rgb8(65, 64);
@@ -258,10 +256,10 @@ mod tests {
         }
     }
 
-    /// Reference check for cv/face.md D1: the ArcFace preprocessing maps 8-bit
+    /// The ArcFace preprocessing maps 8-bit
     /// pixels through `(x/255 − 0.5)/0.5` onto `[-1, 1]`. A constant-128 image
     /// must land at `(128/255 − 0.5)/0.5 ≈ 0.00392` — the exact bug the [0, 1]
-    /// path (V1) got wrong.
+    /// path got wrong.
     #[test]
     fn rgb_to_tensor_arcface_maps_pixels_to_signed_unit_interval() {
         let expected_mid = (128.0f32 / 255.0 - 0.5) / 0.5; // ≈ 0.00392

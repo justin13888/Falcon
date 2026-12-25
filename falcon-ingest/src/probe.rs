@@ -31,9 +31,8 @@ use falcon_media::sps;
 mod tests;
 
 /// Where the stream's parameter sets (SPS/PPS, plus VPS for H.265) travel —
-/// the report's `stream.parameter_sets` field
-/// (operations/camera-compatibility.md). The distinction decides whether a
-/// mid-stream join or a reconnect can produce a decodable segment.
+/// the report's `stream.parameter_sets` field. The distinction decides whether
+/// a mid-stream join or a reconnect can produce a decodable segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParameterSetsLocation {
     /// Re-sent in-band on keyframes throughout the stream.
@@ -60,8 +59,7 @@ impl ParameterSetsLocation {
 
 /// What one probe window observed about a live stream. Every `Option` is an
 /// honest "could not be determined": the report emits explicit nulls rather
-/// than guesses (camera-compatibility.md anti-fraud rule 1 cuts both ways —
-/// the CLI never emits a field it did not measure).
+/// than guesses, as the CLI never emits a field it did not measure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamObservation {
     /// The negotiated video codec.
@@ -79,9 +77,8 @@ pub struct StreamObservation {
     pub framerate: Option<f64>,
     /// Mean bitrate over the observed span, in kbit/s.
     pub bitrate_kbps: Option<u64>,
-    /// Frames from one keyframe to the next. Requires two observed
-    /// keyframes; a one-keyframe window reports `None` rather than guessing
-    /// (server/runtime.md).
+    /// Frames from one keyframe to the next. Requires two observed keyframes;
+    /// a one-keyframe window reports `None` rather than guessing.
     pub keyframe_interval_frames: Option<u32>,
     /// Seconds from one keyframe to the next (PTS delta).
     pub keyframe_interval_seconds: Option<f64>,
@@ -102,10 +99,10 @@ pub struct StreamObservation {
 /// Drive `ingest` and characterize its stream.
 ///
 /// Reads frames until it has seen **two keyframes** (enough to measure the
-/// keyframe interval) or until `deadline` expires, whichever comes first
-/// (server/runtime.md). The deadline covers the whole probe including the
-/// RTSP DESCRIBE/SETUP/PLAY; expiry before any frame arrives is an error,
-/// expiry after is a valid (if thin) observation.
+/// keyframe interval) or until `deadline` expires, whichever comes first. The
+/// deadline covers the whole probe including the RTSP DESCRIBE/SETUP/PLAY;
+/// expiry before any frame arrives is an error, expiry after is a valid (if
+/// thin) observation.
 ///
 /// # Errors
 ///
@@ -290,14 +287,14 @@ fn classify_parameter_sets(
 const PROFILE_SCOPE_PREFIX: &str = "onvif://www.onvif.org/Profile/";
 
 /// What the ONVIF half of the probe observed. `GetDeviceInformation` is the
-/// load-bearing call — its failure fails the whole probe (the `device.*`
-/// block is what makes a report attributable, camera-compatibility.md) —
-/// while the auxiliary calls degrade to absent data plus a machine warning.
+/// load-bearing call — its failure fails the whole probe (the `device.*` block
+/// is what makes a report attributable) — while the auxiliary calls degrade to
+/// absent data plus a machine warning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnvifObservation {
-    /// `GetDeviceInformation`: manufacturer, model, firmware, serial,
-    /// hardware id. The serial is hashed by the report assembler and never
-    /// published raw (camera-compatibility.md D2).
+    /// `GetDeviceInformation`: manufacturer, model, firmware, serial, hardware
+    /// id. The serial is hashed by the report assembler and never published
+    /// raw.
     pub device: DeviceInformation,
     /// The device-service URL the probe addressed (unredacted; the CLI
     /// redacts it to its path before publication).

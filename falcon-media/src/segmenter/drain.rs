@@ -31,11 +31,11 @@ impl SegmentCutter {
 
     /// [`Self::drain`] for a parameter rollover: the buffered video drains
     /// wholesale (it all precedes the changed keyframe in stream order), but
-    /// audio is partitioned at the rollover boundary exactly like a normal
-    /// cut — frames with `pts < boundary` ride out with the old recording's
-    /// final segment, frames at or past it stay buffered for the NEW
-    /// recording's first segment (stream/recording.md "Audio track": an
-    /// audio frame belongs to the segment containing its `pts`).
+    /// audio is partitioned at the rollover boundary exactly like a normal cut
+    /// — frames with `pts < boundary` ride out with the old recording's final
+    /// segment, frames at or past it stay buffered for the NEW recording's
+    /// first segment (an audio frame belongs to the segment containing its
+    /// `pts`).
     pub fn drain_before(&mut self, boundary: Duration) -> Option<PartCut> {
         if !self.segment_open {
             // No open segment: any buffered audio has nowhere durable in the

@@ -320,8 +320,8 @@ async fn duplicate_id_is_a_conflict(pool: Pool) {
     ));
 }
 
-/// S77: the zone override round-trips — NULL (config-managed) by
-/// default, `Some` after `set_zones`, and NULL again after clearing.
+/// The zone override round-trips — NULL (config-managed) by default, `Some`
+/// after `set_zones`, and NULL again after clearing.
 async fn zone_override_round_trips_and_clears(pool: Pool) {
     let repo = SqlxCameraRepo::new(pool);
     let cam = make_camera("zoned");
@@ -448,7 +448,7 @@ async fn zone_ops_on_unknown_camera_are_not_found(pool: Pool) {
 }
 
 /// An out-of-band corrupt `zones_json` is a loud `InvalidRow`, never a
-/// silently empty zone list (db/schema.md A2).
+/// silently empty zone list.
 async fn corrupt_zones_json_is_invalid_row(pool: Pool) {
     let repo = SqlxCameraRepo::new(pool.clone());
     let cam = make_camera("corrupt");

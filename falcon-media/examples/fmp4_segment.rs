@@ -5,12 +5,11 @@
 //! ffprobe /tmp/out/init.mp4        # or: cat init.mp4 seg-1.m4s > play.mp4
 //! ```
 //!
-//! Falcon writes fragmented MP4 with hand-written box arithmetic rather
-//! than shelling out to ffmpeg ([stream/recording.md] D3, [philosophy.md]
-//! T2): remuxing already-encoded access units is bounded, well-specified
-//! work, and a subprocess per camera is a process-management problem the
-//! design does not want. This example is the smallest thing that exercises
-//! that path.
+//! Falcon writes fragmented MP4 with hand-written box arithmetic rather than
+//! shelling out to ffmpeg: remuxing already-encoded access units is bounded,
+//! well-specified work, and a subprocess per camera is a process-management
+//! problem the design does not want. This example is the smallest thing that
+//! exercises that path.
 //!
 //! Two things it makes concrete:
 //!

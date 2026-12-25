@@ -1,0 +1,57 @@
+---
+title: "Upgrades"
+status: draft
+---
+
+**Falcon is before 1.0: a minor version can break things.** Read the entries
+marked BREAKING in the
+[changelog](https://github.com/justin13888/Falcon/blob/master/CHANGELOG.md)
+first. Only the latest release gets fixes.
+
+## Upgrade
+
+1. [Back up](backup.md) the database.
+2. Check your configuration with the new version. An unknown key is an error:
+
+   ```bash
+   docker run --rm -e FALCON_MASTER_KEY -v ./config.toml:/etc/falcon/config.toml:ro \
+     ghcr.io/justin13888/falcon:X.Y.Z config-validate
+   ```
+
+3. Change the version:
+
+   | | |
+   | --- | --- |
+   | Compose | `FALCON_IMAGE=ghcr.io/justin13888/falcon:X.Y.Z` in `.env`, then `docker compose up -d` |
+   | Helm | `helm upgrade falcon oci://ghcr.io/justin13888/charts/falcon --version X.Y.Z -f your-values.yaml` |
+
+4. Watch it start: `curl localhost:9464/startupz` lists the steps. The database
+   is migrated first, which takes time on a large one.
+
+Pin a version rather than `latest`.
+
+## Go back
+
+Migrations run one way, and an older version refuses a database that a newer
+one has migrated. **Restore the backup from before the upgrade**, then start the
+old version. Footage recorded since is not in it.
+
+## What an upgrade interrupts
+
+- **One server**: recording stops while it restarts.
+- **[High availability](../concepts/high-availability.md)**: each server hands
+  its cameras over as it stops, and a camera misses what it takes to
+  reconnect.
+
+To run migrations by hand, set `database.auto_migrate = false` and run
+`falcon migrate`.
+
+## Moving an old configuration file
+
+Cameras and detection settings used to be in the configuration file, and
+Falcon now refuses to start with them there. Import the old file once, then
+delete those sections:
+
+```bash
+falcon config import old-falcon.toml
+```

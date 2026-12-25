@@ -1,13 +1,12 @@
 //! Rejected-credential telemetry: the pinned `reason` taxonomy, one WARN and
-//! one counter increment per rejection, and never any credential material
-//! (docs/api/auth.md).
+//! one counter increment per rejection, and never any credential material.
 
 use std::net::IpAddr;
 
 use tracing::warn;
 
-/// Why a presented credential was rejected — the pinned `reason` taxonomy
-/// of docs/api/auth.md, shared by the auth-failure WARN log and the
+/// Why a presented credential was rejected — the pinned `reason` taxonomy,
+/// shared by the auth-failure WARN log and the
 /// `falcon_auth_failures_total{reason}` label. Internal telemetry only: the
 /// client always receives the same opaque 401, because a discriminating
 /// error message is a probing oracle.
@@ -52,7 +51,7 @@ pub enum AuthFailureReason {
 }
 
 impl AuthFailureReason {
-    /// The pinned label value (docs/api/auth.md, docs/core/observability.md).
+    /// The pinned label value.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -120,12 +119,11 @@ impl AuthRejection {
     }
 }
 
-/// Emit the telemetry for one rejected credential: exactly one structured
-/// WARN — `client_ip`, `reason`, `kid`, `transport`, `route`, and no
-/// credential material — and one increment of
-/// `falcon_auth_failures_total{reason, transport}`. `client_ip` is a log
-/// field only, never a metric label (unbounded cardinality,
-/// core/observability.md A3).
+/// Emit the telemetry for one rejected credential: exactly one structured WARN
+/// — `client_ip`, `reason`, `kid`, `transport`, `route`, and no credential
+/// material — and one increment of `falcon_auth_failures_total{reason,
+/// transport}`. `client_ip` is a log field only, never a metric label
+/// (unbounded cardinality).
 pub fn record_auth_failure(
     rejection: &AuthRejection,
     client_ip: Option<IpAddr>,
@@ -155,8 +153,7 @@ mod tests {
 
     #[test]
     fn reason_labels_match_the_pinned_taxonomy() {
-        // The pinned `reason` values (docs/api/auth.md,
-        // docs/core/observability.md). A drift here silently breaks alerting.
+        // The pinned `reason` values. A drift here silently breaks alerting.
         let expected = [
             (AuthFailureReason::Malformed, "malformed"),
             (AuthFailureReason::MissingKid, "missing_kid"),

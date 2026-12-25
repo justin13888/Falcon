@@ -26,20 +26,21 @@ backported security fixes.
 
 **In scope** — anything that lets an attacker reach footage, keys, or the
 API without authorization: authentication or authorization bypass in the
-GraphQL surface or the OIDC verification path; encryption weaknesses in
+HTTP API or the OIDC verification path; encryption weaknesses in
 segment storage or key handling; injection through camera-supplied data
 (RTSP, ONVIF/SOAP responses, media bitstreams), which is attacker-adjacent
 by nature; anything that discloses credentials, tokens, or key material in
 logs, metrics, error responses, or camera doctor reports.
 
 **Out of scope**, because they are deliberate architecture rather than
-defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):
+defects:
 
 - **Falcon does not terminate TLS.** It expects a reverse proxy in front of
   it ([operations/reverse-proxy](docs/operations/reverse-proxy.md)). Plaintext
   on the bind address is by design.
-- **Falcon is a pure OIDC resource server.** It holds no user database and
-  no sessions; account security belongs to your issuer.
+- **With OIDC sign-in, account security belongs to your issuer.** Falcon
+  only verifies its tokens. Falcon's own accounts, sessions and API tokens
+  are in scope.
 - **The ops bind (`server.ops_bind`, the only listener serving
   `/metrics`) is unauthenticated by design** and is scoped by network
   policy.

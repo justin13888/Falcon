@@ -46,10 +46,10 @@ pub struct Recorder {
     segments: Arc<dyn SegmentRepo>,
     recordings: Arc<dyn RecordingRepo>,
     event_bus: Arc<dyn EventBus>,
-    /// Where this camera's recording currently is, published for the
-    /// analysis path so detection/face/audio events can name their footage
-    /// ([core/recording-cursor]). `None` leaves every event unlinked, which
-    /// is the pre-existing behaviour and stays legal everywhere.
+    /// Where this camera's recording currently is, published for the analysis
+    /// path so detection/face/audio events can name their footage. `None`
+    /// leaves every event unlinked, which is the pre-existing behaviour and
+    /// stays legal everywhere.
     cursors: Option<RecordingCursors>,
     /// Told of every segment indexed, so gaps between them are counted
     /// (adr/0060).
@@ -177,11 +177,11 @@ impl Recorder {
 
         // Everything after `RecordingRepo::start` funnels through this one
         // result so that EVERY exit path — clean stream end, cancellation,
-        // stream error, motion-gate error (recording.md D5), muxer/storage/DB
-        // failure, rollover failure — reaches the finalization below (flush
-        // best-effort + `RecordingRepo::end`, recording.md steps 4-5). A
-        // recording leaked `active` would claim the camera is recording
-        // forever, and its last chunk would wait for the chunk sweep.
+        // stream error, motion-gate error, muxer/storage/DB failure, rollover
+        // failure — reaches the finalization below (flush best-effort +
+        // `RecordingRepo::end`). A recording leaked
+        // `active` would claim the camera is recording forever, and its last
+        // chunk would wait for the chunk sweep.
         let recording_result = self
             .record_frames(
                 &mut recording_id,
@@ -288,19 +288,18 @@ impl Recorder {
                         // Audio frames ride alongside video into the same
                         // segments: they are never gated, never counted as
                         // recorded video frames, and never consulted for a
-                        // cut (stream/recording.md "Audio track").
+                        // cut.
                         if matches!(frame.kind, FrameKind::Audio(_)) {
                             buffer.push_audio(frame);
                             continue;
                         }
                         // Past the audio branch every frame is video —
-                        // `FrameKind` has exactly the two variants.
-                        // Mid-stream codec-configuration change (new in-band
-                        // parameter sets — SPS/PPS, plus VPS on H.265 — that
-                        // byte-differ from the current ones): roll over to a
-                        // fresh recording so the one-init-per-recording model
-                        // stays true and playback keeps working
-                        // ([stream/recording] parameter rollover).
+                        // `FrameKind` has exactly the two variants. Mid-stream
+                        // codec-configuration change (new in-band parameter
+                        // sets — SPS/PPS, plus VPS on H.265 — that byte-differ
+                        // from the current ones): roll over to a fresh
+                        // recording so the one-init-per-recording model stays
+                        // true and playback keeps working.
                         if frame.is_keyframe
                             && let FrameKind::Video(codec) = frame.kind
                             && let Some(sets) =

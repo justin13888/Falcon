@@ -1,10 +1,10 @@
 //! Falcon shared foundations: errors, IDs, clocks, configuration,
 //! observability, graceful shutdown, and the in-process event bus.
 //!
-//! The layering rule (docs/architecture.md): every crate in the workspace
-//! may depend on `falcon-core`; `falcon-core` depends on nothing in the
-//! workspace. Keep this crate small and free of integration concerns
-//! (no database driver, no HTTP server, no ONNX runtime).
+//! The layering rule: every crate in the workspace may depend on
+//! `falcon-core`; `falcon-core` depends on nothing in the workspace. Keep this
+//! crate small and free of integration concerns (no database driver, no HTTP
+//! server, no ONNX runtime).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

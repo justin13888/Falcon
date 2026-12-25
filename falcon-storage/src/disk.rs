@@ -1,12 +1,11 @@
 //! Disk-space monitoring for filesystem storage roots.
 //!
-//! A [`DiskMonitor`] samples `statvfs` for every configured filesystem
-//! backend root, publishes the `falcon_storage_disk_available_bytes` /
-//! `falcon_storage_disk_used_ratio` gauges, and shows the disk footage is stored
-//! on to the retention sweeper, which evicts from it
-//! ([storage/interface](../../docs/storage/interface.md)). The gauges are the
-//! alert channel; `/readyz` never checks disk (adr/0076). The monitor never
-//! blocks or fails a write.
+//! A [`DiskMonitor`] samples `statvfs` for every configured filesystem backend
+//! root, publishes the `falcon_storage_disk_available_bytes` /
+//! `falcon_storage_disk_used_ratio` gauges, and shows the disk footage is
+//! stored on to the retention sweeper, which evicts from it. The gauges are
+//! the alert channel; `/readyz` never checks disk (adr/0076). The monitor
+//! never blocks or fails a write.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -168,8 +167,7 @@ fn sample_root(root: &Path) -> Result<DiskSpace, String> {
     }
 }
 
-/// The disk footage is stored on, as the eviction loop sees it
-/// ([stream/retention](../../docs/stream/retention.md) eviction): its free
+/// The disk footage is stored on, as the eviction loop sees it: its free
 /// space, plus the ability to take a fresh sample after deleting data.
 /// Trait-shaped so eviction is testable with a fake.
 pub trait DiskPressure: Send + Sync + 'static {

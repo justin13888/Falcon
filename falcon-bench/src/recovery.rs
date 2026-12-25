@@ -9,8 +9,7 @@ use serde_json::json;
 use super::Args;
 use super::server::Server;
 
-/// Crash-to-ready budget asserted (recorded, not gated — benchmarks.md D4)
-/// per iteration, from [backup-restore.md](../../docs/operations/backup-restore.md).
+/// Crash-to-ready budget asserted (recorded, not gated) per iteration.
 const READY_BUDGET_SECONDS: f64 = 30.0;
 
 /// `crash-recovery`: N repeated SIGKILLs of the running server under active
@@ -20,10 +19,10 @@ const READY_BUDGET_SECONDS: f64 = 30.0;
 /// then a restart whose `/readyz` time is that iteration's
 /// crash-to-ready sample.
 ///
-/// **SIGKILL is not power loss** (benchmarks.md D5): the kernel still owns
+/// **SIGKILL is not power loss**: the kernel still owns
 /// and flushes the page cache, so every completed write reaches disk. This
 /// measures process-crash recovery only and must not be cited as power-loss
-/// safety (backup-restore.md A3 stays open).
+/// safety.
 pub(super) async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
     let dir = data_dir.join("crash");
     std::fs::create_dir_all(&dir).expect("crash dir");
@@ -138,7 +137,7 @@ pub(super) async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::
         "max_bytes_without_rows": max_bytes_without_rows,
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": peak_rss,
-        // Assertions: recorded, never gating (benchmarks.md D4).
+        // Assertions: recorded, never gating.
         "ready_within_budget": ready_samples.iter().all(|&r| r <= READY_BUDGET_SECONDS),
         "integrity_ok": quick_check_failures == 0,
         "divergence_within_bound": max_rows_without_bytes <= divergence_bound

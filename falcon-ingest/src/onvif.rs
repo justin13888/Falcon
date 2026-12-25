@@ -1,6 +1,6 @@
-//! ONVIF Profile S client (stream/onvif.md) — the camera-integration
-//! boundary pinned by architecture.md D7, hand-rolled per philosophy.md T2:
-//! a minimal SOAP client instead of a WSDL codegen stack.
+//! ONVIF Profile S client — the camera-integration boundary,
+//! hand-rolled (adr/0031): a minimal SOAP client instead of a WSDL codegen
+//! stack.
 //!
 //! Surfaces:
 //! - [`discovery`] — WS-Discovery multicast probe (SOAP-over-UDP).
@@ -10,14 +10,13 @@
 //!   `Unsubscribe`).
 //!
 //! Every surface but Events is a typed library consumed from outside the
-//! recording pipeline: `falcon camera doctor` (reference/camera-report-v2.md), and -- for
-//! [`discovery`] -- `falcon
-//! discover` and the `discoverCameras` query. Events is the exception and
-//! the newest surface: the pull-point subscription feeds device-side motion
-//! into recording, either as a trigger on the decoding gate or as the gate
-//! itself ([`crate::OnvifMotionGate`], stream/recording.md). Credentials use
-//! the camera-config scheme: a username plus the name of the env var
-//! holding the password (configuration.md D5).
+//! recording pipeline: `falcon camera doctor` (reference/camera-report-v2.md),
+//! and -- for [`discovery`] -- `falcon discover` and
+//! `POST /api/discovery`. Events is the exception and the newest surface: the pull-point
+//! subscription feeds device-side motion into recording, either as a trigger
+//! on the decoding gate or as the gate itself ([`crate::OnvifMotionGate`]).
+//! Credentials use the camera-config scheme: a username plus the name of the
+//! env var holding the password.
 
 pub mod discovery;
 

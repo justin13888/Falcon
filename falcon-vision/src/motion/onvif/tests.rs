@@ -369,9 +369,8 @@ async fn motion_start_records_and_stop_releases_after_the_cooldown() {
     );
 }
 
-/// A gate whose only sensor has gone away must record, not hold `Skip`
-/// forever — the same principle as the decode-starvation latch
-/// ([stream/recording] D11).
+/// A gate whose only sensor has gone away must record, not hold `Skip` forever
+/// — the same principle as the decode-starvation latch.
 #[tokio::test]
 async fn a_lost_feed_fails_open_and_a_restored_one_resumes_gating() {
     let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(1));
@@ -386,7 +385,7 @@ async fn a_lost_feed_fails_open_and_a_restored_one_resumes_gating() {
         MotionDecision::Record
     );
 
-    // Unlike D11's permanent latch, this one recovers: a camera reboot
+    // Unlike the permanent fail-open latch, this one recovers: a camera reboot
     // must not disable gating for the process lifetime.
     gate.feed_restored();
     assert_eq!(verdict_for(&gate, t0 + secs(4)).await, MotionDecision::Skip);

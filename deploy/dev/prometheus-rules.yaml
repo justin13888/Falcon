@@ -1,14 +1,14 @@
 # Alerting rules for the dev-stack Prometheus (loaded via `rule_files` in
 # deploy/dev/prometheus.yaml; the compose stack mounts this file next to it).
 # The stack runs no Alertmanager, so firing rules surface on the Prometheus
-# /alerts page — the rule below is the worked example the host-setup
-# runbook (docs/operations/host-setup.md) tells operators to copy.
+# /alerts page — the rule below is the worked example that
+# docs/operations/monitoring.md tells operators to copy.
 groups:
   - name: falcon-storage
     rules:
       # Eviction keeps storage.evict_horizon of recording free on the primary
       # store's disk, and never less than storage.disk_min_free_bytes
-      # (docs/stream/retention.md), so that disk, full of footage, settles
+      # (docs/concepts/recording.md), so that disk, full of footage, settles
       # above this line once the cameras write more than about 2 GiB an hour.
       # Below it then, footage is not what fills the disk, or eviction cannot
       # keep up. The example config's minimum is 1 GiB
@@ -16,7 +16,7 @@ groups:
       # root. Tune the two thresholds together.
       - alert: FalconDiskFreeLow
         # falcon_storage_disk_available_bytes{root} is sampled by the disk
-        # monitor (docs/core/observability.md, falcon-storage/src/disk.rs).
+        # monitor (falcon-storage/src/disk.rs).
         expr: falcon_storage_disk_available_bytes < 2147483648
         for: 10m
         labels:
@@ -32,7 +32,7 @@ groups:
       # Eviction takes event footage only once no other footage is left, so
       # this is the store failing to keep what recording is for.
       - alert: FalconEventFootageEvicted
-        # docs/core/observability.md, falcon-record/src/retention/eviction.rs.
+        # falcon-record/src/retention/eviction.rs.
         expr: sum by (camera) (increase(falcon_storage_evicted_chunks_total{tier="event"}[1h])) > 0
         labels:
           severity: warning

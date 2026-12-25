@@ -137,9 +137,8 @@ impl Pool {
     }
 
     /// Publish the pool gauges `falcon_db_pool_connections{state ∈ {idle,
-    /// active}}` from the pool's current counters
-    /// ([core/observability] catalog). Called periodically by the composition
-    /// root's `db-pool-metrics` task; cheap (two atomic reads).
+    /// active}}` from the pool's current counters. Called periodically by the
+    /// composition root's `db-pool-metrics` task; cheap (two atomic reads).
     pub fn sample_metrics(&self) {
         let (size, idle) = match &self.inner {
             Inner::Sqlite(pool) => (pool.size(), pool.num_idle()),
@@ -155,8 +154,7 @@ impl Pool {
     }
 
     /// Run `PRAGMA wal_checkpoint(TRUNCATE)`: move every committed WAL frame
-    /// into the main database file and reset the `-wal` file to empty
-    /// ([db/repositories] D9).
+    /// into the main database file and reset the `-wal` file to empty.
     ///
     /// `TRUNCATE` takes the writer lock, so this is called at graceful
     /// shutdown *after* every writer has drained, never on the hot path. It
@@ -170,8 +168,7 @@ impl Pool {
     /// does nothing and counts nothing.
     ///
     /// Emits `falcon_db_wal_checkpoint_seconds{mode}` and
-    /// `falcon_db_wal_checkpoint_total{mode,result}`
-    /// ([core/observability] catalog).
+    /// `falcon_db_wal_checkpoint_total{mode,result}`.
     pub async fn checkpoint_truncate(&self) {
         let Inner::Sqlite(pool) = &self.inner else {
             return;
@@ -212,7 +209,7 @@ impl Pool {
     }
 
     /// Close every pooled connection, checkpointing first when
-    /// `database.checkpoint_on_shutdown` is set ([db/repositories] D9).
+    /// `database.checkpoint_on_shutdown` is set.
     ///
     /// Ordering matters: the checkpoint must precede the close, because a
     /// pool with no open connection cannot run a pragma.
@@ -284,13 +281,12 @@ async fn connect_sqlite(config: &DatabaseConfig) -> Result<sqlx::SqlitePool, DbE
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
-        // Checkpoint policy, stated rather than inherited ([db/repositories]
-        // D9). SQLite applies `wal_autocheckpoint = 1000` implicitly; left
-        // implicit, the only durability knob an operator can see is
-        // `synchronous`, and the WAL's growth bound is invisible. Both
-        // pragmas are per-connection, so they ride the connect options and
-        // therefore apply to every pooled connection including ones opened
-        // later to satisfy demand.
+        // Checkpoint policy, stated rather than inherited. SQLite applies
+        // `wal_autocheckpoint = 1000` implicitly; left implicit, the only
+        // durability knob an operator can see is `synchronous`, and the WAL's
+        // growth bound is invisible. Both pragmas are per-connection, so they
+        // ride the connect options and therefore apply to every pooled
+        // connection including ones opened later to satisfy demand.
         .pragma(
             "wal_autocheckpoint",
             config.wal_autocheckpoint_pages.to_string(),
@@ -310,13 +306,12 @@ async fn connect_sqlite(config: &DatabaseConfig) -> Result<sqlx::SqlitePool, DbE
         .await
         .map_err(DbError::Connect)?;
 
-    // Boot-time integrity check, unconditional ([db/repositories] D):
-    // the metadata database stays small (segment bytes live in object
-    // storage; writes arrive at ~0.5 Hz per camera), so `quick_check`
-    // costs milliseconds — and booting on a corrupt database would turn
-    // every later query into an undiagnosable failure. `quick_check(1)`
-    // reports the first problem only; a clean database yields one `ok`
-    // row.
+    // Boot-time integrity check, unconditional: the metadata database stays
+    // small (segment bytes live in object storage; writes arrive at ~0.5 Hz
+    // per camera), so `quick_check` costs milliseconds — and booting on a
+    // corrupt database would turn every later query into an undiagnosable
+    // failure. `quick_check(1)` reports the first problem only; a clean
+    // database yields one `ok` row.
     let (integrity,): (String,) = sqlx::query_as("PRAGMA quick_check(1)")
         .fetch_one(&pool)
         .await
@@ -549,10 +544,10 @@ mod tests {
         std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0)
     }
 
-    /// The checkpoint policy is **pinned, not inherited** ([db/repositories]
-    /// D9). SQLite would apply `wal_autocheckpoint = 1000` implicitly and no
-    /// `journal_size_limit` at all; both are stated so the durability policy
-    /// is readable in one place and tunable for flash-wear-sensitive hosts.
+    /// The checkpoint policy is **pinned, not inherited**. SQLite would apply
+    /// `wal_autocheckpoint = 1000` implicitly and no `journal_size_limit` at
+    /// all; both are stated so the durability policy is readable in one place
+    /// and tunable for flash-wear-sensitive hosts.
     #[tokio::test]
     async fn pool_pins_the_wal_checkpoint_policy() {
         let dir = tempfile::tempdir().unwrap();
@@ -626,10 +621,9 @@ mod tests {
         );
     }
 
-    /// Graceful shutdown leaves an empty WAL, so the next boot's
-    /// `quick_check` reads the main database file alone ([db/repositories]
-    /// D9). Without this, the WAL survives every restart at whatever size the
-    /// last burst left it.
+    /// Graceful shutdown leaves an empty WAL, so the next boot's `quick_check`
+    /// reads the main database file alone. Without this, the WAL survives
+    /// every restart at whatever size the last burst left it.
     #[tokio::test]
     async fn shutdown_checkpoint_truncates_the_wal() {
         let dir = tempfile::tempdir().unwrap();
@@ -671,8 +665,7 @@ mod tests {
     }
 
     /// The catalog row `falcon_db_wal_checkpoint_total{mode,result}` must
-    /// actually be emitted, with the pinned labels
-    /// ([core/observability]).
+    /// actually be emitted, with the pinned labels.
     #[test]
     fn shutdown_checkpoint_emits_the_pinned_counters() {
         let recorder = DebuggingRecorder::new();
@@ -727,6 +720,9 @@ mod tests {
             matches!(err, DbError::IntegrityCheck { .. }),
             "expected IntegrityCheck, got: {err}"
         );
-        assert!(err.to_string().contains("backup-restore"), "{err}");
+        assert!(
+            err.to_string().contains("docs/operations/backup.md"),
+            "{err}"
+        );
     }
 }

@@ -1,9 +1,8 @@
-//! Audio events emitted by the sound-event classification subsystem
-//! ([cv/audio](../../../docs/cv/audio.md), [db/schema](../../../docs/db/schema.md)
-//! migration 0005). The contract mirrors [`DetectionRepo`](super::detection)
-//! exactly: plain `insert` (fresh `EventId`, no conflict classification),
-//! `acknowledge` (0 rows → `NotFound`), and a filtered `list`/`count` pair
-//! ordered `occurred_at DESC LIMIT ? OFFSET ?`.
+//! Audio events emitted by the sound-event classification subsystem. The
+//! contract mirrors [`DetectionRepo`](super::detection) exactly: plain
+//! `insert` (fresh `EventId`, no conflict classification), `acknowledge` (0
+//! rows → `NotFound`), and a filtered `list`/`count` pair ordered `occurred_at
+//! DESC LIMIT ? OFFSET ?`.
 
 use async_trait::async_trait;
 use falcon_core::{CameraId, EventId, RecordingId, SegmentId};
@@ -255,8 +254,8 @@ mod tests {
         }
     }
 
-    /// S68: insert / newest-first list / acknowledge — the `DetectionRepo`
-    /// contract, mirrored (db/schema.md migration 0005).
+    /// Insert / newest-first list / acknowledge — the `DetectionRepo`
+    /// contract, mirrored.
     async fn insert_list_acknowledge(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);
         let cid = CameraId::new();
@@ -368,7 +367,7 @@ mod tests {
         assert!(excl.is_empty());
     }
 
-    /// db/schema.md D6: `audio_events` carries no FKs — rows survive camera
+    /// `audio_events` carries no FKs — rows survive camera
     /// deletion, and inserts never fail because the camera vanished.
     async fn audio_events_survive_camera_deletion_and_need_no_camera_row(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);

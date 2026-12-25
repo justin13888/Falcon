@@ -2,9 +2,9 @@
   // App shell: header, navigation, the routed view and the source offer. Data
   // sections mount only once the auth store settles (`disabled` under
   // dev-noauth, `authenticated` after a password sign-in or PKCE), so their
-  // first requests carry a credential when one is required (ops-ui.md). Until
-  // then `main` shows first-run setup or the sign-in form in place of every
-  // route, so the URL the user opened is the one they land on once signed in.
+  // first requests carry a credential when one is required. Until then `main`
+  // shows first-run setup or the sign-in form in place of every route, so the
+  // URL the user opened is the one they land on once signed in.
   import { tick } from "svelte";
 
   import Toasts from "./components/Toasts.svelte";

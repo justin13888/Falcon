@@ -66,12 +66,11 @@ fn main() -> Result<()> {
 
 fn run_serve(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    // The runtime is built before observability so that `init` runs inside
-    // its context (`Handle::try_current()` succeeds under `enter()`): the
-    // OTLP batch exporter spawns its worker onto the ambient Tokio runtime
-    // and `init` refuses to install it outside one
-    // (core/observability.md A2). Logging is still live for everything
-    // wiring does; panics before it are reported by `color_eyre`.
+    // The runtime is built before observability so that `init` runs inside its
+    // context (`Handle::try_current()` succeeds under `enter()`): the OTLP
+    // batch exporter spawns its worker onto the ambient Tokio runtime and
+    // `init` refuses to install it outside one. Logging is still live for
+    // everything wiring does; panics before it are reported by `color_eyre`.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -111,8 +110,7 @@ fn run_generate_key() -> Result<()> {
 }
 
 /// Exit status for a failed probe (connection refused, timeout, non-200), as
-/// distinct from `1` — the `eyre` exit for usage/configuration errors
-/// (server/runtime.md `healthcheck` exit codes).
+/// distinct from `1` — the `eyre` exit for usage/configuration errors.
 const HEALTHCHECK_PROBE_FAILED: i32 = 2;
 
 /// One HTTP GET against the server's own `/livez` on the ops listener; the
@@ -142,9 +140,9 @@ fn run_healthcheck(
             liveness_url_from_bind(&cfg.server.ops_bind)?
         }
     };
-    // Current-thread runtime, following `migrate`'s precedent
-    // (server/runtime.md D2): one short outbound request has no concurrency
-    // to exploit, and this command runs every probe interval.
+    // Current-thread runtime, following `migrate`'s precedent: one short
+    // outbound request has no concurrency to exploit, and this command runs
+    // every probe interval.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -170,10 +168,9 @@ async fn probe_live(url: url::Url, timeout: std::time::Duration) -> Result<(), S
     }
 }
 
-/// Derive `http://{host}:{port}/livez` from `server.ops_bind`. A wildcard
-/// bind host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it
-/// is rewritten to the loopback of the same family; the port is used
-/// verbatim (server/runtime.md `healthcheck` URL derivation).
+/// Derive `http://{host}:{port}/livez` from `server.ops_bind`. A wildcard bind
+/// host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it is
+/// rewritten to the loopback of the same family; the port is used verbatim.
 fn liveness_url_from_bind(bind: &str) -> Result<url::Url> {
     let (raw_host, raw_port) = bind
         .rsplit_once(':')
@@ -246,9 +243,8 @@ mod tests {
     }
 
     /// The `--timeout` deadline bounds connect + read together: a listener
-    /// that accepts but never answers must fail the probe at the deadline,
-    /// not hang (server/runtime.md: a healthcheck that hangs is worse than
-    /// one that fails).
+    /// that accepts but never answers must fail the probe at the deadline, not
+    /// hang (a healthcheck that hangs is worse than one that fails).
     #[tokio::test]
     async fn probe_times_out_against_a_silent_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -316,7 +316,7 @@ async fn the_bridge_forwards_requests_with_the_resolved_client_ip() {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 404);
-    // GraphQL and its playground are gone.
+    // No API but REST.
     for path in ["/graphql", "/playground"] {
         let resp = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 404, "{path}");

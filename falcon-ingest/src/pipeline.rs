@@ -18,18 +18,17 @@ use crate::keyframe::{KeyframeBroadcaster, KeyframeNotice};
 use falcon_media::{FrameKind, LiveFrameSink, MediaFrame, StreamError, StreamParameters};
 
 /// One coded audio access unit republished off the recording path for the
-/// sound-event classification consumer ([cv/audio](../../docs/cv/audio.md);
-/// [stream/recording](../../docs/stream/recording.md) "Audio track" — audio
-/// *content* analysis rides a separate tee). Mirrors [`KeyframeNotice`]:
-/// the payload rides as reference-counted `Bytes` and `params` carries the
-/// session's [`falcon_media::AudioParameters`] for the consumer's decoder setup.
+/// sound-event classification consumer (audio *content* analysis rides a
+/// separate tee). Mirrors [`KeyframeNotice`]: the payload rides as
+/// reference-counted `Bytes` and `params` carries the session's
+/// [`falcon_media::AudioParameters`] for the consumer's decoder setup.
 #[derive(Debug, Clone)]
 pub struct AudioFrameNotice {
     pub camera_id: falcon_core::CameraId,
     /// One coded audio frame, exactly as ingest delivered it.
     pub payload: Bytes,
-    /// Presentation timestamp — the same origin as video (ingest.md "Audio
-    /// demux"), so consumers can correlate a sound with footage by PTS.
+    /// Presentation timestamp — the same origin as video, so consumers can
+    /// correlate a sound with footage by PTS.
     pub pts: std::time::Duration,
     pub received_at: Timestamp,
     /// Stream parameters at subscription time; `params.audio` is `Some` for
@@ -42,8 +41,8 @@ pub struct AudioFrameNotice {
 ///
 /// The hand-off is **non-blocking by construction** (`try_send`): a full or
 /// closed channel drops the notice with a debug log and the recording path
-/// proceeds untouched — analysis is best-effort, recording is the product
-/// (cv/audio.md D3). Video frames pass through unexamined.
+/// proceeds untouched — analysis is best-effort, recording is the product.
+/// Video frames pass through unexamined.
 pub fn tee_audio(
     camera_id: falcon_core::CameraId,
     params: Arc<StreamParameters>,
@@ -207,9 +206,9 @@ mod tests {
         }
     }
 
-    /// S68: the audio tee republishes every audio frame (payload, PTS, and
-    /// session params intact) while passing ALL frames through to the
-    /// recorder untouched; video frames never reach the audio channel.
+    /// The audio tee republishes every audio frame (payload, PTS, and session
+    /// params intact) while passing ALL frames through to the recorder
+    /// untouched; video frames never reach the audio channel.
     #[tokio::test]
     async fn audio_tee_republishes_audio_frames_and_passes_everything_through() {
         let camera_id = falcon_core::CameraId::new();
@@ -241,9 +240,8 @@ mod tests {
         assert_eq!(notices[1].pts, Duration::from_millis(20));
     }
 
-    /// cv/audio.md D3: a full (or closed) analyzer channel never blocks or
-    /// alters the recording path — frames still flow, the analysis copy is
-    /// dropped.
+    /// A full (or closed) analyzer channel never blocks or alters the
+    /// recording path — frames still flow, the analysis copy is dropped.
     #[tokio::test]
     async fn audio_tee_never_blocks_recording_on_a_full_channel() {
         let camera_id = falcon_core::CameraId::new();

@@ -12,14 +12,14 @@ use url::Url;
 use crate::wiring::WiringError;
 
 /// Resolve the externally reachable origin used to materialize absolute URLs
-/// (HLS playlist `liveStream` query, share links).
+/// (HLS playlists, share links).
 ///
 /// An explicit `server.public_origin` always wins. Otherwise we fall back to
 /// `http://{server.bind}` — but only for concrete loopback/routable binds. A
-/// wildcard bind (`0.0.0.0` / `[::]`) has no client-usable host, so rather than
-/// silently emitting `http://0.0.0.0:3000/…` URLs that no client can reach, we
-/// fail startup with an actionable error naming `server.public_origin`
-/// ([server/wiring](../../docs/server/wiring.md) Design).
+/// wildcard bind (`0.0.0.0` / `[::]`) has no client-usable host, so rather
+/// than silently emitting `http://0.0.0.0:3000/…` URLs that no client can
+/// reach, we fail startup with an actionable error naming
+/// `server.public_origin`.
 pub(in crate::wiring) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
     if let Some(origin) = &server.public_origin {
         return Ok(origin.clone());

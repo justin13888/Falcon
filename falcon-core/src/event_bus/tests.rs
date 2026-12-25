@@ -241,9 +241,8 @@ fn review_and_alert_events_round_trip_under_pinned_tags() {
     }
 }
 
-/// S68: the `audio_event` serde form is external contract
-/// (core/event-bus.md payload taxonomy) — internally tagged `type`,
-/// snake_case variant name, snake_case `AudioClass`.
+/// The `audio_event` serde form is external contract — internally tagged
+/// `type`, snake_case variant name, snake_case `AudioClass`.
 #[test]
 fn audio_event_serde_form_is_pinned() {
     let evt = Event::new(EventPayload::AudioEvent(AudioEvent {

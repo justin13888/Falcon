@@ -4,11 +4,10 @@
 //! cargo run -p falcon-core --example event_bus
 //! ```
 //!
-//! The bus is the spine of Falcon's decoupling ([core/event-bus.md]): the
-//! recorder, supervisor and CV scheduler publish; HLS and GraphQL
-//! subscriptions consume. Two properties surprise people, and both are
-//! deliberate, so this example demonstrates them rather than describing
-//! them:
+//! The bus is the spine of Falcon's decoupling: the recorder, supervisor and
+//! CV scheduler publish; live view and API event streams consume. Two properties
+//! surprise people, and both are deliberate, so this example demonstrates them
+//! rather than describing them:
 //!
 //! 1. **Publishing with no subscribers is a no-op, not an error.** A
 //!    producer never learns or cares whether anyone is listening.
@@ -28,7 +27,7 @@ use tokio_stream::StreamExt as _;
 #[tokio::main]
 async fn main() {
     // A deliberately tiny bus so lag is reachable in a few lines. Server
-    // wiring uses a far larger capacity (core/event-bus.md).
+    // wiring uses a far larger capacity.
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(4));
     let camera_id = CameraId::new();
 

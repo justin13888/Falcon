@@ -1,4 +1,4 @@
-//! The composition root's [`DiscoveryBackend`]: the `discoverCameras` query
+//! The composition root's [`DiscoveryBackend`]: `POST /api/discovery`
 //! over `falcon_ingest`'s WS-Discovery probe.
 //!
 //! Thin by design. The API contract deliberately returns only what devices

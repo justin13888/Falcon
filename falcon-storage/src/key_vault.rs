@@ -20,10 +20,10 @@ use crate::error::EncryptionError;
 pub struct SecretKey(pub Box<[u8; 32]>);
 
 impl SecretKey {
-    /// Construct from raw bytes; rejects anything other than 32 bytes.
-    /// The caller keeps ownership of `bytes` and is responsible for zeroizing
-    /// its copy; the intermediate stack buffer used here is zeroized before
-    /// returning (docs/storage/encryption.md D6).
+    /// Construct from raw bytes; rejects anything other than 32 bytes. The
+    /// caller keeps ownership of `bytes` and is responsible for zeroizing its
+    /// copy; the intermediate stack buffer used here is zeroized before
+    /// returning.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, EncryptionError> {
         if bytes.len() != 32 {
             return Err(EncryptionError::InvalidKeyLength { got: bytes.len() });
@@ -159,7 +159,7 @@ impl KeyVault for EnvKeyVault {
             .map_err(|e| EncryptionError::KeyVault(format!("base64 decode: {e}")));
         // Both intermediate copies of the key material — the base64 text and
         // the decoded bytes — are zeroized whether or not construction
-        // succeeds (docs/storage/encryption.md D6).
+        // succeeds.
         raw.zeroize();
         let mut bytes = decoded?;
         let key = SecretKey::from_slice(&bytes);
@@ -189,8 +189,7 @@ impl KeyVault for FileKeyVault {
             .await
             .map_err(|e| EncryptionError::KeyVault(format!("read {}: {e}", self.path.display())))?;
         let key = SecretKey::from_slice(&bytes);
-        // Zeroize the file-content copy whether or not it was a valid key
-        // (docs/storage/encryption.md D6).
+        // Zeroize the file-content copy whether or not it was a valid key.
         bytes.zeroize();
         key
     }

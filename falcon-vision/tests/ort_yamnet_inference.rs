@@ -1,12 +1,12 @@
 //! Model-gated integration test for the production ORT YAMNet sound-event
-//! classifier (cv/audio.md `OrtYamnetClassifier`, discharges cv/audio.md V4).
+//! classifier.
 //!
-//! These tests are `#[ignore]` by default because they need a real YAMNet
-//! ONNX model artefact and a working ONNX Runtime — neither of which lives
-//! in the repo (models.md D3: no model bytes are ever distributed). They
-//! never download anything: point `FALCON_TEST_YAMNET_MODEL` at a locally
-//! provisioned `yamnet.onnx` (the standard TF-Hub → ONNX export with the
-//! embedded log-mel front end) and run:
+//! These tests are `#[ignore]` by default because they need a real YAMNet ONNX
+//! model artefact and a working ONNX Runtime — neither of which lives in the
+//! repo (no model bytes are ever distributed). They never download anything:
+//! point `FALCON_TEST_YAMNET_MODEL` at a locally provisioned `yamnet.onnx`
+//! (the standard TF-Hub → ONNX export with the embedded log-mel front end) and
+//! run:
 //!
 //! ```sh
 //! FALCON_TEST_YAMNET_MODEL=/path/to/yamnet.onnx \
@@ -74,8 +74,8 @@ async fn ort_yamnet_load_exposes_the_pinned_vocabulary() {
     let Some(classifier) = load_classifier(0.60).await else {
         return;
     };
-    // The production classifier always advertises the four pinned classes
-    // and a stable metrics name (cv/audio.md Design).
+    // The production classifier always advertises the four pinned classes and
+    // a stable metrics name.
     assert_eq!(classifier.classes(), &AudioClass::ALL);
     assert_eq!(AudioClassifier::name(&classifier), "ort-yamnet");
 }
@@ -94,8 +94,8 @@ async fn ort_yamnet_runs_real_inference_and_returns_well_formed_events() {
         .await
         .expect("inference on a valid model must not error");
 
-    // 9 windows x 4 classes is the ceiling at threshold 0 (cv/audio.md
-    // "Audio framing": 4.8 s buffer, 0.96 s window, 0.48 s hop).
+    // 9 windows x 4 classes is the ceiling at threshold 0 (4.8 s buffer, 0.96
+    // s window, 0.48 s hop).
     assert!(!events.is_empty(), "threshold 0 must yield mapped events");
     assert!(
         events.len() <= 9 * AudioClass::ALL.len(),

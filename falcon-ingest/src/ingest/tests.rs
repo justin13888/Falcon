@@ -310,8 +310,8 @@ fn no_credentials_when_anonymous() {
     assert!(ingest.resolve_credentials().expect("ok").is_none());
 }
 
-/// S47: in-band SPS+PPS extract in `StreamParameters` (Annex-B framed)
-/// form; partial sets (missing either kind) return `None`.
+/// In-band SPS+PPS extract in `StreamParameters` (Annex-B framed) form;
+/// partial sets (missing either kind) return `None`.
 #[test]
 fn extracts_complete_inband_parameter_sets() {
     let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
@@ -334,8 +334,8 @@ fn extracts_complete_inband_parameter_sets() {
     assert!(extract_inband_parameter_sets(VideoCodec::H264, &partial).is_none());
 }
 
-/// S47: identical re-sends compare equal (no rollover); a byte-level
-/// change differs.
+/// Identical re-sends compare equal (no rollover); a byte-level change
+/// differs.
 #[test]
 fn codec_config_eq_is_byte_exact() {
     let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
@@ -357,8 +357,8 @@ fn codec_config_eq_is_byte_exact() {
     assert!(!params.codec_config_eq(&sets2), "changed SPS differs");
 }
 
-/// S46: the gate skips below the budget, tears down at it, and any valid
-/// frame resets the consecutive run.
+/// The gate skips below the budget, tears down at it, and any valid frame
+/// resets the consecutive run.
 #[test]
 fn invalid_frame_gate_skips_then_tears_down() {
     let mut gate = InvalidFrameGate::new(3);
@@ -395,10 +395,10 @@ fn error_classification_splits_disconnect_from_rtsp() {
     assert!(!message_indicates_disconnect("401 Unauthorized"));
 }
 
-/// S45: an `io::Error` anywhere in a source chain classifies as
-/// `Disconnected` regardless of the rendered message — structure beats
-/// prose. (Exercised through the same walk `map_stream_error` performs;
-/// retina's `Error` cannot be constructed directly.)
+/// An `io::Error` anywhere in a source chain classifies as `Disconnected`
+/// regardless of the rendered message — structure beats prose. (Exercised
+/// through the same walk `map_stream_error` performs; retina's `Error` cannot
+/// be constructed directly.)
 #[test]
 fn io_source_chain_classifies_as_disconnect() {
     #[derive(Debug)]
@@ -431,8 +431,8 @@ fn io_source_chain_classifies_as_disconnect() {
     assert!(!message_indicates_disconnect(&err.to_string()));
 }
 
-/// S45: a listener that accepts TCP but never answers RTSP must fail the
-/// `describe` phase within `ingest.connect_timeout`, not hang.
+/// A listener that accepts TCP but never answers RTSP must fail the `describe`
+/// phase within `ingest.connect_timeout`, not hang.
 #[tokio::test]
 async fn connect_timeout_bounds_unresponsive_camera() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -480,7 +480,7 @@ fn constructor_captures_config_without_io() {
     assert_eq!(ingest.url, Url::parse("rtsp://cam:554/stream").unwrap());
 }
 
-// --- S60: H.265 ingest ------------------------------------------------------
+// --- H.265 ingest -----------------------------------------------------------
 
 /// Build the 2-byte H.265 NAL header for a `nal_unit_type`
 /// (`forbidden_zero_bit` 0, `nuh_layer_id` 0, `nuh_temporal_id_plus1` 1).
@@ -488,8 +488,8 @@ fn h265_header(unit_type: u8) -> [u8; 2] {
     [(unit_type & 0x3f) << 1, 0x01]
 }
 
-/// S60: codec-symmetric stream selection — H.264 and H.265 map to their
-/// codec, both equally preferred; anything else is not a candidate.
+/// Codec-symmetric stream selection — H.264 and H.265 map to their codec, both
+/// equally preferred; anything else is not a candidate.
 #[test]
 fn stream_selection_is_codec_symmetric() {
     assert_eq!(
@@ -516,8 +516,8 @@ fn stream_selection_is_codec_symmetric() {
     assert_eq!(picked, Some((1, VideoCodec::H265)));
 }
 
-/// S60: an access unit containing an IRAP NAL (types 16..=23) is a keyframe;
-/// trailing-picture-only access units are not (ingest.md D3).
+/// An access unit containing an IRAP NAL (types 16..=23) is a keyframe;
+/// trailing-picture-only access units are not.
 #[test]
 fn h265_irap_access_unit_is_keyframe() {
     let vps = falcon_media::fixtures::h265::VPS;
@@ -534,7 +534,7 @@ fn h265_irap_access_unit_is_keyframe() {
     assert!(!access_unit_is_keyframe(VideoCodec::H265, &trail_au));
 }
 
-/// S60: IRAP boundaries are exact — 16 and 23 are keyframes, 15 and 24 are
+/// IRAP boundaries are exact — 16 and 23 are keyframes, 15 and 24 are
 /// not — and a set forbidden_zero_bit never classifies as a keyframe.
 #[test]
 fn h265_irap_boundaries_are_exact() {
@@ -551,9 +551,9 @@ fn h265_irap_boundaries_are_exact() {
     assert!(!access_unit_is_keyframe(VideoCodec::H265, &corrupt));
 }
 
-/// S60: keyframe detection dispatches on codec — an H.264 IDR header byte
-/// (0x65) reads as H.265 type 50 and must not flag under H.265, and an H.265
-/// IDR header must not flag under H.264.
+/// Keyframe detection dispatches on codec — an H.264 IDR header byte (0x65)
+/// reads as H.265 type 50 and must not flag under H.265, and an H.265 IDR
+/// header must not flag under H.264.
 #[test]
 fn keyframe_detection_never_crosses_codecs() {
     let h264_idr = annexb(&[&[nal_header(5), 0x88, 0x84][..]]);
@@ -565,9 +565,9 @@ fn keyframe_detection_never_crosses_codecs() {
     assert!(!access_unit_is_keyframe(VideoCodec::H264, &h265_idr));
 }
 
-/// S60: retina's H.265 frames are 4-byte length-prefixed like H.264's, so the
-/// same conversion covers both — and the converted access unit round-trips to
-/// a detected IRAP keyframe.
+/// Retina's H.265 frames are 4-byte length-prefixed like H.264's, so the same
+/// conversion covers both — and the converted access unit round-trips to a
+/// detected IRAP keyframe.
 #[test]
 fn hevc_length_prefixed_frame_converts_and_flags_keyframe() {
     let idr = falcon_media::fixtures::h265::IDR_HEAD;
@@ -578,7 +578,7 @@ fn hevc_length_prefixed_frame_converts_and_flags_keyframe() {
     assert!(access_unit_is_keyframe(VideoCodec::H265, &annex_b));
 }
 
-/// S60: in-band extraction collects VPS/SPS/PPS by H.265 NAL type in the
+/// In-band extraction collects VPS/SPS/PPS by H.265 NAL type in the
 /// `StreamParameters` framed form; anything short of all three is `None`.
 #[test]
 fn extracts_complete_h265_inband_parameter_sets() {
@@ -596,8 +596,8 @@ fn extracts_complete_h265_inband_parameter_sets() {
     assert_eq!(&sets.sps[0][..], &annexb(&[&sps[..]])[..]);
     assert_eq!(&sets.pps[0][..], &annexb(&[&pps[..]])[..]);
 
-    // SPS+PPS without the VPS is incomplete for H.265 (ingest.md: all three
-    // are required before the muxer can build an init segment).
+    // SPS+PPS without the VPS is incomplete for H.265 (all three are required
+    // before the muxer can build an init segment).
     let partial = annexb(&[&sps[..], &pps[..], &idr[..]]);
     assert!(extract_inband_parameter_sets(VideoCodec::H265, &partial).is_none());
     // IRAP-only access unit: nothing to compare.
@@ -605,7 +605,7 @@ fn extracts_complete_h265_inband_parameter_sets() {
     assert!(extract_inband_parameter_sets(VideoCodec::H265, &plain).is_none());
 }
 
-/// S60: a VPS-only byte change triggers the rollover comparison — the third
+/// A VPS-only byte change triggers the rollover comparison — the third
 /// parameter set is compared with the same byte-exactness as SPS/PPS.
 #[test]
 fn h265_codec_config_eq_compares_vps() {
@@ -633,7 +633,7 @@ fn h265_codec_config_eq_compares_vps() {
 }
 
 // ---------------------------------------------------------------------------
-// Audio (S67)
+// Audio
 // ---------------------------------------------------------------------------
 
 #[test]

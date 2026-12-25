@@ -1,8 +1,8 @@
-//! Auth-failure telemetry (docs/api/auth.md, S58): the pinned `reason`
-//! classification produced by `OidcVerifier::verify_classified`, the
-//! `falcon_auth_failures_total{reason, transport}` counter, the structured
-//! WARN record with client IP, and the no-token-material guarantee — plus the
-//! trusted-proxy client-IP resolution seen end-to-end through the router.
+//! Auth-failure telemetry: the pinned `reason` classification produced by
+//! `OidcVerifier::verify_classified`, the `falcon_auth_failures_total{reason,
+//! transport}` counter, the structured WARN record with client IP, and the
+//! no-token-material guarantee — plus the trusted-proxy client-IP resolution
+//! seen end-to-end through the router.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

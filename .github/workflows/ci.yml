@@ -127,10 +127,10 @@ jobs:
       - name: check all features
         run: cargo check --workspace --all-features
       # nextest, not `cargo test`: the workspace's testing contract is
-      # process-per-test isolation (CLAUDE.md, docs/operations/testing.md
-      # A1), and `cargo test` shares one process per test binary. A test
-      # that leaks static or thread-local state passes under `cargo test`
-      # and fails under the contract we actually claim to hold.
+      # process-per-test isolation (CLAUDE.md,
+      # docs/contributing/testing.md), and `cargo test` shares one process
+      # per test binary. A test that leaks static or thread-local state
+      # passes under `cargo test` and fails under the contract we actually claim to hold.
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -263,7 +263,7 @@ jobs:
       - name: site:build
         run: mise run site:build
 
-  # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, the
+  # Web frontend: typecheck, unit tests, the
   # production build, and the drift guard of its generated API types.
   ui:
     needs: changes

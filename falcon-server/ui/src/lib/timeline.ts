@@ -1,11 +1,10 @@
-// Pure playback-timeline math (ops-ui.md "Playback timeline"). The server's
-// `GET /api/cameras/{id}/timeline` returns recordings, segments and gaps per
-// page; this module merges pages and maps between
-// wall-clock instants and the VOD playlist's media timeline (which is
-// contiguous — gaps are simply absent from the playlist, stream/hls.md).
-// Everything here is unit-tested in timeline.test.ts.
+// Pure playback-timeline math. The server's `GET /api/cameras/{id}/timeline`
+// returns recordings, segments and gaps per page; this module merges pages and
+// maps between wall-clock instants and the VOD playlist's media timeline
+// (which is contiguous — gaps are simply absent from the playlist). Everything
+// here is unit-tested in timeline.test.ts.
 
-/** The VOD route's maximum span (stream/hls.md: `VOD_MAX_SPAN_SECONDS = 21_600`). */
+/** The VOD route's maximum span (`VOD_MAX_SPAN_SECONDS = 21_600`). */
 export const VOD_MAX_SPAN_MS = 21_600_000;
 
 /** One segment on the wall-clock axis, flattened out of its recording. */
@@ -57,11 +56,10 @@ export interface MediaSeek {
 
 /**
  * Map a wall-clock instant to a media offset in the VOD playlist built over
- * these segments. The playlist concatenates segments with gaps absent
- * (stream/hls.md), so the media timeline is the running sum of durations. An
- * instant inside a hole seeks to the start of the next segment — a gap
- * indicator, not an error (ops-ui.md); an instant past all footage seeks to
- * the end.
+ * these segments. The playlist concatenates segments with gaps absent, so the
+ * media timeline is the running sum of durations. An instant inside a hole
+ * seeks to the start of the next segment — a gap indicator, not an error; an
+ * instant past all footage seeks to the end.
  */
 export function mediaOffsetForInstant(segments: TimelineSegment[], instantMs: number): MediaSeek {
   let accumulated = 0;
@@ -99,9 +97,9 @@ export function instantForMediaOffset(
 
 /**
  * Is `[fromMs, toMs)` an exportable VOD range? Mirrors the route's limits
- * client-side so the operator never discovers them as a server error
- * (ops-ui.md "Playback timeline"): non-empty, and at most `VOD_MAX_SPAN_MS`
- * (a span exactly at the limit is accepted, stream/hls.md).
+ * client-side so the operator never discovers them as a server error:
+ * non-empty, and at most `VOD_MAX_SPAN_MS` (a span exactly at the limit is
+ * accepted).
  */
 export function isValidVodRange(fromMs: number, toMs: number): boolean {
   return fromMs < toMs && toMs - fromMs <= VOD_MAX_SPAN_MS;
