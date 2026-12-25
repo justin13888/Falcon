@@ -224,11 +224,3 @@ th {
   padding: 0 0.55rem;
   font-size: 0.85em;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
