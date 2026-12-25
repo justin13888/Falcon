@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// The most lines a module may have, tests apart.
@@ -50,15 +51,32 @@ fn is_module(path: &Path) -> bool {
         && !path.iter().any(|component| component == "tests")
 }
 
+/// `result`, or `None` where the entry it names is gone: `mise run check`
+/// rebuilds the docs site and the ops UI while this test walks the checkout.
+fn unless_gone<T>(result: io::Result<T>) -> Option<T> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        result => Some(result.unwrap()),
+    }
+}
+
+/// Directories that hold no source of ours: build output and dependencies.
+const SKIPPED: &[&str] = &["target", "dist", "node_modules"];
+
 /// Every measured file under `dir`, relative to `root`.
 fn modules(root: &Path, dir: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
+    for entry in unless_gone(std::fs::read_dir(dir)).into_iter().flatten() {
+        let Some(entry) = unless_gone(entry) else {
+            continue;
+        };
         let name = entry.file_name();
         let name = name.to_str().expect("file names are UTF-8");
         let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "node_modules" {
+        let Some(kind) = unless_gone(entry.file_type()) else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !name.starts_with('.') && !SKIPPED.contains(&name) {
                 modules(root, &path, found);
             }
         } else if is_module(path.strip_prefix(root).unwrap()) {
@@ -99,9 +117,9 @@ fn every_module_is_within_the_bound() {
     );
     let measured: Vec<_> = paths
         .iter()
-        .map(|path| {
-            let source = std::fs::read_to_string(root.join(path)).unwrap();
-            (path.to_str().unwrap().to_owned(), module_lines(&source))
+        .filter_map(|path| {
+            let source = unless_gone(std::fs::read_to_string(root.join(path)))?;
+            Some((path.to_str().unwrap().to_owned(), module_lines(&source)))
         })
         .collect();
     let found = violations(&measured, EXCEPTIONS);
