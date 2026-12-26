@@ -1,5 +1,5 @@
 //! Several servers on one database, through the `falcon` binary (adr/0075):
-//! two on PostgreSQL share the cameras, answer for each other's, and one
+//! two on PostgreSQL share the cameras, answer for each other, and one
 //! takes over when the other is killed; a second on SQLite is refused.
 
 #![cfg(unix)]
@@ -280,6 +280,8 @@ mod postgres {
             config.cluster.lease_ttl = lease;
             config.cluster.advertise_host = Some("127.0.0.1".into());
             config.storage.chunk_duration = chunk;
+            // The load balancer's, whichever server answers.
+            config.server.public_origin = Some("http://falcon.test".parse().unwrap());
             let address = config.peer_origin().unwrap().to_string();
             (write(dir, name, &config), address)
         })
@@ -533,5 +535,159 @@ mod postgres {
         // Nothing is missing but the handover.
         let bound = taken.as_secs_f64() + 5.0;
         assert!(widest(&footage) < bound, "{:?}", gaps(&footage));
+    }
+
+    /// The setup token the server on `config` logged.
+    async fn setup_token(config: &Path) -> String {
+        let mut token = None;
+        until("a setup token in the log", async || {
+            let log = std::fs::read_to_string(config.with_extension("log")).unwrap_or_default();
+            // 32 bytes in hex, and nothing else in the log is so long.
+            token = log
+                .lines()
+                .filter(|line| line.contains("setup_token"))
+                .flat_map(|line| line.split(|c: char| !c.is_ascii_hexdigit()))
+                .find(|word| word.len() == 64)
+                .map(str::to_owned);
+            token.is_some()
+        })
+        .await;
+        token.unwrap()
+    }
+
+    /// Issue #135: two servers give the same answer about first-run setup,
+    /// each camera's measurements and an export job, whichever is asked, and
+    /// say so in time when the one that knew is killed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn either_server_answers_for_measurements_exports_and_setup() {
+        let issuer = MockIssuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let database = PostgresDatabase::create().await;
+        // Long enough to look at a server that is gone and still has its
+        // lease.
+        let lease = Duration::from_secs(10);
+        let [first, second] = pair(
+            dir.path(),
+            &database,
+            &issuer,
+            (lease, Duration::from_secs(2)),
+        );
+        let cameras = [CameraId::new(), CameraId::new()];
+        import(&first.0, &cameras);
+        let cluster = Observer::new(database.url()).await;
+        let doomed = Server::start(&first.0);
+        let _survivor = Server::start(&second.0);
+        until("one camera each", async || cluster.sizes().await == [1, 1]).await;
+        let [a, b] = [&first, &second].map(|(_, at)| Client::new(at, &issuer));
+        for server in [&a, &b] {
+            until("the server to serve", async || {
+                let setup = format!("{}/api/setup", server.base);
+                reqwest::get(&setup).await.is_ok_and(|r| r.status() == 200)
+            })
+            .await;
+        }
+
+        // Setup, before anybody signs in: the token of one, at the other.
+        let tokens = [setup_token(&first.0).await, setup_token(&second.0).await];
+        assert_ne!(tokens[0], tokens[1]);
+        let setup = async |at: &Client, token: &str| {
+            let asked = at.http.post(format!("{}/api/setup", at.base));
+            let admin = serde_json::json!({
+                "setup_token": token, "username": "root", "password": "correct horse",
+            });
+            asked.json(&admin).send().await.unwrap().status().as_u16()
+        };
+        let required = async |at: &Client| {
+            let answer: serde_json::Value = at.get("/api/setup").await.json().await.unwrap();
+            answer["required"].as_bool().unwrap()
+        };
+        assert!(required(&a).await && required(&b).await);
+        assert_eq!(setup(&b, "guess").await, 401);
+        assert_eq!(setup(&b, &tokens[0]).await, 201);
+        for server in [&a, &b] {
+            assert!(!required(server).await);
+            for token in &tokens {
+                assert_eq!(setup(server, token).await, 409, "it works once");
+            }
+        }
+
+        // Measurements.
+        let measured = async |at: &Client| {
+            let answer = at.get("/api/system/camera-health").await;
+            assert_eq!(answer.status(), 200);
+            let entries: Vec<serde_json::Value> = answer.json().await.unwrap();
+            let since = |entry: &serde_json::Value| {
+                let id: CameraId = entry["camera_id"].as_str().unwrap().parse().unwrap();
+                (id, entry["measured_since"].as_str().map(str::to_owned))
+            };
+            entries.iter().map(since).collect::<BTreeMap<_, _>>()
+        };
+        until("both to report every camera alike", async || {
+            let (at_a, at_b) = (measured(&a).await, measured(&b).await);
+            at_a.len() == 2 && at_a.values().all(Option::is_some) && at_a == at_b
+        })
+        .await;
+
+        // An export job, submitted to one and asked after at the other.
+        cluster.records_past(&cameras, Timestamp::now()).await;
+        let theirs = *cluster.shares().await[&first.1].first().unwrap();
+        let ours = *cluster.shares().await[&second.1].first().unwrap();
+        let to = cluster.footage(theirs).await.last().unwrap().started_at;
+        let ready = a.export(theirs, cluster.since, to).await;
+        let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+        assert_eq!(ready["status"], "ready", "{ready}");
+        let job = format!("/api/exports/{}", ready["id"].as_str().unwrap());
+        let read = async |at: &Client, path: &str| -> serde_json::Value {
+            let answer = at.get(path).await;
+            assert_eq!(answer.status(), 200, "{path}");
+            answer.json().await.unwrap()
+        };
+        assert_eq!(read(&b, &job).await, read(&a, &job).await);
+        assert_eq!(
+            read(&b, "/api/exports").await,
+            read(&a, "/api/exports").await
+        );
+        let file = format!("{job}/download");
+        let (here, there) = (a.get(&file).await, b.get(&file).await);
+        assert_eq!(
+            (here.status(), there.status()),
+            (reqwest::StatusCode::OK, reqwest::StatusCode::OK)
+        );
+        let here = here.bytes().await.unwrap();
+        assert_eq!(here.len() as u64, ready["size_bytes"].as_u64().unwrap());
+        assert_eq!(here, there.bytes().await.unwrap());
+        let anonymous = b
+            .http
+            .get(format!("{}{file}", b.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), 401);
+
+        // SIGKILL. While its lease lasts it is asked in vain, and not for
+        // long; its measurements are gone, not frozen.
+        drop(doomed);
+        let asked = Instant::now();
+        assert_eq!(b.get(&file).await.status(), 503);
+        let left = measured(&b).await;
+        assert!(left[&ours].is_some());
+        assert!(left[&theirs].is_none(), "{left:?}");
+        assert!(asked.elapsed() < Duration::from_secs(8), "{asked:?}");
+        // Then the job has failed, for good and with a reason.
+        until("the job to have failed", async || {
+            read(&b, &job).await["status"] == "failed"
+        })
+        .await;
+        let lost = read(&b, &job).await;
+        assert!(
+            lost["error"].as_str().unwrap().contains("is gone"),
+            "{lost}"
+        );
+        assert!(lost["download_url"].is_null() && !lost["expires_at"].is_null());
+        assert_eq!(b.get(&file).await.status(), 409);
+        until("the survivor to measure both", async || {
+            measured(&b).await.values().all(Option::is_some)
+        })
+        .await;
     }
 }
