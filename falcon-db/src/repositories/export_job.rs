@@ -6,6 +6,8 @@
 //! alike. The job of a holder that is gone is settled by whoever looks
 //! first: it failed, and nobody holds it any more.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use falcon_core::{ExportId, ExportJob, ReplicaId};
 use jiff::Timestamp;
@@ -52,6 +54,9 @@ pub trait ExportJobRepo: Send + Sync + 'static {
     async fn get(&self, id: ExportId) -> Result<Option<ExportJob>, DbError>;
     /// Every job that has not expired, oldest first.
     async fn list(&self) -> Result<Vec<ExportJob>, DbError>;
+    /// The jobs that are still `holder`'s: neither deleted nor settled as
+    /// lost.
+    async fn held(&self, holder: ReplicaId) -> Result<BTreeSet<ExportId>, DbError>;
     /// The running server that holds a job, if one does.
     async fn holder(&self, id: ExportId) -> Result<Option<ExportHolder>, DbError>;
     /// Forget a job, whoever holds it. Returns it as it was.
@@ -199,6 +204,19 @@ impl ExportJobRepo for SqlxExportJobRepo {
         .await?
         .iter()
         .map(row_to_job)
+        .collect())
+    }
+
+    #[instrument(skip(self), fields(replica = %holder))]
+    async fn held(&self, holder: ReplicaId) -> Result<BTreeSet<ExportId>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id FROM export_jobs WHERE replica = $1"
+        )
+        .bind(holder.to_string())
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(|row| id(E, row, "id"))
         .collect())
     }
 

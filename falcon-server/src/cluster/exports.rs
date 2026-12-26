@@ -22,11 +22,11 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-/// How often unfinished jobs are written, and so how old the progress of
-/// one may be and how long a deleted one may go on.
+/// How often the rows are gone over while a job is unfinished, and so how
+/// old its progress may be and how long a deleted one may go on.
 const TELL_EVERY: Duration = Duration::from_secs(1);
-/// How often the rows are gone over when every job has finished: for those
-/// that expired.
+/// How often when every job has finished: for those that expired, and those
+/// that are no longer this server's.
 const TIDY_EVERY: Duration = Duration::from_secs(60);
 /// How long a job whose server is gone is kept as failed: as long as the
 /// queue keeps one that finished.
@@ -84,6 +84,7 @@ impl SharedExports {
     /// server's. Returns whether any has yet to finish.
     async fn tell(&self) -> Result<bool, DbError> {
         let mut told = self.told.lock().await;
+        self.drop_unheld(&mut told).await?;
         let jobs: BTreeMap<_, _> = self.queue.jobs().into_iter().map(|j| (j.id, j)).collect();
         let mut unfinished = false;
         for (id, job) in &jobs {
@@ -118,6 +119,27 @@ impl SharedExports {
             told.remove(&id);
         }
         Ok(unfinished)
+    }
+
+    /// Drop the jobs that were deleted, or settled as lost, on another
+    /// server. With none finished there is nothing to ask: writing the
+    /// unfinished ones tells. To be called before the queue lists its jobs,
+    /// when it forgets the oldest it has no place for.
+    async fn drop_unheld(&self, told: &mut BTreeMap<ExportId, ExportJob>) -> Result<(), DbError> {
+        if told.values().all(|job| job.finished_at.is_none()) {
+            return Ok(());
+        }
+        let held = self.jobs.held(self.me).await?;
+        let dropped: Vec<ExportId> = told
+            .keys()
+            .filter(|id| !held.contains(id))
+            .copied()
+            .collect();
+        for id in dropped {
+            self.queue.remove(id).await;
+            told.remove(&id);
+        }
+        Ok(())
     }
 
     /// Fail the jobs of servers that are gone, before any is read.

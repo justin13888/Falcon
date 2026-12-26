@@ -189,8 +189,11 @@ pub(crate) async fn create_export(
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
 }
 
+/// The jobs, which servers sharing a database keep there, are out of reach
+/// (adr/0088). The cause is logged and withheld.
 fn jobs_error(e: &PortError) -> ApiError {
-    ApiError::internal("export jobs", e)
+    tracing::error!(error = %e, "the export jobs are out of reach");
+    ApiError::Unavailable("the export jobs are out of reach at the moment; try again".into())
 }
 
 /// Whether `caller` may see `job`: its creator or an admin, still granted
@@ -245,7 +248,7 @@ pub(crate) async fn get_export(
 /// Downloads a ready export job's MP4. Answers `Range`, so a download
 /// resumes; a job not yet ready, or failed, is a 409. Where several servers
 /// share a database the file comes from the one that ran the job, and is a
-/// 503 while that one does not answer.
+/// 503 while that one, or the database, does not answer.
 #[kynos::get("/exports/{export_id}/download")]
 pub(crate) async fn download_export(
     caller: Scoped<Caller, View>,
@@ -255,12 +258,17 @@ pub(crate) async fn download_export(
 ) -> Result<Delivery<Mp4>, ApiError> {
     let caller = principal(caller.into_inner());
     let job = visible_job(&api, &caller, path.export_id).await?;
-    let clip = api.exports.download(job.id).ok_or_else(|| {
-        ApiError::Conflict(match job.state {
-            ExportState::Failed { reason } => format!("the export failed: {reason}"),
-            _ => "export is not ready".into(),
-        })
-    })?;
+    // The job decides, not the file: a server taken for gone while it runs
+    // may still have the file of a job that has failed.
+    let clip = match job.state {
+        ExportState::Ready { .. } => api
+            .exports
+            .download(job.id)
+            .ok_or("the export's file is no longer kept; ask for the export again".into()),
+        ExportState::Failed { reason } => Err(format!("the export failed: {reason}")),
+        ExportState::Queued | ExportState::Running { .. } => Err("export is not ready".into()),
+    };
+    let clip = clip.map_err(ApiError::Conflict)?;
     deliver(clip, &conditions).await
 }
 

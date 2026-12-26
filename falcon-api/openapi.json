@@ -7464,7 +7464,7 @@
     },
     "/api/exports/{export_id}/download": {
       "get": {
-        "summary": "Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one does not answer.",
+        "summary": "Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one, or the database, does not answer.",
         "operationId": "download_export",
         "parameters": [
           {

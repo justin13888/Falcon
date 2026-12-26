@@ -38,6 +38,8 @@ flowchart LR
   at once.
 
 **When PostgreSQL is out of reach for longer than a lease, no server records.**
+Exports cannot be listed or downloaded meanwhile, and a server cut off that long
+loses its own, finished ones too.
 It must be highly available itself.
 
 ## Set up

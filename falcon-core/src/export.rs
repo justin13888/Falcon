@@ -195,7 +195,9 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// The shared jobs could not be read.
     async fn jobs(&self) -> Result<Vec<ExportJob>, PortError>;
 
-    /// A ready job's clip, on the server that made it.
+    /// The clip this server made for a job and still has. Whether it may be
+    /// handed out is for [`job`](Self::job) to say: only while that is
+    /// [`ExportState::Ready`].
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>>;
 
     /// Forget a job, cancelling it if it has not finished. Returns the job

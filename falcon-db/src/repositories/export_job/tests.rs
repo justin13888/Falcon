@@ -143,6 +143,12 @@ async fn a_gone_servers_jobs_have_all_failed(pool: Pool) {
     }
     let settle = async |at| repo.settle_lost("the server is gone", at, at + HOUR).await;
     assert_eq!(settle(Timestamp::now()).await.unwrap(), 0, "all run");
+    let held = repo.held(doomed).await.unwrap();
+    assert_eq!(held, BTreeSet::from([queued.id, ready.id, broken.id]));
+    repo.delete(queued.id).await.unwrap();
+    let held = repo.held(doomed).await.unwrap();
+    assert_eq!(held, BTreeSet::from([ready.id, broken.id]));
+    assert!(repo.insert(doomed, &queued).await.unwrap());
     assert_eq!(
         repo.holder(ready.id).await.unwrap(),
         Some(ExportHolder {
@@ -155,6 +161,9 @@ async fn a_gone_servers_jobs_have_all_failed(pool: Pool) {
     assert_eq!(repo.holder(ready.id).await.unwrap(), None);
     let at = Timestamp::now();
     assert_eq!(settle(at).await.unwrap(), 3);
+    assert!(repo.held(doomed).await.unwrap().is_empty());
+    let held = repo.held(other).await.unwrap();
+    assert_eq!(held, BTreeSet::from([theirs.id]));
     assert_eq!(settle(at + HOUR).await.unwrap(), 0, "settled once");
     let expected = [
         ExportJob {

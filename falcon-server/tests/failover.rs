@@ -631,7 +631,6 @@ mod postgres {
         // An export job, submitted to one and asked after at the other.
         cluster.records_past(&cameras, Timestamp::now()).await;
         let theirs = *cluster.shares().await[&first.1].first().unwrap();
-        let ours = *cluster.shares().await[&second.1].first().unwrap();
         let to = cluster.footage(theirs).await.last().unwrap().started_at;
         let ready = a.export(theirs, cluster.since, to).await;
         let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();

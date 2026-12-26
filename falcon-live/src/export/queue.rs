@@ -292,7 +292,8 @@ impl ExportQueue {
 
     /// Forget job `id`, stopping its scan if it runs.
     fn forget(&self, id: ExportId) -> Option<ExportJob> {
-        let mut state = self.pruned();
+        // Not pruned first: this job may be the one too many.
+        let mut state = self.state.lock();
         let entry = state.jobs.remove(&id)?;
         state.waiting.retain(|w| *w != id);
         entry.cancelled.store(true, Ordering::Relaxed);

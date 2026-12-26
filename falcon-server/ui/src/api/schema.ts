@@ -291,7 +291,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one does not answer. */
+        /** Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one, or the database, does not answer. */
         get: operations["download_export"];
         put?: never;
         post?: never;

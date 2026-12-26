@@ -19,7 +19,9 @@ decision {
   "In a cluster each export job is a row in `export_jobs`, and every server, its holder included, answers for jobs from the rows. The holder writes them once a second while one of its jobs is unfinished, and at once when one ends."
   "When the server holding a job is gone by its lease, the job has failed with a reason that says to ask again, a finished one included, and is kept for the usual hour. It is not run again by itself."
   "A download goes to the job's holder as a live view does: the caller's own credentials, never sent on twice, and 503 with `Retry-After` when the holder does not answer."
-  "Deleting a job deletes its row, on any server. The holder sees that within a second and stops the scan."
+  "The row decides on every server, the holder included: a file is handed out only while its row says ready, whatever the holder still has in memory. While the rows cannot be read, the answer about a job or its file is a 503."
+  "Deleting a job deletes its row, on any server. The holder stops an unfinished one within a second."
+  "The holder drops a finished job that was deleted, or failed as lost, when it next compares its finished jobs with the rows: one query, within a second while a job of its own is unfinished and within a minute otherwise. That frees the memory and the place among the 16 kept."
   "Limits stay each server's own: 4 jobs waiting, 1 running, 16 finished kept. They bound that server's work and memory. Who may see a job and when it expires are the same everywhere."
   "A server alone on SQLite keeps its jobs in memory as before. It writes one setup-token row at a start with no account, and nothing else."
 }
