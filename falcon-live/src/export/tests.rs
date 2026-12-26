@@ -822,6 +822,37 @@ async fn a_hold_that_was_not_confirmed_is_let_go_of() {
     assert!(held.lock().is_empty());
 }
 
+/// Issue #135: a hold that cannot be released, which then lapses, changes
+/// neither why a job is refused nor that a deleted one is gone.
+#[tokio::test]
+async fn a_failed_release_changes_no_answer() {
+    let rig = rig(&two_recordings(), 1).await;
+    let conflict = || falcon_db::DbError::Conflict {
+        entity: "hold",
+        key: "export".into(),
+    };
+    let mut holds = falcon_db::MockHoldRepo::new();
+    let mut taken = 0;
+    holds.expect_hold_export().returning(move |_, _, _, _| {
+        taken += 1;
+        if taken == 1 { Ok(()) } else { Err(conflict()) }
+    });
+    holds
+        .expect_release_export()
+        .times(2)
+        .returning(move |_| Err(conflict()));
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let submit = || queue.submit("user:a".into(), rig.range(3, 5), None);
+    let job = submit().await.unwrap();
+    assert!(matches!(submit().await, Err(ExportError::Failed(_))));
+    assert_eq!(queue.remove(job.id).await, Some(job));
+    assert!(queue.jobs().is_empty());
+}
+
 /// Removing an unfinished job releases its footage, and a refused one never
 /// holds any.
 #[tokio::test]
