@@ -8,13 +8,16 @@
 //! stored settings. Each camera is upserted by its `id`; a camera's
 //! password is read once from the variable its `password_env` names and
 //! sealed under the master key. Everything is checked before anything is
-//! written. A running server applies the result within its poll interval.
+//! written, that no two cameras would share a name (adr/0089) included. A
+//! running server applies the result within its poll interval.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use eyre::{Result, WrapErr as _, bail};
 use falcon_core::{
-    CameraConfig, CameraPassword, CameraState, ConfigImport, FalconConfig, RecordingSettings,
+    CameraConfig, CameraId, CameraPassword, CameraState, ConfigImport, FalconConfig,
+    RecordingSettings,
 };
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CameraCredentials, CredentialSealer};
@@ -128,6 +131,10 @@ pub(crate) async fn import_into(
         });
     }
 
+    let stored = stored_cameras(repos).await?;
+    refuse_shared_names(&prepared, &stored)?;
+    let mut names: HashMap<CameraId, String> = stored.into_iter().map(|c| (c.id, c.name)).collect();
+
     let mut imported = Imported::default();
     if let Some((settings, revision)) = settings {
         imported.settings_revision = Some(
@@ -145,6 +152,18 @@ pub(crate) async fn import_into(
     } in prepared
     {
         let id = record.camera.id;
+        let name = record.camera.name.clone();
+        // Only a camera of this file can still hold the name, and it gets
+        // its own one later.
+        let holder = names
+            .iter()
+            .find(|(holder, n)| **holder != id && **n == name);
+        if let Some(holder) = holder.map(|(holder, _)| *holder) {
+            let aside = set_name_aside(repos, holder, &name)
+                .await
+                .wrap_err_with(|| format!("cameras.{label}: freeing its name"))?;
+            names.insert(holder, aside);
+        }
         let written = match repos.cameras.get_record(id).await? {
             Some(existing) => {
                 record.camera.state = existing.camera.state;
@@ -158,6 +177,7 @@ pub(crate) async fn import_into(
             None => repos.cameras.create_record(&record).await.map(|()| true),
         };
         let created = written.wrap_err_with(|| format!("cameras.{label}"))?;
+        names.insert(id, name);
         // Unchanged settings are not rewritten, so re-importing a file
         // does not bump the camera's revision twice.
         let recording = Some(recording);
@@ -174,6 +194,57 @@ pub(crate) async fn import_into(
         }
     }
     Ok(imported)
+}
+
+/// Every stored camera.
+async fn stored_cameras(repos: &Repositories) -> Result<Vec<falcon_db::Camera>> {
+    const PAGE: u32 = 500;
+    let mut cameras = Vec::new();
+    for offset in (0..).step_by(PAGE as usize) {
+        let page = repos.cameras.list(PAGE, offset).await?;
+        let last = page.len() < PAGE as usize;
+        cameras.extend(page);
+        if last {
+            break;
+        }
+    }
+    Ok(cameras)
+}
+
+/// Refuse a file that would leave two cameras with one name: two of its own,
+/// or one of its own and a stored one it does not mention.
+fn refuse_shared_names(prepared: &[Prepared], stored: &[falcon_db::Camera]) -> Result<()> {
+    let mut named: HashMap<&str, (CameraId, &str)> = HashMap::new();
+    for Prepared { label, record, .. } in prepared {
+        let (id, name) = (record.camera.id, record.camera.name.as_str());
+        if let Some((other_id, other)) = named.insert(name, (id, label))
+            && other_id != id
+        {
+            bail!("cameras.{other} and cameras.{label} are both named {name:?}; rename one");
+        }
+    }
+    let imported: HashSet<CameraId> = prepared.iter().map(|p| p.record.camera.id).collect();
+    for camera in stored.iter().filter(|c| !imported.contains(&c.id)) {
+        if let Some((_, label)) = named.get(camera.name.as_str()) {
+            bail!(
+                "cameras.{label}: camera {} in the database is named {:?} too; rename one",
+                camera.id,
+                camera.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rename `camera` from `name` to one only it can have, so another camera of
+/// the file can take `name`. Returns the new name.
+async fn set_name_aside(repos: &Repositories, camera: CameraId, name: &str) -> Result<String> {
+    let aside = format!("{name} ({camera})");
+    if let Some(mut record) = repos.cameras.get_record(camera).await? {
+        record.camera.name.clone_from(&aside);
+        repos.cameras.update_record(&record).await?;
+    }
+    Ok(aside)
 }
 
 /// Credentials ride in `username` and `password_env`, never in a URL, which
