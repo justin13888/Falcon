@@ -40,6 +40,8 @@ mockall = { workspace = true }
 # Asserts the WAL-checkpoint counters land with the labels
 # docs/reference/metrics.md lists.
 metrics-util = { workspace = true }
+# Captures the warning `Pool::migrate` logs for each camera it renames.
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
