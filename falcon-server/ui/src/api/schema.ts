@@ -241,7 +241,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503. */
+        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503. The server asked runs the job; where several share a database, any of them answers for it, and it fails when its server is gone. */
         post: operations["create_export"];
         delete?: never;
         options?: never;
@@ -291,7 +291,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready is a 409. */
+        /** Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one does not answer. */
         get: operations["download_export"];
         put?: never;
         post?: never;
@@ -1122,9 +1122,11 @@ export interface paths {
         };
         /**
          * Lists what each camera the caller may see is doing right now, ordered by name.
-         * @description Measurements are this server's, in memory, and start again when it does
-         *     or when a camera's settings change: `measured_since` says when. A camera
-         *     this server is not running has none.
+         * @description Measurements are taken as they are asked for, from the memory of the
+         *     server recording the camera, and start again when it does or when a
+         *     camera's settings change: `measured_since` says when. A camera nobody
+         *     records has none, nor has one whose server does not answer within 3
+         *     seconds.
          */
         get: operations["camera_health"];
         put?: never;

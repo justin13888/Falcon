@@ -1,6 +1,6 @@
 //! Which cameras are this replica's.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use falcon_core::CameraId;
 use url::Url;
@@ -44,6 +44,17 @@ impl Share {
 
     pub(crate) fn surplus(&self) -> impl Iterator<Item = CameraId> + '_ {
         self.surplus.iter().copied()
+    }
+
+    /// The other servers this one can reach, and the cameras each records.
+    pub(crate) fn peers(&self) -> BTreeMap<Url, BTreeSet<CameraId>> {
+        let mut peers = BTreeMap::<_, BTreeSet<_>>::new();
+        for (id, address) in &self.elsewhere {
+            if let Some(address) = address {
+                peers.entry(address.clone()).or_default().insert(*id);
+            }
+        }
+        peers
     }
 
     pub(crate) fn owner(&self, id: CameraId) -> Owner {

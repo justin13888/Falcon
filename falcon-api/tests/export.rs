@@ -248,6 +248,16 @@ async fn a_job_without_footage_fails_with_its_reason() {
         .json();
     assert_eq!(job["status"], "failed");
     assert_eq!(job["error"], "no footage in the range");
+    // Asked for its file, it says why there is none and never will be.
+    let res = h
+        .client
+        .get(&format!("/api/exports/{id}/download"))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_problem(409, &format!("{PROBLEM_BASE}conflict"));
+    let detail = res.problem().detail.unwrap();
+    assert!(detail.contains("no footage in the range"), "{detail}");
 }
 
 #[tokio::test]
@@ -333,7 +343,7 @@ async fn a_timelapse_that_is_no_speed_up_is_refused() {
     create(json!({ "speed": 60 }), JUST_OVER_SIX_HOURS)
         .await
         .assert_status(400);
-    assert!(h.exports.jobs().is_empty());
+    assert!(h.exports.jobs().await.unwrap().is_empty());
 }
 
 #[tokio::test]

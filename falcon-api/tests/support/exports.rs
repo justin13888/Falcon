@@ -153,12 +153,12 @@ impl ClipExporter for FakeExports {
         Ok(job)
     }
 
-    fn job(&self, id: ExportId) -> Option<ExportJob> {
-        self.jobs.lock().get(&id).cloned()
+    async fn job(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        Ok(self.jobs.lock().get(&id).cloned())
     }
 
-    fn jobs(&self) -> Vec<ExportJob> {
-        self.jobs.lock().values().cloned().collect()
+    async fn jobs(&self) -> Result<Vec<ExportJob>, PortError> {
+        Ok(self.jobs.lock().values().cloned().collect())
     }
 
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
@@ -170,7 +170,7 @@ impl ClipExporter for FakeExports {
         Some(clip)
     }
 
-    async fn remove(&self, id: ExportId) -> Option<ExportJob> {
-        self.jobs.lock().remove(&id)
+    async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        Ok(self.jobs.lock().remove(&id))
     }
 }

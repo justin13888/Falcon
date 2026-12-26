@@ -220,8 +220,8 @@ pub(crate) async fn run_server(
     // day after it (adr/0052). Only with encryption on.
     let key_handle =
         crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), clock.clone(), &shutdown);
-    let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
-    let exports: Arc<dyn falcon_core::ClipExporter> = exports;
+    let (exports, export_handles) =
+        wire_api::spawn_export_queue(&media, &repos, &cluster, &shutdown);
     let alert_engine: Arc<dyn falcon_core::AlertNotifier> = alert_engine;
 
     #[cfg(not(feature = "dev-noauth"))]
@@ -370,7 +370,7 @@ pub(crate) async fn run_server(
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
     handles.push(journal_handle);
-    handles.push(export_handle);
+    handles.extend(export_handles);
     handles.extend(alert_handles);
     let pending = await_with_timeout(handles, DRAIN_TIMEOUT).await;
     if pending > 0 {

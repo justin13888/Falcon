@@ -37,6 +37,7 @@ impl ExportQueue {
             .scan(range, timelapse, &progress, &cancelled)
             .await;
         self.finish(id, outcome);
+        self.changed.notify_one();
         self.release_hold(id).await;
     }
 
@@ -57,6 +58,7 @@ impl ExportQueue {
                 *id
             })
             .collect();
+        self.changed.notify_one();
         for id in interrupted {
             self.release_hold(id).await;
         }
