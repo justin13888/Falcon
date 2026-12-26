@@ -261,8 +261,8 @@ async fn a_recording_opened_between_keyframes_starts_at_the_first_one() {
 async fn audio_keeps_step_with_a_recording_opened_between_keyframes() {
     let rig = Rig::new(Arc::new(AlwaysRecord)).await;
     let base = Timestamp::now();
-    // The keyframe plays at 1666 ms. Audio runs 60 ms ahead of the video for
-    // the first half of the session and 60 ms behind it in the second.
+    // The keyframe plays at 1666 ms. Audio runs 60 ms ahead of the video in
+    // the first session and 60 ms behind it in the second.
     for ahead in [true, false] {
         let mut order: Vec<(i64, MediaFrame)> = Vec::new();
         for frame in session(VideoCodec::H264, base, 25, 130) {
@@ -284,8 +284,12 @@ async fn audio_keeps_step_with_a_recording_opened_between_keyframes() {
         // 14 ms, or 112 ticks of 8 kHz, into the recording.
         let track = &stored[0].1[1];
         assert_eq!(track.base, 112, "ahead: {ahead}");
-        // 2 s of audio beside 2 s of video.
-        assert_eq!(track.samples.len(), 100, "ahead: {ahead}");
+        // From there no sound is lost, doubled or moved. Audio that arrives
+        // behind the keyframe of a cut is stored in the next segment.
+        for pair in stored.windows(2) {
+            let (earlier, later) = (&pair[0].1[1], &pair[1].1[1]);
+            assert_eq!(earlier.base + earlier.ticks(), later.base, "ahead: {ahead}");
+        }
     }
 }
 

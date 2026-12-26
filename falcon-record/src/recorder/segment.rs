@@ -2,11 +2,11 @@
 
 use falcon_core::{Event, EventPayload, RecordingId, SegmentId, SegmentWrittenEvent};
 use falcon_db::Segment;
-use falcon_media::{PartCut, StreamParameters};
+use falcon_media::{FrameKind, PartCut, SegmentCutter, StreamParameters};
 use metrics::{counter, histogram};
 use tracing::debug;
 
-use super::Recorder;
+use super::{Judged, Opening, Recorder};
 use crate::error::RecordError;
 
 impl Recorder {
@@ -43,6 +43,58 @@ impl Recorder {
         self.cursors.as_ref().map_or(fresh, |cursors| {
             cursors.advance(self.config.camera_id, recording_id, fresh)
         })
+    }
+
+    /// Record one frame, writing the segment it ends if it ends one.
+    pub(super) async fn record(
+        &self,
+        recording_id: RecordingId,
+        sequence: &mut u64,
+        params: &StreamParameters,
+        buffer: &mut SegmentCutter,
+        Judged { frame, motion }: Judged,
+    ) -> Result<(), RecordError> {
+        if matches!(frame.kind, FrameKind::Audio(_)) {
+            buffer.push_audio(frame);
+            return Ok(());
+        }
+        if !motion {
+            counter!("falcon_recorder_frames_without_motion_total",
+                "camera" => self.config.camera_id.to_string())
+            .increment(1);
+        }
+        counter!("falcon_recorder_frames_recorded_total",
+            "camera" => self.config.camera_id.to_string())
+        .increment(1);
+        if let Some(cut) = buffer.push(frame, motion) {
+            self.write_segment(recording_id, *sequence, params, cut)
+                .await?;
+            *sequence = sequence.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Record what the session's end left in memory: frames that were
+    /// waiting for a keyframe, then the open segment.
+    pub(super) async fn flush(
+        &self,
+        recording_id: RecordingId,
+        sequence: &mut u64,
+        params: &StreamParameters,
+        opening: &mut Opening,
+        buffer: &mut SegmentCutter,
+    ) -> Result<(), RecordError> {
+        for judged in opening.finish() {
+            self.record(recording_id, sequence, params, buffer, judged)
+                .await?;
+        }
+        match buffer.drain() {
+            Some(cut) if !cut.frames.is_empty() => {
+                self.write_segment(recording_id, *sequence, params, cut)
+                    .await
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Mux one segment, append it to the open chunk, index it, publish the

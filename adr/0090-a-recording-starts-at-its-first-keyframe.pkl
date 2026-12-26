@@ -1,0 +1,51 @@
+amends "Adr.pkl"
+
+id = 90
+title = "A recording starts at its first keyframe"
+status = "accepted"
+date = "2026-12-26"
+context {
+  "A session opens wherever the camera is between two keyframes, and the recorder stored every frame from the first one on. No player can decode what comes before the first keyframe."
+  "So a recording's first segment was listed as longer than what plays of it: 3.667 s for 2 s of video from 1.667 s on, and a paused player opened there showed black (#138)."
+  "Record 66 has the recorder write every frame. Live view already starts at a keyframe (record 68)."
+  "Some cameras never mark a keyframe, or send one many seconds apart, and their footage must be kept too."
+}
+decision {
+  "This record adds to record 66, whose decisions stand but for one: video before a session's first keyframe is not written. The recording's first segment, its stored start time and its media clock all begin at that keyframe."
+  "The recorder holds a session's frames in memory from its first video frame. At a keyframe it discards the video held; from then on every frame is written."
+  "Audio that plays before the first video frame written is discarded, even when it arrives after it. Audio that plays from then on is kept, even when it arrived ahead of the keyframe."
+  "After 8 s of media without a keyframe, the longest a segment gets, the recording starts at the first video frame held and all of it is written. A session that ends before a keyframe writes what it held too."
+  "Such a recording's first segment is stored as not keyframe-aligned. It is listed as long as the media in it, but a decoder may show nothing until a keyframe comes."
+  "Motion the gate saw in discarded frames marks the first chunk of the recording, so motion and events keep what they kept after it."
+  "Every session starts this way, as each is one call of the recorder: a first connection, a reconnect, a restarted camera task and another server taking the camera over."
+}
+consequences {
+  "A new recording plays from its very first moment."
+  "Up to one keyframe interval of video that could never be shown is no longer stored after a reconnect. The sound that went with it is lost, and the gap measured between recordings (record 67) is longer by as much."
+  "A recording's own start time is still when its session opened, so it can precede its first segment by up to 8 s."
+  "Recordings made before this are left as they are: they play as they did, with a first segment listed longer than what shows of it."
+  "A crash while a session waits for its keyframe loses what it held, at most 8 s, as it did when the same frames waited in an open segment."
+}
+alternatives {
+  new {
+    option = "Write the frames before the keyframe and shorten what the playlist says"
+    rejectedBecause =
+      "The playlist, the index and the media would then disagree about one segment, and every reader of the footage would have to know why."
+  }
+  new {
+    option = "Store them as a segment of their own"
+    rejectedBecause =
+      "The recording would open with a segment that shows nothing, which is the same black picture."
+  }
+  new {
+    option = "Wait for a keyframe without limit"
+    rejectedBecause = "A camera that never marks one would record nothing, and say so nowhere."
+  }
+  new {
+    option = "Keep the sound that plays before the first picture"
+    rejectedBecause =
+      "The media clock starts with the video, so that sound has no time on it, and a segment listed for it would again be longer than its video."
+  }
+}
+issues { 138 }
+tags { "recording" }
