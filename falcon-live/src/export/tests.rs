@@ -701,6 +701,25 @@ async fn finished_jobs_expire_and_are_bounded() {
     assert!(bounded.download(new.id).is_some());
 }
 
+/// Issue #135: a finished job that is removed leaves its place to an older
+/// one, even when the place was needed just before.
+#[tokio::test]
+async fn removing_a_finished_job_keeps_an_older_one() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = rig.queue(QueueLimits {
+        retained: 1,
+        ..QueueLimits::default()
+    });
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        let job = queue.submit("user:a".into(), rig.range(0, 60), None);
+        jobs.push(job.await.unwrap().id);
+        queue.run_next().await;
+    }
+    assert_eq!(queue.remove(jobs[1]).await.unwrap().id, jobs[1]);
+    assert!(queue.download(jobs[0]).is_some());
+}
+
 #[tokio::test]
 async fn a_cancelled_scan_stops_without_a_clip() {
     let rig = rig(&two_recordings(), 2).await;

@@ -664,6 +664,42 @@ mod postgres {
             .unwrap();
         assert_eq!(anonymous.status(), 401);
 
+        // The others take its server for gone while it runs on, as when the
+        // database was out of its reach for longer than its lease: the job
+        // has failed, there too, though the file is still in its memory.
+        let id = ready["id"].as_str().unwrap().parse().unwrap();
+        let holder = cluster.repos.export_jobs.holder(id).await.unwrap();
+        let holder = holder.unwrap().replica;
+        until("the job to be settled as lost", async || {
+            // Again if it renewed its lease before anybody looked.
+            cluster.repos.camera_leases.leave(holder).await.unwrap();
+            read(&b, &job).await["status"] == "failed"
+        })
+        .await;
+        assert_eq!(read(&a, &job).await, read(&b, &job).await);
+        for server in [&a, &b] {
+            let answer = server.get(&file).await;
+            assert_eq!(answer.status(), 409, "{}", server.base);
+            assert!(answer.text().await.unwrap().contains("is gone"));
+        }
+        until("one camera each again", async || {
+            cluster.sizes().await == [1, 1]
+        })
+        .await;
+
+        // Another export, of whichever camera it records now.
+        cluster.records_past(&cameras, Timestamp::now()).await;
+        let theirs = *cluster.shares().await[&first.1].first().unwrap();
+        let ours = *cluster.shares().await[&second.1].first().unwrap();
+        let to = cluster.footage(theirs).await.last().unwrap().started_at;
+        let from = to - jiff::SignedDuration::from_secs(2);
+        let ready = a.export(theirs, from, to).await;
+        let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+        assert_eq!(ready["status"], "ready", "{ready}");
+        let job = format!("/api/exports/{}", ready["id"].as_str().unwrap());
+        let file = format!("{job}/download");
+        assert_eq!(b.get(&file).await.status(), 200);
+
         // SIGKILL. While its lease lasts it is asked in vain, and not for
         // long; its measurements are gone, not frozen.
         drop(doomed);

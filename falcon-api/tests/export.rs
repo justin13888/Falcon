@@ -260,6 +260,48 @@ async fn a_job_without_footage_fails_with_its_reason() {
     assert!(detail.contains("no footage in the range"), "{detail}");
 }
 
+/// Issue #135: the job says whether there is a file to fetch, not whether
+/// this server still has one: the others, which have none, answer alike.
+#[tokio::test]
+async fn a_failed_jobs_file_is_refused_where_it_still_exists() {
+    let (h, camera) = with_footage().await;
+    let id = id_of(&submit(&h, camera, VIEWER, TEN_MIN).await);
+    h.exports.finish(id);
+    let path = format!("/api/exports/{id}/download");
+    let download = async || h.client.get(&path).bearer(VIEWER).send().await;
+    download().await.assert_status(200);
+    h.exports.lose(id, "its server is gone");
+    assert!(h.exports.download(id).is_some(), "the file is still here");
+    let res = download().await;
+    res.assert_problem(409, &format!("{PROBLEM_BASE}conflict"));
+    let detail = res.problem().detail.unwrap();
+    assert!(detail.contains("its server is gone"), "{detail}");
+}
+
+/// Issue #135: while the jobs cannot be read, no file is handed out on this
+/// server's word alone, and the client is told to come back.
+#[tokio::test]
+async fn jobs_that_cannot_be_read_are_unavailable() {
+    let (h, camera) = with_footage().await;
+    let id = id_of(&submit(&h, camera, VIEWER, TEN_MIN).await);
+    h.exports.finish(id);
+    h.exports.cut_off();
+    let job = format!("/api/exports/{id}");
+    let file = format!("{job}/download");
+    for request in [
+        h.client.get(&file),
+        h.client.get(&job),
+        h.client.get("/api/exports"),
+        h.client.delete(&job),
+    ] {
+        let res = request.bearer(VIEWER).send().await;
+        res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
+        let detail = res.problem().detail.unwrap();
+        assert!(detail.contains("try again"), "{detail}");
+        assert!(!detail.contains("secret-db-host"), "{detail}");
+    }
+}
+
 #[tokio::test]
 async fn an_export_is_at_most_six_hours() {
     let (h, camera) = with_footage().await;

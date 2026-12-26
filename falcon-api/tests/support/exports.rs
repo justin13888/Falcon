@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -61,6 +62,8 @@ pub struct FakeExports {
     pub capacity: usize,
     /// Why every inline clip is refused, if it is.
     refusal: Mutex<Option<fn() -> ExportError>>,
+    /// Whether the jobs cannot be read or written.
+    out_of_reach: AtomicBool,
 }
 
 impl Default for FakeExports {
@@ -70,6 +73,7 @@ impl Default for FakeExports {
             jobs: Mutex::default(),
             capacity: 4,
             refusal: Mutex::default(),
+            out_of_reach: AtomicBool::default(),
         }
     }
 }
@@ -78,6 +82,26 @@ impl FakeExports {
     /// Refuse every inline clip from now on, for `why`.
     pub fn refuse(&self, why: fn() -> ExportError) {
         *self.refusal.lock() = Some(why);
+    }
+
+    /// Fail finished job `id` for `reason` while its file is still here, as
+    /// when the other servers took its running server for gone.
+    pub fn lose(&self, id: ExportId, reason: &str) {
+        let mut jobs = self.jobs.lock();
+        let reason = reason.into();
+        jobs.get_mut(&id).unwrap().state = ExportState::Failed { reason };
+    }
+
+    /// Lose the database the jobs are in.
+    pub fn cut_off(&self) {
+        self.out_of_reach.store(true, Ordering::Relaxed);
+    }
+
+    fn reach(&self) -> Result<(), PortError> {
+        if self.out_of_reach.load(Ordering::Relaxed) {
+            return Err(PortError::new(std::io::Error::other("secret-db-host")));
+        }
+        Ok(())
     }
 
     /// Give `camera` footage.
@@ -154,23 +178,25 @@ impl ClipExporter for FakeExports {
     }
 
     async fn job(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        self.reach()?;
         Ok(self.jobs.lock().get(&id).cloned())
     }
 
     async fn jobs(&self) -> Result<Vec<ExportJob>, PortError> {
+        self.reach()?;
         Ok(self.jobs.lock().values().cloned().collect())
     }
 
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
         let job = self.jobs.lock().get(&id).cloned()?;
-        if !matches!(job.state, ExportState::Ready { .. }) {
-            return None;
-        }
+        // The file outlives a job that was failed from outside.
+        job.finished_at?;
         let clip: Arc<dyn ClipBody> = self.clip_for(job.range)?;
         Some(clip)
     }
 
     async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        self.reach()?;
         Ok(self.jobs.lock().remove(&id))
     }
 }

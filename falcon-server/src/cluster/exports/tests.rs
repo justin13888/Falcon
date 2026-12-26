@@ -18,13 +18,18 @@ struct Server {
 impl Server {
     /// One the others know to be running.
     async fn start(infra: &TestInfra) -> Self {
-        let server = Self::unannounced(infra);
+        Self::retaining(infra, 1).await
+    }
+
+    /// One that keeps `retained` finished jobs.
+    async fn retaining(infra: &TestInfra, retained: usize) -> Self {
+        let server = Self::unannounced(infra, retained);
         let leases = &infra.repos.camera_leases;
         leases.heartbeat(server.me, None, TTL).await.unwrap();
         server
     }
 
-    fn unannounced(infra: &TestInfra) -> Self {
+    fn unannounced(infra: &TestInfra, retained: usize) -> Self {
         let repos = &infra.repos;
         let exporter = Exporter::new(
             infra.media.clone(),
@@ -34,7 +39,7 @@ impl Server {
         );
         let limits = QueueLimits {
             waiting: 2,
-            retained: 1,
+            retained,
             ..QueueLimits::default()
         };
         let queue = ExportQueue::new(exporter, repos.holds.clone(), limits);
@@ -149,6 +154,52 @@ async fn a_job_deleted_on_another_server_stops() {
     assert_eq!(b.exports.remove(second.id).await.unwrap(), None);
 }
 
+/// Issue #135: a finished job deleted through another server is dropped by
+/// the one that ran it, and takes no older job's place there.
+#[tokio::test]
+async fn a_finished_job_deleted_on_another_server_frees_its_place() {
+    let infra = TestInfra::new().await.unwrap();
+    let camera = infra.insert_camera("porch").await.unwrap();
+    let a = Server::retaining(&infra, 2).await;
+    let b = Server::start(&infra).await;
+    let wanted = a.submit(camera).await.unwrap().id;
+    let deleted = a.submit(camera).await.unwrap().id;
+    a.work().await;
+    let ids = || {
+        let jobs = a.exports.queue.jobs();
+        jobs.iter().map(|job| job.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(), [wanted, deleted]);
+    b.exports.remove(deleted).await.unwrap().unwrap();
+    assert!(!a.exports.tell().await.unwrap(), "nothing to hurry for");
+    assert_eq!(ids(), [wanted]);
+
+    let newest = a.submit(camera).await.unwrap().id;
+    a.work().await;
+    assert_eq!(ids(), [wanted, newest]);
+    assert!(b.job(wanted).await.is_some());
+}
+
+/// Issue #135: a server taken for gone while it runs drops the jobs it had
+/// finished too: they have failed on every server.
+#[tokio::test]
+async fn a_finished_job_settled_as_lost_is_dropped() {
+    let infra = TestInfra::new().await.unwrap();
+    let camera = infra.insert_camera("porch").await.unwrap();
+    let (a, b) = (Server::start(&infra).await, Server::start(&infra).await);
+    let job = a.submit(camera).await.unwrap();
+    a.work().await;
+    let leases = &infra.repos.camera_leases;
+    leases.leave(a.me).await.unwrap();
+    let settled = b.job(job.id).await.unwrap();
+    // It is back, and none the wiser.
+    leases.heartbeat(a.me, None, TTL).await.unwrap();
+    assert_eq!(a.job(job.id).await.as_ref(), Some(&settled));
+    a.exports.tell().await.unwrap();
+    assert!(a.exports.queue.jobs().is_empty());
+    assert_eq!(b.job(job.id).await, Some(settled), "its row stays");
+}
+
 /// Each server refuses and forgets by its own limits, on every server's
 /// list.
 #[tokio::test]
@@ -175,7 +226,7 @@ async fn limits_are_each_servers_own() {
 async fn a_job_no_server_could_answer_for_is_refused() {
     let infra = TestInfra::new().await.unwrap();
     let camera = infra.insert_camera("porch").await.unwrap();
-    let server = Server::unannounced(&infra);
+    let server = Server::unannounced(&infra, 1);
     let refused = server.submit(camera).await;
     assert!(matches!(refused, Err(ExportError::Unavailable)));
     assert!(server.exports.queue.jobs().is_empty());
