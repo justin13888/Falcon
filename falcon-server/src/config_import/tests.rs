@@ -150,3 +150,111 @@ async fn nothing_is_written_unless_everything_checks() {
     assert!(infra.repos.cameras.list(10, 0).await.unwrap().is_empty());
     assert_eq!(infra.repos.settings.revision().await.unwrap(), 0);
 }
+
+const GATE: &str = "0192f7b8-7c80-7000-8000-0000000000a1";
+const YARD: &str = "0192f7b8-7c80-7000-8000-0000000000a2";
+const SHED: &str = "0192f7b8-7c80-7000-8000-0000000000a3";
+
+/// A file of `(label, id, name)` cameras, and a settings section.
+fn cameras_file(cameras: &[(&str, &str, &str)]) -> ConfigImport {
+    use std::fmt::Write as _;
+
+    let mut file = String::from("[detection]\nenabled = false\n");
+    for (label, id, name) in cameras {
+        write!(
+            file,
+            "[cameras.{label}]\nid = \"{id}\"\nname = \"{name}\"\nurl = \"synthetic://a/b\"\n"
+        )
+        .unwrap();
+    }
+    ConfigImport::from_toml_str(&file).unwrap()
+}
+
+/// A name two cameras would share is found before anything is written,
+/// whether both are in the file or one is only in the database.
+async fn shared_names_are_refused(repos: &Repositories) {
+    let sealer = credential_sealer(Some(KEY));
+    let twice = cameras_file(&[("a", GATE, "Gate"), ("b", YARD, "Gate")]);
+    let err = import_into(repos, &sealer, &twice, &env)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("cameras.a") && err.contains("cameras.b") && err.contains("Gate"),
+        "{err}"
+    );
+    assert!(repos.cameras.list(10, 0).await.unwrap().is_empty());
+
+    let import = cameras_file(&[("shed", SHED, "Shed")]);
+    import_into(repos, &sealer, &import, &env).await.unwrap();
+    let revision = repos.settings.revision().await.unwrap();
+    let taken = cameras_file(&[("a", GATE, "Gate"), ("b", YARD, "Shed")]);
+    let err = import_into(repos, &sealer, &taken, &env)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("cameras.b") && err.contains(SHED), "{err}");
+    assert_eq!(repos.cameras.list(10, 0).await.unwrap().len(), 1);
+    assert_eq!(repos.settings.revision().await.unwrap(), revision);
+}
+
+/// Names are compared as the file leaves them: its cameras may trade names,
+/// or one take the name another gives up.
+async fn names_are_traded(repos: &Repositories) {
+    let sealer = credential_sealer(Some(KEY));
+    for (gate, yard) in [("One", "Two"), ("Two", "One"), ("One", "Three")] {
+        let file = cameras_file(&[("a", GATE, gate), ("b", YARD, yard)]);
+        import_into(repos, &sealer, &file, &env).await.unwrap();
+        let stored = repos.cameras.list(10, 0).await.unwrap();
+        let mut names: Vec<_> = stored
+            .iter()
+            .map(|c| (c.id.to_string(), c.name.as_str()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [(GATE.to_owned(), gate), (YARD.to_owned(), yard)],
+            "each keeps its id"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_two_cameras_would_share_is_refused_before_any_write() {
+    shared_names_are_refused(&TestInfra::new().await.unwrap().repos).await;
+}
+
+#[tokio::test]
+async fn cameras_of_a_file_may_trade_names() {
+    names_are_traded(&TestInfra::new().await.unwrap().repos).await;
+}
+
+mod postgres {
+    use falcon_core::DatabaseConfig;
+    use falcon_db::Pool;
+    use testkit::PostgresDatabase;
+
+    use super::*;
+
+    async fn repos(database: &PostgresDatabase) -> Repositories {
+        let config = DatabaseConfig {
+            url: database.url(),
+            ..DatabaseConfig::default()
+        };
+        let pool = Pool::connect(&config).await.unwrap();
+        pool.migrate().await.unwrap();
+        Repositories::from_pool(pool)
+    }
+
+    #[tokio::test]
+    async fn a_name_two_cameras_would_share_is_refused_before_any_write() {
+        let database = PostgresDatabase::create().await;
+        shared_names_are_refused(&repos(&database).await).await;
+    }
+
+    #[tokio::test]
+    async fn cameras_of_a_file_may_trade_names() {
+        let database = PostgresDatabase::create().await;
+        names_are_traded(&repos(&database).await).await;
+    }
+}

@@ -25,6 +25,9 @@ contract_tests!(
     configuration_writes_bump_the_revision_and_state_does_not,
     update_record_of_an_unknown_camera_is_not_found,
     update_record_with_a_stale_revision_is_a_conflict_and_writes_nothing,
+    a_name_is_one_cameras_on_every_write,
+    names_are_compared_exactly_at_any_length,
+    of_two_racing_writes_of_one_name_one_succeeds,
 );
 
 fn make_record(name: &str) -> CameraRecord {
@@ -475,4 +478,72 @@ async fn delete_removes_row(pool: Pool) {
     repo.create(&cam).await.unwrap();
     repo.delete(cam.id).await.unwrap();
     assert!(repo.get(cam.id).await.unwrap().is_none());
+}
+
+/// No write gives a camera another one's name, whichever method makes it;
+/// the refusal names the name. A camera keeps its own, and a deleted
+/// camera's is free again.
+async fn a_name_is_one_cameras_on_every_write(pool: Pool) {
+    fn assert_taken(err: &DbError) {
+        assert!(err.to_string().contains("named \"gate\""), "{err}");
+    }
+    let repo = SqlxCameraRepo::new(pool);
+    let gate = make_record("gate");
+    repo.create_record(&gate).await.unwrap();
+    let yard = make_record("yard");
+    repo.create_record(&yard).await.unwrap();
+
+    assert_taken(&repo.create_record(&make_record("gate")).await.unwrap_err());
+    assert_taken(&repo.create(&make_camera("gate")).await.unwrap_err());
+    let mut renamed = repo.get_record(yard.camera.id).await.unwrap().unwrap();
+    renamed.camera.name = "gate".into();
+    assert_taken(&repo.update_record(&renamed).await.unwrap_err());
+    assert_taken(&repo.update(&renamed.camera).await.unwrap_err());
+    assert_eq!(
+        repo.get_record(yard.camera.id).await.unwrap(),
+        Some(yard.clone()),
+        "a refused rename changes nothing"
+    );
+
+    repo.update_record(&gate).await.unwrap();
+    repo.delete(gate.camera.id).await.unwrap();
+    repo.update_record(&renamed).await.unwrap();
+    assert_eq!(repo.list(10, 0).await.unwrap().len(), 1);
+}
+
+/// Case, spaces and Unicode form count, alike on both backends, and a name
+/// too long for a PostgreSQL B-tree entry is a name like any other.
+async fn names_are_compared_exactly_at_any_length(pool: Pool) {
+    use std::fmt::Write as _;
+
+    let repo = SqlxCameraRepo::new(pool);
+    // Incompressible, so PostgreSQL cannot shrink it to fit.
+    let mut long = String::new();
+    for _ in 0..400 {
+        write!(long, "{}", uuid::Uuid::new_v4().simple()).unwrap();
+    }
+    let longer = format!("{long}x");
+    for name in [
+        "Door", "door", "Door ", " Door", "TÜR", "tür", "\u{e9}", "e\u{301}", r"a\b", r"a\\b",
+        &long, &longer,
+    ] {
+        repo.create(&make_camera(name)).await.unwrap();
+        repo.create(&make_camera(name)).await.unwrap_err();
+    }
+    assert_eq!(repo.list(100, 0).await.unwrap().len(), 12);
+}
+
+/// The database decides, so there is no moment between a check and a write
+/// for a second camera to take the name in.
+async fn of_two_racing_writes_of_one_name_one_succeeds(pool: Pool) {
+    let repo = SqlxCameraRepo::new(pool);
+    for round in 0..20 {
+        let name = format!("camera {round}");
+        let (a, mut b) = (make_record(&name), make_record("yard"));
+        b.camera.name = format!("yard {round}");
+        repo.create_record(&b).await.unwrap();
+        b.camera.name.clone_from(&name);
+        let (added, renamed) = tokio::join!(repo.create_record(&a), repo.update_record(&b));
+        assert!(added.is_ok() != renamed.is_ok(), "{added:?} {renamed:?}");
+    }
 }
