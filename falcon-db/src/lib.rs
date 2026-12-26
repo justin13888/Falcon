@@ -40,6 +40,7 @@ pub use repositories::{DescriptionRepo, SqlxDescriptionRepo, StillDescription};
 pub use repositories::{
     EmbeddingFilter, EmbeddingRepo, SqlxEmbeddingRepo, StillEmbedding, ThumbnailCursor,
 };
+pub use repositories::{ExportHolder, ExportJobRepo, SqlxExportJobRepo};
 pub use repositories::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
 };
@@ -48,6 +49,7 @@ pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
 pub use repositories::{ReviewCursor, ReviewDay, ReviewedItem};
+pub use repositories::{Setup, SetupTokenRepo, SqlxSetupTokenRepo};
 pub use repositories::{SqlxStillRepo, StillFilter, StillRepo};
 pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use repositories::{SqlxUnassignedFaceRepo, UnassignedFaceRepo, UnassignedFaceRow};
