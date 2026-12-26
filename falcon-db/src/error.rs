@@ -1,5 +1,7 @@
 //! Error types for the `falcon-db` crate.
 
+use falcon_core::{ExportError, PortError};
+
 /// Errors raised by database operations.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -61,6 +63,17 @@ pub enum DbError {
 
     #[error("sqlx error: {0}")]
     Sqlx(#[from] sqlx::Error),
+}
+
+/// A lost or failed query is worth asking for again; anything else is a
+/// fault.
+impl From<DbError> for ExportError {
+    fn from(e: DbError) -> Self {
+        match e {
+            DbError::Connect(_) | DbError::Sqlx(_) => Self::OutOfReach(PortError::new(e)),
+            e => Self::Failed(PortError::new(e)),
+        }
+    }
 }
 
 impl DbError {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use falcon_core::{
-    CameraId, ClipBody, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportId, ExportJob,
+    CameraId, ClipBody, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportId, ExportJob, ExportState,
     INLINE_CLIP_MAX_SPAN, PortError,
 };
 use jiff::{SignedDuration, Timestamp};
@@ -140,9 +140,13 @@ fn export_error(e: ExportError) -> ApiError {
         ExportError::Busy => {
             ApiError::Unavailable("too many clips are being prepared; try again later".into())
         }
+        ExportError::Unavailable => {
+            ApiError::Unavailable("this server takes no exports at the moment; try again".into())
+        }
         // A server sharing its database asks the recorder instead on this
         // status (adr/0075).
         e @ ExportError::StillRecording => ApiError::Unavailable(e.to_string()),
+        ExportError::OutOfReach(e) => jobs_error(&e),
         ExportError::Failed(e) => ApiError::internal("clip export", &e),
     }
 }
@@ -153,8 +157,11 @@ fn origin(api: &ApiContext) -> &str {
 }
 
 /// Queues an export of a camera's footage over `[from, to)`, up to 6
-/// hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue
-/// answers 503.
+/// hours, or a timelapse of it. Poll the job until it is ready, then
+/// download it. A full queue, or a database that does not answer, is a 503,
+/// and no job is kept. The server asked runs the job; where several share a
+/// database, any of them answers for it, and it fails when its server is
+/// gone.
 #[kynos::post("/cameras/{camera_id}/exports")]
 pub(crate) async fn create_export(
     caller: Scoped<Caller, View>,
@@ -184,6 +191,13 @@ pub(crate) async fn create_export(
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
 }
 
+/// The jobs, or what is kept of one in the database, are out of reach
+/// (adr/0088). The cause is logged and withheld.
+fn jobs_error(e: &PortError) -> ApiError {
+    tracing::error!(error = %e, "the export jobs are out of reach");
+    ApiError::Unavailable("the export jobs are out of reach at the moment; try again".into())
+}
+
 /// Whether `caller` may see `job`: its creator or an admin, still granted
 /// its camera.
 fn visible(caller: &Principal, job: &ExportJob) -> bool {
@@ -192,9 +206,13 @@ fn visible(caller: &Principal, job: &ExportJob) -> bool {
 }
 
 /// `id`'s job, when `caller` may see it; otherwise a 404.
-fn visible_job(api: &ApiContext, caller: &Principal, id: Uuid) -> Result<ExportJob, ApiError> {
-    api.exports
-        .job(ExportId::from(id))
+async fn visible_job(
+    api: &ApiContext,
+    caller: &Principal,
+    id: Uuid,
+) -> Result<ExportJob, ApiError> {
+    let job = api.exports.job(ExportId::from(id)).await;
+    job.map_err(|e| jobs_error(&e))?
         .filter(|job| visible(caller, job))
         .ok_or_else(|| ApiError::NotFound("export not found".into()))
 }
@@ -208,10 +226,9 @@ pub(crate) async fn list_exports(
 ) -> Result<Json<Vec<Export>>, ApiError> {
     let caller = principal(caller.into_inner());
     let origin = origin(&api);
+    let jobs = api.exports.jobs().await.map_err(|e| jobs_error(&e))?;
     Ok(Json(
-        api.exports
-            .jobs()
-            .into_iter()
+        jobs.into_iter()
             .filter(|job| visible(&caller, job))
             .map(|job| Export::from_job(job, origin))
             .collect(),
@@ -226,12 +243,14 @@ pub(crate) async fn get_export(
     Path(path): Path<ExportPath>,
 ) -> Result<Json<Export>, ApiError> {
     let caller = principal(caller.into_inner());
-    let job = visible_job(&api, &caller, path.export_id)?;
+    let job = visible_job(&api, &caller, path.export_id).await?;
     Ok(Json(Export::from_job(job, origin(&api))))
 }
 
 /// Downloads a ready export job's MP4. Answers `Range`, so a download
-/// resumes; a job not yet ready is a 409.
+/// resumes; a job not yet ready, or failed, is a 409. Where several servers
+/// share a database the file comes from the one that ran the job, and is a
+/// 503 while that one, or the database, does not answer.
 #[kynos::get("/exports/{export_id}/download")]
 pub(crate) async fn download_export(
     caller: Scoped<Caller, View>,
@@ -240,11 +259,18 @@ pub(crate) async fn download_export(
     conditions: Conditions,
 ) -> Result<Delivery<Mp4>, ApiError> {
     let caller = principal(caller.into_inner());
-    let job = visible_job(&api, &caller, path.export_id)?;
-    let clip = api
-        .exports
-        .download(job.id)
-        .ok_or_else(|| ApiError::Conflict("export is not ready".into()))?;
+    let job = visible_job(&api, &caller, path.export_id).await?;
+    // The job decides, not the file: a server taken for gone while it runs
+    // may still have the file of a job that has failed.
+    let clip = match job.state {
+        ExportState::Ready { .. } => api
+            .exports
+            .download(job.id)
+            .ok_or("the export's file is no longer kept; ask for the export again".into()),
+        ExportState::Failed { reason } => Err(format!("the export failed: {reason}")),
+        ExportState::Queued | ExportState::Running { .. } => Err("export is not ready".into()),
+    };
+    let clip = clip.map_err(ApiError::Conflict)?;
     deliver(clip, &conditions).await
 }
 
@@ -256,7 +282,8 @@ pub(crate) async fn delete_export(
     Path(path): Path<ExportPath>,
 ) -> Result<NoContent, ApiError> {
     let caller = principal(caller.into_inner());
-    let job = visible_job(&api, &caller, path.export_id)?;
-    api.exports.remove(job.id).await;
+    let job = visible_job(&api, &caller, path.export_id).await?;
+    let removed = api.exports.remove(job.id).await;
+    removed.map_err(|e| jobs_error(&e))?;
     Ok(NoContent)
 }

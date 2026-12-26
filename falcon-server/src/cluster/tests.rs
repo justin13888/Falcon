@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use falcon_core::{BroadcastEventBus, EventBus};
-use falcon_db::ClusterView;
+use falcon_core::{BroadcastEventBus, EventBus, ExportId, ExportJob};
+use falcon_db::{ClusterView, DbError, ExportHolder, ExportJobRepo, Pool, SqlxExportJobRepo};
+use jiff::Timestamp;
 use testkit::TestInfra;
 
 use super::*;
@@ -15,6 +17,86 @@ const TTL: Duration = Duration::from_secs(60);
 pub(super) fn member(infra: &TestInfra, address: Option<Url>) -> Arc<Cluster> {
     let leases = infra.repos.camera_leases.clone();
     Cluster::shared(leases, ReplicaId::new(), address, TTL)
+}
+
+/// Export jobs over a connection that can be lost, one kind of call at a
+/// time.
+pub(super) struct FlakyJobs {
+    jobs: Arc<dyn ExportJobRepo>,
+    /// Over a closed pool, so every call fails as it does for real.
+    lost: SqlxExportJobRepo,
+    /// The calls that fail, and whether the database did as asked before the
+    /// answer was lost.
+    failing: parking_lot::Mutex<BTreeMap<&'static str, bool>>,
+}
+
+impl FlakyJobs {
+    pub(super) async fn over(infra: &TestInfra) -> Arc<Self> {
+        let closed = Pool::connect_in_memory_for_tests().await.unwrap();
+        closed.shutdown(false).await;
+        Arc::new(Self {
+            jobs: infra.repos.export_jobs.clone(),
+            lost: SqlxExportJobRepo::new(closed),
+            failing: parking_lot::Mutex::default(),
+        })
+    }
+
+    /// From now on `call` fails, `done` all the same or not.
+    pub(super) fn fail(&self, call: &'static str, done: bool) {
+        self.failing.lock().insert(call, done);
+    }
+
+    pub(super) fn recover(&self) {
+        self.failing.lock().clear();
+    }
+}
+
+/// `$call` of the jobs, or its failure.
+macro_rules! flaky {
+    ($self:ident.$call:ident($($arg:expr),*)) => {{
+        let failing = $self.failing.lock().get(stringify!($call)).copied();
+        if failing != Some(false) {
+            let answer = $self.jobs.$call($($arg),*).await;
+            if failing.is_none() {
+                return answer;
+            }
+            answer?;
+        }
+        $self.lost.$call($($arg),*).await
+    }};
+}
+
+#[async_trait::async_trait]
+impl ExportJobRepo for FlakyJobs {
+    async fn insert(&self, holder: ReplicaId, job: &ExportJob) -> Result<bool, DbError> {
+        flaky!(self.insert(holder, job))
+    }
+    async fn update(&self, holder: ReplicaId, job: &ExportJob) -> Result<bool, DbError> {
+        flaky!(self.update(holder, job))
+    }
+    async fn settle_lost(
+        &self,
+        reason: &str,
+        now: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<u64, DbError> {
+        flaky!(self.settle_lost(reason, now, expires_at))
+    }
+    async fn get(&self, id: ExportId) -> Result<Option<ExportJob>, DbError> {
+        flaky!(self.get(id))
+    }
+    async fn list(&self) -> Result<Vec<ExportJob>, DbError> {
+        flaky!(self.list())
+    }
+    async fn held(&self, holder: ReplicaId) -> Result<BTreeSet<ExportId>, DbError> {
+        flaky!(self.held(holder))
+    }
+    async fn holder(&self, id: ExportId) -> Result<Option<ExportHolder>, DbError> {
+        flaky!(self.holder(id))
+    }
+    async fn delete(&self, id: ExportId) -> Result<Option<ExportJob>, DbError> {
+        flaky!(self.delete(id))
+    }
 }
 
 impl Cluster {

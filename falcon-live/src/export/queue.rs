@@ -5,6 +5,8 @@
 //! with its laid-out clip when it succeeded, until [`QueueLimits::ttl`]
 //! after it finished, and at most [`QueueLimits::retained`] finished jobs
 //! are kept at once, the oldest forgotten first. Nothing survives a restart.
+//! Of several servers sharing a database, each has a queue of its own, and
+//! the composition root tells the others of its jobs (adr/0088).
 //! A job keeps only the layout; each download opens its own reader, so the
 //! fragment a download caches is freed when it ends.
 //!
@@ -91,6 +93,8 @@ pub struct ExportQueue {
     limits: QueueLimits,
     state: Mutex<State>,
     wake: Notify,
+    /// A job was queued or ended.
+    changed: Notify,
     /// One permit per inline scan that may run.
     pub(super) inline: Semaphore,
     /// Inline layouts, most recent last.
@@ -116,9 +120,37 @@ impl ExportQueue {
             limits,
             state: Mutex::new(State::default()),
             wake: Notify::new(),
+            changed: Notify::new(),
             inline: Semaphore::new(limits.inline.min(Semaphore::MAX_PERMITS)),
             recent: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// Wait until a job is queued or ends, or return at once when one was
+    /// since the last call. For one waiter; progress and removals are not
+    /// told of.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
+
+    /// One job, unless it never existed or has expired.
+    pub fn job(&self, id: ExportId) -> Option<ExportJob> {
+        self.pruned().jobs.get(&id).map(|e| e.job.clone())
+    }
+
+    /// Every job still known, oldest first.
+    pub fn jobs(&self) -> Vec<ExportJob> {
+        self.pruned().jobs.values().map(|e| e.job.clone()).collect()
+    }
+
+    /// Forget a job, cancelling it if it has not finished. Returns the job
+    /// as it was.
+    pub async fn remove(&self, id: ExportId) -> Option<ExportJob> {
+        let job = self.forget(id)?;
+        if job.finished_at.is_none() {
+            self.release_hold(id).await;
+        }
+        Some(job)
     }
 
     /// The kept layout of `range`, unless it expired.
@@ -254,12 +286,14 @@ impl ExportQueue {
         state.waiting.push_back(id);
         drop(state);
         self.wake.notify_one();
+        self.changed.notify_one();
         Some(job)
     }
 
     /// Forget job `id`, stopping its scan if it runs.
     fn forget(&self, id: ExportId) -> Option<ExportJob> {
-        let mut state = self.pruned();
+        // Not pruned first: this job may be the one too many.
+        let mut state = self.state.lock();
         let entry = state.jobs.remove(&id)?;
         state.waiting.retain(|w| *w != id);
         entry.cancelled.store(true, Ordering::Relaxed);
@@ -311,13 +345,15 @@ impl ClipExporter for ExportQueue {
         }
         // Held before it is queued, so the footage stays from here on.
         let id = ExportId::new();
-        self.holds
-            .hold_export(id, range, &owner, lease_end())
-            .await
-            .map_err(|e| match e {
-                DbError::NotFound { .. } => ExportError::NoFootage,
-                e => ExportError::Failed(PortError::new(e)),
-            })?;
+        match self.holds.hold_export(id, range, &owner, lease_end()).await {
+            Ok(()) => {}
+            Err(DbError::NotFound { .. }) => return Err(ExportError::NoFootage),
+            Err(e) => {
+                // It may have been stored all the same.
+                self.release_hold(id).await;
+                return Err(e.into());
+            }
+        }
         let queued = self.enqueue(id, owner, range, timelapse);
         if queued.is_none() {
             self.release_hold(id).await;
@@ -325,12 +361,12 @@ impl ClipExporter for ExportQueue {
         queued.ok_or(ExportError::QueueFull)
     }
 
-    fn job(&self, id: ExportId) -> Option<ExportJob> {
-        self.pruned().jobs.get(&id).map(|e| e.job.clone())
+    async fn job(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        Ok(Self::job(self, id))
     }
 
-    fn jobs(&self) -> Vec<ExportJob> {
-        self.pruned().jobs.values().map(|e| e.job.clone()).collect()
+    async fn jobs(&self) -> Result<Vec<ExportJob>, PortError> {
+        Ok(Self::jobs(self))
     }
 
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
@@ -338,11 +374,7 @@ impl ClipExporter for ExportQueue {
         Some(Arc::new(Clip::open(file)))
     }
 
-    async fn remove(&self, id: ExportId) -> Option<ExportJob> {
-        let job = self.forget(id)?;
-        if job.finished_at.is_none() {
-            self.release_hold(id).await;
-        }
-        Some(job)
+    async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
+        Ok(Self::remove(self, id).await)
     }
 }

@@ -26,6 +26,7 @@ mod data_key;
 mod description;
 mod detection;
 mod embedding;
+mod export_job;
 mod face;
 mod face_sighting;
 mod grant;
@@ -37,11 +38,13 @@ mod review;
 mod segment;
 mod session;
 mod settings;
+mod setup_token;
 mod still;
 mod store_identity;
 mod system_event;
 mod unassigned_face;
 mod user;
+mod vision_ports;
 
 use std::sync::Arc;
 
@@ -69,6 +72,7 @@ pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use embedding::{
     EmbeddingFilter, EmbeddingRepo, SqlxEmbeddingRepo, StillEmbedding, ThumbnailCursor,
 };
+pub use export_job::{ExportHolder, ExportJobRepo, SqlxExportJobRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use face_sighting::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
@@ -86,6 +90,7 @@ pub use review::{
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
 pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
+pub use setup_token::{Setup, SetupTokenRepo, SqlxSetupTokenRepo};
 pub use still::{SqlxStillRepo, StillFilter, StillRepo};
 pub use store_identity::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
@@ -200,7 +205,11 @@ pub struct Repositories {
     pub reviews: Arc<dyn ReviewRepo>,
     /// Footage nothing may delete (adr/0066).
     pub holds: Arc<dyn HoldRepo>,
+    /// The export jobs of servers sharing the database (adr/0088).
+    pub export_jobs: Arc<dyn ExportJobRepo>,
     pub users: Arc<dyn UserRepo>,
+    /// The first-run setup tokens (adr/0088).
+    pub setup_tokens: Arc<dyn SetupTokenRepo>,
     pub grants: Arc<dyn GrantRepo>,
     pub sessions: Arc<dyn SessionRepo>,
     pub api_tokens: Arc<dyn ApiTokenRepo>,
@@ -261,7 +270,9 @@ impl Repositories {
             journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
             reviews: Arc::new(SqlxReviewRepo::new(pool.clone())),
             holds: Arc::new(SqlxHoldRepo::new(pool.clone())),
+            export_jobs: Arc::new(SqlxExportJobRepo::new(pool.clone())),
             users: Arc::new(SqlxUserRepo::new(pool.clone())),
+            setup_tokens: Arc::new(SqlxSetupTokenRepo::new(pool.clone()).as_replica(replica)),
             grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
             sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),
             api_tokens: Arc::new(SqlxApiTokenRepo::new(pool.clone())),
@@ -285,108 +296,5 @@ impl Repositories {
 impl std::fmt::Debug for Repositories {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Repositories").finish_non_exhaustive()
-    }
-}
-
-// The vision subsystem's ports (adr/0077): the bundle is
-// the adapter the composition root hands `falcon-vision`, so analysis never
-// depends on this crate. Each method forwards to the one repository that
-// owns the row.
-#[async_trait::async_trait]
-impl falcon_core::DetectionSink for Repositories {
-    async fn insert_detection(
-        &self,
-        row: &falcon_core::DetectionEventRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.detections
-            .insert(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn record_face_match(
-        &self,
-        row: &falcon_core::FaceMatchRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.faces
-            .record_match(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn record_face_sighting(
-        &self,
-        row: &falcon_core::FaceSightingRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.face_sightings
-            .record(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn insert_sound_event(
-        &self,
-        row: &falcon_core::AudioEventRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.audio
-            .insert(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn record_activity(
-        &self,
-        row: &falcon_core::ActivityBucketRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.activity
-            .upsert(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-}
-
-#[async_trait::async_trait]
-impl falcon_core::ReviewSink for Repositories {
-    async fn upsert_review_item(
-        &self,
-        row: &falcon_core::ReviewItemRow,
-    ) -> Result<(), falcon_core::PortError> {
-        self.reviews
-            .upsert(row)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn close_open_review_items(
-        &self,
-        camera_id: Option<falcon_core::CameraId>,
-        keep: Option<falcon_core::ReviewItemId>,
-    ) -> Result<u64, falcon_core::PortError> {
-        self.reviews
-            .close_open(camera_id, keep)
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-}
-
-#[async_trait::async_trait]
-impl falcon_core::FaceGallery for Repositories {
-    async fn list_enrollments(
-        &self,
-    ) -> Result<Vec<falcon_core::FaceEnrollment>, falcon_core::PortError> {
-        self.faces
-            .list_enrollments()
-            .await
-            .map_err(falcon_core::PortError::new)
-    }
-
-    async fn get_identity(
-        &self,
-        id: falcon_core::FaceIdentityId,
-    ) -> Result<Option<falcon_core::FaceIdentity>, falcon_core::PortError> {
-        self.faces
-            .get_identity(id)
-            .await
-            .map_err(falcon_core::PortError::new)
     }
 }

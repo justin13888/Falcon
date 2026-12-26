@@ -1,0 +1,72 @@
+amends "Adr.pkl"
+
+id = 88
+title = "Any server answers for measurements, exports and first-run setup"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "Record 75 lets any server on one PostgreSQL database answer the API, but left three answers to one process: a camera's measurements, export jobs and the first-run setup token (#135)."
+  "Behind a load balancer without affinity, a measurement was missing, an export job was a 404 and a setup token was refused, depending on the server picked."
+  "The setup token makes an admin of whoever holds it. The measurements change every second. An export's file exists only as a layout in the memory of the server that scanned the footage."
+}
+decision {
+  "This record adds to records 39, 42, 67 and 75, whose other decisions stand. An export job still runs on the server asked for it; the others can now answer for it."
+  "While no account exists each server that starts logs a setup token of its own, and stores only its SHA-256. Every server takes any of them. No token is sent between servers."
+  "The first admin is created in one transaction that locks out every other way of creating an account and voids all tokens, so of racing setups one succeeds and the rest get 409."
+  "A server that is alone voids its earlier token when it starts. In a cluster a gone server's token stays good until setup is done, or until a server starts more than a day after it was issued."
+  "The camera-health API asks each server that records a listed camera, with the caller's own credentials, and takes its cameras' entries from it. Nothing is stored: a value is as old as the request."
+  "A recorder that has not answered within 3 s leaves its cameras without measurements, as does one whose lease ended. No earlier value is shown in their place."
+  "In a cluster each export job is a row in `export_jobs`, and every server, its holder included, answers for jobs from the rows. The holder writes them once a second while one of its jobs is unfinished, and at once when one ends."
+  "When the server holding a job is gone by its lease, the job has failed with a reason that says to ask again, a finished one included, and is kept for the usual hour. It is not run again by itself."
+  "A download goes to the job's holder as a live view does: the caller's own credentials, never sent on twice, and 503 with `Retry-After` when the holder does not answer."
+  "The row decides on every server, the holder included: a file is handed out only while its row says ready, whatever the holder still has in memory. While the rows cannot be read, the answer about a job or its file is a 503."
+  "A job the database did not confirm is refused with a 503 that says to try again, on a server alone too."
+  "Nothing of a refused job is kept: its place and hold go at once, its row, if stored, as soon as the database answers. A hold that cannot be released lapses within 10 minutes (record 66)."
+  "Deleting a job deletes its row, on any server. The holder stops an unfinished one within a second."
+  "The holder drops a finished job that was deleted, or failed as lost, when it next compares its finished jobs with the rows: one query, within a second while a job of its own is unfinished and within a minute otherwise. That frees the memory and the place among the 16 kept."
+  "Limits stay each server's own: 4 jobs waiting, 1 running, 16 finished kept. They bound that server's work and memory. Who may see a job and when it expires are the same everywhere."
+  "A server alone on SQLite keeps its jobs in memory as before. It writes one setup-token row at a start with no account, and nothing else."
+}
+consequences {
+  "Until a dead server's lease ends, 15 s by default, its jobs read as they last were and a download from it is a 503. After that they have failed."
+  "A server cut off from the database for longer than its lease loses its jobs, even though it still runs."
+  "Progress of a job may be a second old. The state never goes back from one server to the next, since all read the same row."
+  "On PostgreSQL an export job outlives a restart as a failed one, where it used to be a 404."
+  "One slow or dead recorder delays the camera-health answer by up to 3 s until its lease ends."
+  "A download needs `cluster.advertise_host`, as live view does. Without it the answer is a 503 that says so."
+  "Somebody who can read the database learns no setup token from it."
+}
+alternatives {
+  new {
+    option = "Derive one setup token from the master key"
+    rejectedBecause =
+      "It would be the same on every start for as long as the key lives, so an old log would open any later empty database, and it needs a master key, which is optional."
+  }
+  new {
+    option = "Share one setup token through the database, sealed"
+    rejectedBecause =
+      "Every server would have to be able to read it to log it, which puts a usable credential in the database for no gain: accepting any server's token works as well."
+  }
+  new {
+    option = "Store the measurements every few seconds"
+    rejectedBecause =
+      "It writes a row per camera all day for a page seldom open, shows values several seconds old, and needs a rule to tell a dead server's last values from current ones."
+  }
+  new {
+    option = "Ask every server for its export jobs"
+    rejectedBecause =
+      "It writes nothing, but the jobs of a server that is gone would be 404s, not failures, and every list would wait for the slowest server."
+  }
+  new {
+    option = "Run a dead server's jobs again on another"
+    rejectedBecause =
+      "A scan that brought one server down would go on to the next, and the footage may no longer be held. Asking again is one click."
+  }
+  new {
+    option = "Store finished exports in the object store"
+    rejectedBecause =
+      "It would write up to six hours of footage again for a file fetched once, and need its own encryption, quota and deletion."
+  }
+}
+issues { 42; 46; 135 }
+tags { "ha"; "api"; "database" }

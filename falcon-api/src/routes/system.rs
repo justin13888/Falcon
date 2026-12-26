@@ -88,9 +88,11 @@ pub(crate) async fn system_health(
 /// Lists what each camera the caller may see is doing right now, ordered by
 /// name.
 ///
-/// Measurements are this server's, in memory, and start again when it does
-/// or when a camera's settings change: `measured_since` says when. A camera
-/// this server is not running has none.
+/// Measurements are taken as they are asked for, from the memory of the
+/// server recording the camera, and start again when it does or when a
+/// camera's settings change: `measured_since` says when. A camera nobody
+/// records has none, nor has one whose server does not answer within 3
+/// seconds.
 #[kynos::get("/system/camera-health")]
 pub(crate) async fn camera_health(
     caller: Scoped<Caller, View>,

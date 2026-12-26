@@ -26,6 +26,36 @@ macro_rules! columns {
     };
 }
 
+/// Insert `$user` through `$executor`, of either backend: the result, with a
+/// taken name as `Conflict`.
+macro_rules! insert_user {
+    ($executor:expr, $user:expr) => {
+        sqlx::query($crate::repositories::user::INSERT)
+            .bind($user.id.to_string())
+            .bind(&$user.username)
+            .bind($user.display_name.as_deref())
+            .bind($user.password_hash.as_deref())
+            .bind($user.role.as_str())
+            .bind($user.all_cameras)
+            .bind($user.disabled)
+            .bind($user.oidc.as_ref().map(|o| o.issuer.as_str()))
+            .bind($user.oidc.as_ref().map(|o| o.subject.as_str()))
+            .bind($crate::time::SqlTimestamp($user.created_at))
+            .bind($crate::time::SqlTimestamp($user.updated_at))
+            .execute($executor)
+            .await
+            .map_err(|e| $crate::error::DbError::from_sqlx("user", &$user.username, e))
+    };
+}
+pub(super) use insert_user;
+
+/// What [`insert_user!`] runs.
+pub(super) const INSERT: &str = concat!(
+    "INSERT INTO users (",
+    columns!(),
+    ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+);
+
 /// The `SET` list of a column-scoped update and the parameters it binds:
 /// `$1` whether to set `display_name`, `$2` its value, `$3` to `$6` the
 /// new `password_hash`, `role`, `all_cameras` and `disabled` or NULL to
@@ -135,27 +165,7 @@ impl SqlxUserRepo {
 impl UserRepo for SqlxUserRepo {
     #[instrument(skip(self, user), fields(user_id = %user.id))]
     async fn create(&self, user: &User) -> Result<(), DbError> {
-        let sql = concat!(
-            "INSERT INTO users (",
-            columns!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
-        );
-        on_pool!(self.pool, |p| sqlx::query(sql)
-            .bind(user.id.to_string())
-            .bind(&user.username)
-            .bind(user.display_name.as_deref())
-            .bind(user.password_hash.as_deref())
-            .bind(user.role.as_str())
-            .bind(user.all_cameras)
-            .bind(user.disabled)
-            .bind(user.oidc.as_ref().map(|o| o.issuer.as_str()))
-            .bind(user.oidc.as_ref().map(|o| o.subject.as_str()))
-            .bind(SqlTimestamp(user.created_at))
-            .bind(SqlTimestamp(user.updated_at))
-            .execute(p)
-            .await
-            .map_err(|e| DbError::from_sqlx("user", &user.username, e))?
-            .rows_affected());
+        on_pool!(self.pool, |p| insert_user!(p, user)?.rows_affected());
         Ok(())
     }
 

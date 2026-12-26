@@ -255,8 +255,8 @@ pub struct ApiContext {
     /// Cancelled at shutdown; ends every open event stream so the host's
     /// graceful drain is not held open by a connection that never finishes.
     pub shutdown: CancellationToken,
-    /// Resolves credentials, and holds the login limiter and the first-run
-    /// setup token (adr/0005).
+    /// Resolves credentials, issues the first-run setup token and holds the
+    /// login limiter (adr/0005).
     pub auth: Authn,
 }
 

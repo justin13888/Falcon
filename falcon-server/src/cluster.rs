@@ -27,6 +27,7 @@ use url::Url;
 
 pub(crate) use share::{Owner, Share};
 
+pub(crate) mod exports;
 pub(crate) mod relay;
 mod share;
 
@@ -116,6 +117,11 @@ impl Cluster {
 
     pub(crate) fn is_shared(&self) -> bool {
         self.member.is_some()
+    }
+
+    /// The id the other servers know this one by; `None` when it is alone.
+    pub(crate) fn me(&self) -> Option<ReplicaId> {
+        self.member.as_ref().map(|member| member.me)
     }
 
     pub(crate) fn share(&self) -> watch::Ref<'_, Share> {

@@ -133,6 +133,9 @@ pub enum ExportError {
     /// As many inline clips as may be are being scanned.
     #[error("too many clips are being prepared")]
     Busy,
+    /// This server cannot answer for a job yet (adr/0088).
+    #[error("this server takes no exports at the moment")]
+    Unavailable,
     /// The range reaches footage only the server recording it can read yet
     /// (adr/0075).
     #[error(
@@ -140,12 +143,18 @@ pub enum ExportError {
          try again in a minute"
     )]
     StillRecording,
+    /// The database a job is kept in did not answer. Nothing of the job is
+    /// kept; asking again may work.
+    #[error("the export jobs are out of reach: {0}")]
+    OutOfReach(#[source] PortError),
     /// Reading or remuxing the footage failed.
     #[error(transparent)]
     Failed(#[from] PortError),
 }
 
-/// Produces clips and runs export jobs.
+/// Produces clips and runs export jobs. Of several servers sharing a
+/// database, each runs the jobs submitted to it and answers for all of them
+/// (adr/0088).
 #[async_trait]
 pub trait ClipExporter: Send + Sync + 'static {
     /// Scan `range` now and return its clip, or reuse a recent scan of the
@@ -166,7 +175,10 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// # Errors
     ///
     /// [`ExportError::QueueFull`] when the queue holds as many jobs as it
-    /// may; [`ExportError::NoFootage`] when the camera does not exist.
+    /// may; [`ExportError::NoFootage`] when the camera does not exist;
+    /// [`ExportError::Unavailable`] when the other servers do not know this
+    /// one to be running; [`ExportError::OutOfReach`] when the database did
+    /// not confirm the job. A refused job leaves nothing behind.
     async fn submit(
         &self,
         owner: String,
@@ -175,17 +187,31 @@ pub trait ClipExporter: Send + Sync + 'static {
     ) -> Result<ExportJob, ExportError>;
 
     /// One job, unless it never existed or has expired.
-    fn job(&self, id: ExportId) -> Option<ExportJob>;
+    ///
+    /// # Errors
+    ///
+    /// The shared jobs could not be read.
+    async fn job(&self, id: ExportId) -> Result<Option<ExportJob>, PortError>;
 
     /// Every job still known, oldest first.
-    fn jobs(&self) -> Vec<ExportJob>;
+    ///
+    /// # Errors
+    ///
+    /// The shared jobs could not be read.
+    async fn jobs(&self) -> Result<Vec<ExportJob>, PortError>;
 
-    /// A ready job's clip.
+    /// The clip this server made for a job and still has. Whether it may be
+    /// handed out is for [`job`](Self::job) to say: only while that is
+    /// [`ExportState::Ready`].
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>>;
 
     /// Forget a job, cancelling it if it has not finished. Returns the job
     /// as it was.
-    async fn remove(&self, id: ExportId) -> Option<ExportJob>;
+    ///
+    /// # Errors
+    ///
+    /// The shared jobs could not be written.
+    async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError>;
 }
 
 #[cfg(test)]

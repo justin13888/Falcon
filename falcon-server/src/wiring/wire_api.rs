@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 
 use crate::camera_registry::CameraRegistry;
 use crate::cluster::Cluster;
+use crate::cluster::exports::SharedExports;
 use crate::cluster::relay::{Relay, relay_to_owner};
 
 pub(super) use access::{announce_setup, authenticator, resolve_public_origin};
@@ -35,12 +36,14 @@ use listen::request_tracing;
 pub(super) use listen::{RouterSlot, serve, spawn_ops_listener};
 
 /// The clip exporter, with its job worker supervised (adr/0042). The worker
-/// stops when shutdown begins, abandoning a job in progress.
+/// stops when shutdown begins, abandoning a job in progress. One of several
+/// servers also tells the others of its jobs (adr/0088).
 pub(super) fn spawn_export_queue(
     media: &Arc<ChunkStore>,
     repos: &Repositories,
+    cluster: &Cluster,
     shutdown: &GracefulShutdown,
-) -> (Arc<ExportQueue>, JoinHandle<()>) {
+) -> (Arc<dyn ClipExporter>, Vec<JoinHandle<()>>) {
     let exporter = Exporter::new(
         media.clone(),
         repos.chunks.clone(),
@@ -48,11 +51,19 @@ pub(super) fn spawn_export_queue(
         repos.recordings.clone(),
     );
     let queue = ExportQueue::new(exporter, repos.holds.clone(), QueueLimits::default());
-    let handle = spawn_supervised("export-queue", shutdown.clone(), {
+    let worker = spawn_supervised("export-queue", shutdown.clone(), {
         let (queue, cancel) = (queue.clone(), shutdown.child_token());
         move || queue.clone().run(cancel.clone().cancelled_owned())
     });
-    (queue, handle)
+    let Some(me) = cluster.me() else {
+        return (queue, vec![worker]);
+    };
+    let shared = SharedExports::new(queue, repos.export_jobs.clone(), me);
+    let teller = spawn_supervised("export-jobs", shutdown.clone(), {
+        let (shared, cancel) = (shared.clone(), shutdown.child_token());
+        move || shared.clone().run(cancel.clone())
+    });
+    (shared, vec![worker, teller])
 }
 
 /// What the router is built over: the process's lasting handles and the
@@ -155,6 +166,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         shutdown,
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
+    let export_jobs = repos.export_jobs.clone();
     // Readiness over the live dependency handles: the pool via the
     // repositories, object storage, the stores' identity, and camera
     // ownership; never the disk (adr/0076). Built before `repos` is moved into the API context.
@@ -235,7 +247,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
     // proved the entries parse, so a failure here is a bug. Inside the
     // client's resolution, which it passes on.
     let router = if cluster.is_shared() {
-        let relay = Relay::new(cluster.clone())
+        let relay = Relay::new(cluster.clone(), export_jobs)
             .map_err(|e| eyre::eyre!("the client for the other servers: {e}"))?;
         router.layer(axum::middleware::from_fn_with_state(relay, relay_to_owner))
     } else {

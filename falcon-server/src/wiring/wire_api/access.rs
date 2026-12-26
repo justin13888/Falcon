@@ -101,6 +101,8 @@ pub(in crate::wiring) async fn announce_setup(authn: &Authn) {
              one-time token, or run `falcon admin create`"
         ),
         Ok(None) => {}
-        Err(e) => warn!(error = %e, "could not count accounts; first-run setup is closed"),
+        Err(e) => {
+            warn!(error = %e, "could not issue a setup token; create the first admin with `falcon admin create`")
+        }
     }
 }

@@ -701,6 +701,25 @@ async fn finished_jobs_expire_and_are_bounded() {
     assert!(bounded.download(new.id).is_some());
 }
 
+/// Issue #135: a finished job that is removed leaves its place to an older
+/// one, even when the place was needed just before.
+#[tokio::test]
+async fn removing_a_finished_job_keeps_an_older_one() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = rig.queue(QueueLimits {
+        retained: 1,
+        ..QueueLimits::default()
+    });
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        let job = queue.submit("user:a".into(), rig.range(0, 60), None);
+        jobs.push(job.await.unwrap().id);
+        queue.run_next().await;
+    }
+    assert_eq!(queue.remove(jobs[1]).await.unwrap().id, jobs[1]);
+    assert!(queue.download(jobs[0]).is_some());
+}
+
 #[tokio::test]
 async fn a_cancelled_scan_stops_without_a_clip() {
     let rig = rig(&two_recordings(), 2).await;
@@ -755,6 +774,7 @@ async fn a_job_whose_hold_cannot_be_written_is_refused() {
             key: "export".into(),
         })
     });
+    holds.expect_release_export().returning(|_| Ok(()));
     let queue = ExportQueue::new(
         rig.exporter.clone(),
         Arc::new(holds),
@@ -764,6 +784,72 @@ async fn a_job_whose_hold_cannot_be_written_is_refused() {
         queue.submit("user:a".into(), rig.range(3, 5), None).await,
         Err(ExportError::Failed(_))
     ));
+    assert!(queue.jobs().is_empty());
+}
+
+/// Issue #135: a hold the database did not confirm refuses its job as one to
+/// ask for again, and is let go of, as it may have been stored.
+#[tokio::test]
+async fn a_hold_that_was_not_confirmed_is_let_go_of() {
+    let rig = rig(&two_recordings(), 1).await;
+    let closed = Pool::connect_in_memory_for_tests().await.unwrap();
+    closed.shutdown(false).await;
+    let lost = SqlxHoldRepo::new(closed);
+    let export = falcon_core::ExportId::new();
+    let error = lost.release_export(export).await.unwrap_err();
+    let error = parking_lot::Mutex::new(Some(error));
+    let held = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let mut holds = falcon_db::MockHoldRepo::new();
+    let taken = held.clone();
+    holds.expect_hold_export().returning(move |id, _, _, _| {
+        taken.lock().push(id);
+        Err(error.lock().take().unwrap())
+    });
+    let released = held.clone();
+    holds.expect_release_export().returning(move |id| {
+        released.lock().retain(|held| *held != id);
+        Ok(())
+    });
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let refused = queue.submit("user:a".into(), rig.range(3, 5), None).await;
+    let refused = refused.unwrap_err();
+    assert!(matches!(refused, ExportError::OutOfReach(_)), "{refused:?}");
+    assert!(queue.jobs().is_empty());
+    assert!(held.lock().is_empty());
+}
+
+/// Issue #135: a hold that cannot be released, which then lapses, changes
+/// neither why a job is refused nor that a deleted one is gone.
+#[tokio::test]
+async fn a_failed_release_changes_no_answer() {
+    let rig = rig(&two_recordings(), 1).await;
+    let conflict = || falcon_db::DbError::Conflict {
+        entity: "hold",
+        key: "export".into(),
+    };
+    let mut holds = falcon_db::MockHoldRepo::new();
+    let mut taken = 0;
+    holds.expect_hold_export().returning(move |_, _, _, _| {
+        taken += 1;
+        if taken == 1 { Ok(()) } else { Err(conflict()) }
+    });
+    holds
+        .expect_release_export()
+        .times(2)
+        .returning(move |_| Err(conflict()));
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let submit = || queue.submit("user:a".into(), rig.range(3, 5), None);
+    let job = submit().await.unwrap();
+    assert!(matches!(submit().await, Err(ExportError::Failed(_))));
+    assert_eq!(queue.remove(job.id).await, Some(job));
     assert!(queue.jobs().is_empty());
 }
 

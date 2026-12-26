@@ -43,9 +43,9 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
         .unwrap();
     let (journal_feed, journal) =
         wire_api::spawn_event_journal(&infra.bus, &infra.repos, &shutdown);
-    let (exports, export_worker) =
-        wire_api::spawn_export_queue(&infra.media, &infra.repos, &shutdown);
-    let exports: Arc<dyn ClipExporter> = exports;
+    let cluster = crate::cluster::Cluster::alone();
+    let (exports, export_workers) =
+        wire_api::spawn_export_queue(&infra.media, &infra.repos, &cluster, &shutdown);
     let wire_alerts::Alerts {
         engine,
         handles: alert_workers,
@@ -76,7 +76,7 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
         disk_monitor: &None,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,
-        cluster: &crate::cluster::Cluster::alone(),
+        cluster: &cluster,
         reloads: &reloads,
         shutdown: &shutdown,
     };
@@ -84,7 +84,8 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
     test(&lasting).await;
 
     shutdown.trigger();
-    let mut workers = vec![journal, export_worker];
+    let mut workers = vec![journal];
+    workers.extend(export_workers);
     workers.extend(alert_workers);
     assert_eq!(
         await_with_timeout(workers, Duration::from_secs(10)).await,

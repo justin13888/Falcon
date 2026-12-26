@@ -6268,7 +6268,7 @@
     },
     "/api/cameras/{camera_id}/exports": {
       "post": {
-        "summary": "Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503.",
+        "summary": "Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue, or a database that does not answer, is a 503, and no job is kept. The server asked runs the job; where several share a database, any of them answers for it, and it fails when its server is gone.",
         "operationId": "create_export",
         "parameters": [
           {
@@ -7464,7 +7464,7 @@
     },
     "/api/exports/{export_id}/download": {
       "get": {
-        "summary": "Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready is a 409.",
+        "summary": "Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready, or failed, is a 409. Where several servers share a database the file comes from the one that ran the job, and is a 503 while that one, or the database, does not answer.",
         "operationId": "download_export",
         "parameters": [
           {
@@ -16429,7 +16429,7 @@
         }
       },
       "post": {
-        "summary": "Creates the first admin with the one-time token the server logged at startup. Closed (409) once any account exists, including one `falcon admin create` made.",
+        "summary": "Creates the first admin with the one-time token the server logged at startup; where several share a database, any of theirs. Closed (409) once any account exists, including one `falcon admin create` made.",
         "operationId": "setup",
         "requestBody": {
           "content": {
@@ -27276,7 +27276,7 @@
     "/api/system/camera-health": {
       "get": {
         "summary": "Lists what each camera the caller may see is doing right now, ordered by name.",
-        "description": "Measurements are this server's, in memory, and start again when it does\nor when a camera's settings change: `measured_since` says when. A camera\nthis server is not running has none.",
+        "description": "Measurements are taken as they are asked for, from the memory of the\nserver recording the camera, and start again when it does or when a\ncamera's settings change: `measured_since` says when. A camera nobody\nrecords has none, nor has one whose server does not answer within 3\nseconds.",
         "operationId": "camera_health",
         "parameters": [
           {
