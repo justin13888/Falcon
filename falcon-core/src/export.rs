@@ -143,6 +143,10 @@ pub enum ExportError {
          try again in a minute"
     )]
     StillRecording,
+    /// The database a job is kept in did not answer. Nothing of the job is
+    /// kept; asking again may work.
+    #[error("the export jobs are out of reach: {0}")]
+    OutOfReach(#[source] PortError),
     /// Reading or remuxing the footage failed.
     #[error(transparent)]
     Failed(#[from] PortError),
@@ -173,7 +177,8 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// [`ExportError::QueueFull`] when the queue holds as many jobs as it
     /// may; [`ExportError::NoFootage`] when the camera does not exist;
     /// [`ExportError::Unavailable`] when the other servers do not know this
-    /// one to be running.
+    /// one to be running; [`ExportError::OutOfReach`] when the database did
+    /// not confirm the job. A refused job leaves nothing behind.
     async fn submit(
         &self,
         owner: String,

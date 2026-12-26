@@ -60,7 +60,7 @@ pub struct FakeExports {
     jobs: Mutex<BTreeMap<ExportId, ExportJob>>,
     /// Jobs that may be queued at once.
     pub capacity: usize,
-    /// Why every inline clip is refused, if it is.
+    /// Why every inline clip and job is refused, if it is.
     refusal: Mutex<Option<fn() -> ExportError>>,
     /// Whether the jobs cannot be read or written.
     out_of_reach: AtomicBool,
@@ -79,7 +79,7 @@ impl Default for FakeExports {
 }
 
 impl FakeExports {
-    /// Refuse every inline clip from now on, for `why`.
+    /// Refuse every inline clip and job from now on, for `why`.
     pub fn refuse(&self, why: fn() -> ExportError) {
         *self.refusal.lock() = Some(why);
     }
@@ -155,7 +155,10 @@ impl ClipExporter for FakeExports {
         range: ClipRange,
         timelapse: Option<Timelapse>,
     ) -> Result<ExportJob, ExportError> {
-        self.reach().map_err(ExportError::Failed)?;
+        if let Some(why) = *self.refusal.lock() {
+            return Err(why());
+        }
+        self.reach().map_err(ExportError::OutOfReach)?;
         let mut jobs = self.jobs.lock();
         let queued = jobs
             .values()

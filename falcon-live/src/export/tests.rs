@@ -774,6 +774,7 @@ async fn a_job_whose_hold_cannot_be_written_is_refused() {
             key: "export".into(),
         })
     });
+    holds.expect_release_export().returning(|_| Ok(()));
     let queue = ExportQueue::new(
         rig.exporter.clone(),
         Arc::new(holds),
@@ -816,7 +817,7 @@ async fn a_hold_that_was_not_confirmed_is_let_go_of() {
     );
     let refused = queue.submit("user:a".into(), rig.range(3, 5), None).await;
     let refused = refused.unwrap_err();
-    assert!(!matches!(refused, ExportError::Failed(_)), "{refused:?}");
+    assert!(matches!(refused, ExportError::OutOfReach(_)), "{refused:?}");
     assert!(queue.jobs().is_empty());
     assert!(held.lock().is_empty());
 }

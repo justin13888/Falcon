@@ -290,7 +290,7 @@ async fn a_job_whose_row_was_not_confirmed_leaves_nothing() {
         jobs.fail("insert", stored);
         jobs.fail("delete", false);
         let refused = server.submit(camera).await.unwrap_err();
-        assert!(!matches!(refused, ExportError::Failed(_)), "{refused:?}");
+        assert!(matches!(refused, ExportError::OutOfReach(_)), "{refused:?}");
         assert!(server.exports.queue.jobs().is_empty());
         assert!(held.lock().is_empty());
 

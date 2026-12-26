@@ -345,13 +345,15 @@ impl ClipExporter for ExportQueue {
         }
         // Held before it is queued, so the footage stays from here on.
         let id = ExportId::new();
-        self.holds
-            .hold_export(id, range, &owner, lease_end())
-            .await
-            .map_err(|e| match e {
-                DbError::NotFound { .. } => ExportError::NoFootage,
-                e => ExportError::Failed(PortError::new(e)),
-            })?;
+        match self.holds.hold_export(id, range, &owner, lease_end()).await {
+            Ok(()) => {}
+            Err(DbError::NotFound { .. }) => return Err(ExportError::NoFootage),
+            Err(e) => {
+                // It may have been stored all the same.
+                self.release_hold(id).await;
+                return Err(e.into());
+            }
+        }
         let queued = self.enqueue(id, owner, range, timelapse);
         if queued.is_none() {
             self.release_hold(id).await;

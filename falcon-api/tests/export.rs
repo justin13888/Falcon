@@ -306,6 +306,25 @@ async fn jobs_out_of_reach_are_unavailable_on_every_route() {
     }
 }
 
+/// A fault is told from a database to wait for, and says nothing of itself.
+#[tokio::test]
+async fn a_fault_in_taking_a_job_is_internal() {
+    let (h, camera) = with_footage().await;
+    h.exports.refuse(|| {
+        let cause = std::io::Error::other("secret-path");
+        ExportError::Failed(falcon_core::PortError::new(cause))
+    });
+    let res = h
+        .client
+        .post(&format!("/api/cameras/{camera}/exports"))
+        .bearer(VIEWER)
+        .json(&json!({ "from": FROM, "to": TEN_MIN }))
+        .send()
+        .await;
+    res.assert_problem(500, &format!("{PROBLEM_BASE}internal"));
+    assert_eq!(res.problem().detail.unwrap(), "internal error");
+}
+
 #[tokio::test]
 async fn an_export_is_at_most_six_hours() {
     let (h, camera) = with_footage().await;

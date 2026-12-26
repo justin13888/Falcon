@@ -40,7 +40,8 @@ pub(crate) struct SharedExports {
     queue: Arc<ExportQueue>,
     jobs: Arc<dyn ExportJobRepo>,
     me: ReplicaId,
-    /// This server's jobs, as their rows have them. Held while a job is
+    /// This server's jobs, as their rows have them, and those refused whose
+    /// row may exist. Held while a job is
     /// queued and stored, so [`Self::tell`] never sees one without the
     /// other.
     told: Mutex<BTreeMap<ExportId, ExportJob>>,
@@ -108,7 +109,8 @@ impl SharedExports {
                 told.remove(id);
             }
         }
-        // The queue forgot these: they expired, or it keeps no more.
+        // The queue forgot these: they expired, it keeps no more, or their
+        // row was not confirmed.
         let forgotten: Vec<ExportId> = told
             .keys()
             .filter(|id| !jobs.contains_key(id))
@@ -177,8 +179,13 @@ impl ClipExporter for SharedExports {
                 self.queue.remove(job.id).await;
                 Err(ExportError::Unavailable)
             }
-            // It may be stored all the same: `tell` drops both.
-            Err(e) => Err(ExportError::Failed(PortError::new(e))),
+            Err(e) => {
+                // It may be stored all the same. Told of and not queued, its
+                // row is one `tell` deletes, however often that takes.
+                told.insert(job.id, job.clone());
+                self.queue.remove(job.id).await;
+                Err(e.into())
+            }
         }
     }
 

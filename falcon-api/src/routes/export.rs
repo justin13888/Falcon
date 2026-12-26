@@ -146,6 +146,7 @@ fn export_error(e: ExportError) -> ApiError {
         // A server sharing its database asks the recorder instead on this
         // status (adr/0075).
         e @ ExportError::StillRecording => ApiError::Unavailable(e.to_string()),
+        ExportError::OutOfReach(e) => jobs_error(&e),
         ExportError::Failed(e) => ApiError::internal("clip export", &e),
     }
 }
@@ -156,8 +157,9 @@ fn origin(api: &ApiContext) -> &str {
 }
 
 /// Queues an export of a camera's footage over `[from, to)`, up to 6
-/// hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue
-/// answers 503. The server asked runs the job; where several share a
+/// hours, or a timelapse of it. Poll the job until it is ready, then
+/// download it. A full queue, or a database that does not answer, is a 503,
+/// and no job is kept. The server asked runs the job; where several share a
 /// database, any of them answers for it, and it fails when its server is
 /// gone.
 #[kynos::post("/cameras/{camera_id}/exports")]
@@ -189,7 +191,7 @@ pub(crate) async fn create_export(
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
 }
 
-/// The jobs, which servers sharing a database keep there, are out of reach
+/// The jobs, or what is kept of one in the database, are out of reach
 /// (adr/0088). The cause is logged and withheld.
 fn jobs_error(e: &PortError) -> ApiError {
     tracing::error!(error = %e, "the export jobs are out of reach");

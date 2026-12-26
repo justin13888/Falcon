@@ -241,7 +241,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503. The server asked runs the job; where several share a database, any of them answers for it, and it fails when its server is gone. */
+        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue, or a database that does not answer, is a 503, and no job is kept. The server asked runs the job; where several share a database, any of them answers for it, and it fails when its server is gone. */
         post: operations["create_export"];
         delete?: never;
         options?: never;
