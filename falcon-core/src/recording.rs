@@ -1,7 +1,7 @@
 //! A camera's recording settings (adr/0066): its mode, weekly schedule
-//! windows and retention tiers. The recorder writes every frame whatever
-//! they say; retention reads them to decide which chunks to keep and for how
-//! long.
+//! windows and retention tiers. The recorder writes the same frames whatever
+//! they say: every one from a session's first keyframe on (adr/0090).
+//! Retention reads them to decide which chunks to keep and for how long.
 
 use std::fmt;
 

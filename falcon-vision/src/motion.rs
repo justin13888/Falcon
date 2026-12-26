@@ -2,7 +2,7 @@
 //!
 //! A camera in motion mode marks each chunk by whether anything is "happening"
 //! in the scene, and retention keeps or discards the chunk on that mark
-//! (adr/0066); the recorder writes every frame either way. [`LumaDeltaGate`]
+//! (adr/0066); the recorder writes the same frames either way. [`LumaDeltaGate`]
 //! is the production gate.
 
 mod compare;

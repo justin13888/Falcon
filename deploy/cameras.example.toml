@@ -148,10 +148,11 @@ trigger_cooldown = "30s"
 # Needs a camera with an ONVIF backchannel. Untested on real cameras.
 # talkback_enabled = false
 #
-# Recording mode, schedule and retention tiers (adr/0044). Every frame is
-# recorded; retention keeps it by mode: "continuous" keeps every chunk,
-# "motion" chunks with motion (plus pre/post-roll), "events" only chunks
-# overlapping a review item. Event footage is kept the longer of the two
+# Recording mode, schedule and retention tiers (adr/0066). Every frame
+# from a connection's first keyframe on is recorded (adr/0090); retention
+# keeps it by mode: "continuous" keeps every chunk, "motion" chunks with
+# motion (plus pre/post-roll), "events" only chunks overlapping a review
+# item. Event footage is kept the longer of the two
 # day windows; 0 days keeps forever; quota_bytes = 0 is no quota. Defaults
 # shown; an imported camera always gets these, and one added through the
 # API without them records continuously and keeps footage forever.
