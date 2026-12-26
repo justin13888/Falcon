@@ -96,8 +96,8 @@ impl Default for AuthSettings {
     }
 }
 
-/// Resolves credentials to principals, and owns the state sign-in needs:
-/// the login limiter and the first-run setup token.
+/// Resolves credentials to principals, issues the first-run setup token, and
+/// owns the login limiter.
 #[derive(Clone)]
 pub struct Authn(Arc<Inner>);
 
@@ -106,8 +106,6 @@ struct Inner {
     settings: AuthSettings,
     oidc: Option<Arc<dyn TokenVerifier>>,
     limiter: LoginLimiter,
-    /// The one-time setup token, while no account exists.
-    setup_token: tokio::sync::Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for Authn {
@@ -132,7 +130,6 @@ impl Authn {
             settings,
             oidc,
             limiter,
-            setup_token: tokio::sync::Mutex::new(None),
         }))
     }
 
@@ -146,24 +143,25 @@ impl Authn {
         &self.0.limiter
     }
 
-    /// When no account exists yet, mint and hold the one-time setup token
-    /// and return it for the operator to read; otherwise `None`.
+    /// When no account exists yet, issue a one-time setup token and return
+    /// it for the operator to read; otherwise `None`. Only its digest is
+    /// stored, and every server on the database takes it (adr/0088).
     ///
     /// # Errors
     ///
-    /// When the account store cannot be read.
+    /// When the account store cannot be read or written.
     pub async fn issue_setup_token(&self) -> Result<Option<String>, DbError> {
-        if !self.0.settings.enforced || self.0.repos.users.count().await? > 0 {
+        let repos = &self.0.repos;
+        if !self.0.settings.enforced {
+            return Ok(None);
+        }
+        if repos.users.count().await? > 0 {
+            repos.setup_tokens.clear().await?;
             return Ok(None);
         }
         let token = secret::generate_setup_token();
-        *self.0.setup_token.lock().await = Some(token.clone());
+        repos.setup_tokens.issue(&secret::digest(&token)).await?;
         Ok(Some(token))
-    }
-
-    /// The setup token slot; holding the guard serialises first-run setup.
-    pub(crate) async fn setup_slot(&self) -> tokio::sync::MutexGuard<'_, Option<String>> {
-        self.0.setup_token.lock().await
     }
 
     /// Resolve an `Authorization: Bearer` credential.

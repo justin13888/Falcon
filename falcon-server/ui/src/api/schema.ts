@@ -734,7 +734,7 @@ export interface paths {
         /** Whether first-run setup is still open: no account exists yet. */
         get: operations["setup_status"];
         put?: never;
-        /** Creates the first admin with the one-time token the server logged at startup. Closed (409) once any account exists, including one `falcon admin create` made. */
+        /** Creates the first admin with the one-time token the server logged at startup; where several share a database, any of theirs. Closed (409) once any account exists, including one `falcon admin create` made. */
         post: operations["setup"];
         delete?: never;
         options?: never;

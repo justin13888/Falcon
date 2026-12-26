@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use falcon_core::UserId;
-use falcon_db::{Role, SessionTransport, User};
+use falcon_db::{Role, SessionTransport, Setup as Redeemed, User};
 use jiff::Timestamp;
 use kynos::middleware::cookies::SetCookieHeaders;
 use kynos::prelude::*;
@@ -248,8 +248,8 @@ pub(crate) async fn setup_status(
 }
 
 /// Creates the first admin with the one-time token the server logged at
-/// startup. Closed (409) once any account exists, including one
-/// `falcon admin create` made.
+/// startup; where several share a database, any of theirs. Closed (409) once
+/// any account exists, including one `falcon admin create` made.
 #[kynos::post("/setup")]
 pub(crate) async fn setup(
     Inject(api): Inject<Arc<ApiContext>>,
@@ -265,23 +265,27 @@ pub(crate) async fn setup(
     guarded(&api.auth, &keys, create_first_admin(&api, body)).await
 }
 
+const BAD_SETUP_TOKEN: &str = "invalid setup token";
+
+fn setup_complete() -> SignInError {
+    ApiError::Conflict("setup is complete: an account exists".into()).into()
+}
+
 async fn create_first_admin(
     api: &ApiContext,
     body: Setup,
 ) -> Result<Created<Json<Account>>, SignInError> {
-    // Held to the end, so two setups cannot both see no account.
-    let mut slot = api.auth.setup_slot().await;
     if api.repositories.users.count().await? > 0 {
-        return Err(ApiError::Conflict("setup is complete: an account exists".into()).into());
+        return Err(setup_complete());
     }
-    let Some(expected) = slot.as_deref() else {
+    if !api.auth.settings().enforced {
         return Err(ApiError::Conflict("setup is not open on this server".into()).into());
-    };
-    // Compared as digests: equal-length, and timing reveals nothing about
-    // the token itself.
-    if secret_digest(body.setup_token.trim()) != secret_digest(expected) {
+    }
+    // Known by its digest alone, so timing reveals nothing about a token.
+    let token = secret_digest(body.setup_token.trim());
+    if !api.repositories.setup_tokens.is_issued(&token).await? {
         write_audit(api, "anonymous".into(), "setup.failed", "user", None, None).await;
-        return Err(SignInError::InvalidCredentials("invalid setup token"));
+        return Err(SignInError::InvalidCredentials(BAD_SETUP_TOKEN));
     }
     let username =
         normalize_username(&body.username).map_err(|m| ApiError::BadRequest(m.into()))?;
@@ -302,8 +306,15 @@ async fn create_first_admin(
         created_at: now,
         updated_at: now,
     };
-    api.repositories.users.create(&user).await?;
-    *slot = None;
+    // Judged again as the account is created: another setup, on this server
+    // or another, may have come first.
+    match api.repositories.setup_tokens.redeem(&token, &user).await? {
+        Redeemed::Done => {}
+        Redeemed::AccountExists => return Err(setup_complete()),
+        Redeemed::UnknownToken => {
+            return Err(SignInError::InvalidCredentials(BAD_SETUP_TOKEN));
+        }
+    }
     let actor = Principal {
         user_id: Some(user.id),
         username: user.username.clone(),

@@ -16429,7 +16429,7 @@
         }
       },
       "post": {
-        "summary": "Creates the first admin with the one-time token the server logged at startup. Closed (409) once any account exists, including one `falcon admin create` made.",
+        "summary": "Creates the first admin with the one-time token the server logged at startup; where several share a database, any of theirs. Closed (409) once any account exists, including one `falcon admin create` made.",
         "operationId": "setup",
         "requestBody": {
           "content": {

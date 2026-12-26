@@ -905,6 +905,43 @@ async fn first_run_setup_creates_the_first_admin_once() {
     h.client.assert_conformance();
 }
 
+/// Issue #135: a second server on the same database takes the first one's
+/// setup token, and its own. Racing on them creates one admin, and both are
+/// void afterwards. Only their digests are stored.
+#[tokio::test]
+async fn servers_sharing_a_database_take_each_others_setup_token() {
+    let h = Harness::with(Options {
+        seed: false,
+        ..Options::default()
+    })
+    .await;
+    let replica = Some(falcon_core::ReplicaId::new());
+    let tokens = falcon_db::SqlxSetupTokenRepo::new(h.infra.pool.clone());
+    let mut repos = h.infra.repos.clone();
+    repos.setup_tokens = Arc::new(tokens.as_replica(replica));
+    let theirs = falcon_api::Authn::new(repos, AuthSettings::default(), None);
+    let ours = h.api.context().auth.issue_setup_token().await;
+    let ours = ours.unwrap().unwrap();
+    let theirs = theirs.issue_setup_token().await.unwrap().unwrap();
+    assert_ne!(ours, theirs);
+    let stored = &h.infra.repos.setup_tokens;
+    assert!(!stored.is_issued(&ours).await.unwrap());
+
+    let setup = async |token: &str, name: &str| {
+        let body = json!({ "setup_token": token, "username": name, "password": PASSWORD });
+        let status = h.client.post("/api/setup").json(&body).send().await;
+        u16::from(status.status())
+    };
+    // A bad name does not use the token up.
+    assert_eq!(setup(&theirs, "no spaces").await, 400);
+    let (a, b) = tokio::join!(setup(&ours, "a"), setup(&theirs, "b"));
+    assert_eq!([a.min(b), a.max(b)], [201, 409]);
+    assert_eq!(h.infra.repos.users.count().await.unwrap(), 1);
+    for token in [&ours, &theirs] {
+        assert_eq!(setup(token, "again").await, 409);
+    }
+}
+
 /// Setup guesses are throttled like sign-ins.
 #[tokio::test]
 async fn setup_guesses_are_throttled() {
