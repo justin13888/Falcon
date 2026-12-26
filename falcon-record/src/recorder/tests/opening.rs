@@ -1,6 +1,8 @@
 //! How a recording starts when its session opens between keyframes
 //! (adr/0090).
 
+mod init_segment;
+
 use falcon_media::{AudioCodec, AudioParameters, Mp4SegmentMuxer, PcmLaw};
 use jiff::SignedDuration;
 
@@ -148,8 +150,26 @@ impl Rig {
     }
 
     async fn with_muxer(motion: Arc<dyn MotionGate>, muxer: Arc<dyn SegmentMuxer>) -> Self {
+        Self::with(motion, muxer, Arc::new(OpendalStorage::memory().unwrap())).await
+    }
+
+    async fn with_stores(stores: Arc<dyn Storage>) -> Self {
+        Self::with(
+            Arc::new(AlwaysRecord),
+            Arc::new(Mp4SegmentMuxer::new()),
+            stores,
+        )
+        .await
+    }
+
+    async fn with(
+        motion: Arc<dyn MotionGate>,
+        muxer: Arc<dyn SegmentMuxer>,
+        stores: Arc<dyn Storage>,
+    ) -> Self {
         let camera_id = CameraId::new();
-        let (pool, media) = setup(camera_id).await;
+        let (pool, _) = setup(camera_id).await;
+        let media = Arc::new(ChunkStore::new(stores, Spool::memory()));
         let recorder = Recorder::new(
             RecorderConfig::defaults_for_camera(camera_id),
             media.clone(),
@@ -196,6 +216,15 @@ impl Rig {
             .unwrap();
         all.sort_by_key(|r| r.started_at);
         all
+    }
+
+    /// The init segment players of `recording` are served.
+    async fn init(&self, recording: &Recording) -> Bytes {
+        let key = StorageKey::new(recording.init_storage_key.clone().unwrap()).unwrap();
+        self.media
+            .get_object(&key, recording.camera_id)
+            .await
+            .unwrap()
     }
 
     /// What was stored of `recording`.
@@ -406,6 +435,12 @@ fn changing_set(params: &StreamParameters) -> &[u8] {
     &params.vps.first().unwrap_or(&params.sps[0])[4..]
 }
 
+/// Whether `init` was built from `params`, told by the set `changed` changes.
+fn holds(init: &[u8], params: &StreamParameters) -> bool {
+    let set = changing_set(params);
+    init.windows(set.len()).any(|w| w == set)
+}
+
 /// A first keyframe whose parameter sets differ from the session's starts
 /// the one recording there is, under those sets.
 #[tokio::test]
@@ -427,15 +462,9 @@ async fn a_first_keyframe_with_new_parameter_sets_leaves_no_empty_recording() {
             let recordings = rig.recordings().await;
             assert_eq!(recordings.len(), 1, "{codec:?}: {recordings:?}");
             assert_eq!(recordings[0].status, RecordingStatus::Completed);
-            let key = StorageKey::new(recordings[0].init_storage_key.clone().unwrap()).unwrap();
-            let init = rig
-                .media
-                .get_object(&key, recordings[0].camera_id)
-                .await
-                .unwrap();
-            let holds = |set: &[u8]| init.windows(set.len()).any(|w| w == set);
-            assert!(holds(changing_set(&changed(codec))), "{codec:?}");
-            assert!(!holds(changing_set(&params(codec, false))), "{codec:?}");
+            let init = rig.init(&recordings[0]).await;
+            assert!(holds(&init, &changed(codec)), "{codec:?}");
+            assert!(!holds(&init, &params(codec, false)), "{codec:?}");
         }
     }
 }
