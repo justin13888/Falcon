@@ -13,7 +13,8 @@ context {
 decision {
   "This record adds to record 66, whose decisions stand but for one: video before a session's first keyframe is not written. The recording's first segment, its stored start time and its media clock all begin at that keyframe."
   "The recorder holds a session's frames in memory from its first video frame. At a keyframe it discards the video held; from then on every frame is written."
-  "A first keyframe that carries other parameter sets than the session was described with starts this same recording, and its init segment is written again. Nothing was stored under the earlier one, so no empty recording is left."
+  "The recording's row is made when the session opens, and nothing is stored until the recording starts. Its init segment is written then, once, before any footage, and never replaced."
+  "A first keyframe that carries other parameter sets than the session was described with starts this same recording, under those sets, so no empty recording is left."
   "From then on, such a change starts a new recording."
   "A recording that fails at that keyframe writes nothing of what came before it."
   "Audio that plays before the first video frame written is discarded, even when it arrives after it. Audio that plays from then on is kept, even when it arrived ahead of the keyframe."
@@ -27,6 +28,8 @@ consequences {
   "Up to one keyframe interval of video that could never be shown is no longer stored after a reconnect. The sound that went with it is lost, and the gap measured between recordings (record 67) is longer by as much."
   "A recording's own start time is still when its session opened, so it can precede its first segment by up to 8 s."
   "Recordings made before this are left as they are: they play as they did, with a first segment listed longer than what shows of it."
+  "A recording without an init segment has no footage either: its session ended, failed or crashed first. Whatever a store refuses, a recording's init segment is never one with other parameter sets than its footage."
+  "A store that refuses the init segment fails the recording when it starts, up to 8 s after its session opened, and what was held is lost."
   "A crash while a session waits for its keyframe loses what it held, at most 8 s, as it did when the same frames waited in an open segment."
 }
 alternatives {
@@ -43,6 +46,12 @@ alternatives {
   new {
     option = "Wait for a keyframe without limit"
     rejectedBecause = "A camera that never marks one would record nothing, and say so nowhere."
+  }
+  new {
+    option =
+      "Write the init segment when the session opens, and again at a keyframe that changes it"
+    rejectedBecause =
+      "A primary store that misses the second write keeps the first, and reads prefer it to the fallback that took the second. A new key for the second would leave the first to be deleted, and records 61 and 87 tell an init segment by its name."
   }
   new {
     option = "Keep the sound that plays before the first picture"

@@ -45,8 +45,32 @@ impl Recorder {
         })
     }
 
+    /// Record what `opening` let through. The first of it starts the
+    /// session's recording, whose init segment is stored then and not
+    /// before: until then the first keyframe can still change it, and an
+    /// init segment written twice can be read back as it first was
+    /// (adr/0090).
+    pub(super) async fn record_all(
+        &self,
+        recording_id: RecordingId,
+        sequence: &mut u64,
+        params: &StreamParameters,
+        opening: &mut Opening,
+        buffer: &mut SegmentCutter,
+        judged: Vec<Judged>,
+    ) -> Result<(), RecordError> {
+        if !judged.is_empty() && opening.begin() {
+            self.store_init_segment(recording_id, params).await?;
+        }
+        for judged in judged {
+            self.record(recording_id, sequence, params, buffer, judged)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Record one frame, writing the segment it ends if it ends one.
-    pub(super) async fn record(
+    async fn record(
         &self,
         recording_id: RecordingId,
         sequence: &mut u64,
@@ -74,23 +98,17 @@ impl Recorder {
         Ok(())
     }
 
-    /// Record what the session's end left in memory: frames that were
-    /// waiting for a keyframe, then the open segment.
+    /// Record the segment the session's end left open.
     pub(super) async fn flush(
         &self,
         recording_id: RecordingId,
-        sequence: &mut u64,
+        sequence: u64,
         params: &StreamParameters,
-        opening: &mut Opening,
         buffer: &mut SegmentCutter,
     ) -> Result<(), RecordError> {
-        for judged in opening.finish() {
-            self.record(recording_id, sequence, params, buffer, judged)
-                .await?;
-        }
         match buffer.drain() {
             Some(cut) if !cut.frames.is_empty() => {
-                self.write_segment(recording_id, *sequence, params, cut)
+                self.write_segment(recording_id, sequence, params, cut)
                     .await
             }
             _ => Ok(()),

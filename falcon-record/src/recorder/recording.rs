@@ -118,9 +118,8 @@ impl Recorder {
         }
     }
 
-    /// Build and store the init segment of a recording with no segments yet,
-    /// replacing one it already has. Building it also resets the muxer's
-    /// fragment numbering.
+    /// Build and store a recording's init segment, once and before its first
+    /// segment. Building it also resets the muxer's fragment numbering.
     pub(super) async fn store_init_segment(
         &self,
         recording_id: RecordingId,

@@ -193,16 +193,32 @@ impl Recorder {
             )
             .await;
 
-        // Flush what is still buffered (best-effort).
-        let mut flushed = true;
-        if let Err(e) = self
-            .flush(
+        // A session that ended while it waited for a keyframe is recorded
+        // with what it held. No init segment, no recording: that fails it.
+        let held = opening.finish();
+        let recording_result = match self
+            .record_all(
                 recording_id,
                 &mut sequence,
                 &params,
                 &mut opening,
                 &mut buffer,
+                held,
             )
+            .await
+        {
+            Ok(()) => recording_result,
+            Err(e) => {
+                warn!(error = %e, "failed to record what the session held");
+                self.storage_failed(&e);
+                recording_result.and(Err(e))
+            }
+        };
+
+        // Flush what is still buffered (best-effort).
+        let mut flushed = true;
+        if let Err(e) = self
+            .flush(recording_id, sequence, &params, &mut buffer)
             .await
         {
             warn!(error = %e, "failed to flush final segment");
@@ -248,7 +264,7 @@ impl Recorder {
         recording_result.map(|()| recording_id)
     }
 
-    /// Upload the init segment and drive the frame loop for one recording.
+    /// Drive the frame loop for one session.
     /// Any `Err` returned here flows back into [`Recorder::run`]'s
     /// finalization (final flush + `RecordingRepo::end` as `Failed`), so no
     /// failure mode can leak a recording row stuck `active`.
@@ -265,8 +281,6 @@ impl Recorder {
         cancel: &CancellationToken,
     ) -> Result<(), RecordError> {
         use futures::StreamExt as _;
-
-        self.store_init_segment(*recording_id, params).await?;
 
         loop {
             tokio::select! {
@@ -290,10 +304,16 @@ impl Recorder {
                         // recorded video frames, and never consulted for a
                         // cut.
                         if matches!(frame.kind, FrameKind::Audio(_)) {
-                            for judged in opening.admit(frame, false) {
-                                self.record(*recording_id, sequence, params, buffer, judged)
-                                    .await?;
-                            }
+                            let judged = opening.admit(frame, false);
+                            self.record_all(
+                                *recording_id,
+                                sequence,
+                                params,
+                                opening,
+                                buffer,
+                                judged,
+                            )
+                            .await?;
                             continue;
                         }
                         // Past the audio branch every frame is video —
@@ -316,7 +336,6 @@ impl Recorder {
                             {
                                 if starts_here {
                                     recording::adopt(params, sets);
-                                    self.store_init_segment(*recording_id, params).await?;
                                 } else {
                                     self.rollover_recording(
                                         recording_id,
@@ -340,10 +359,16 @@ impl Recorder {
                             self.mark_late_motion(&frame, late, buffer)
                                 .await;
                         }
-                        for judged in opening.admit(frame, motion) {
-                            self.record(*recording_id, sequence, params, buffer, judged)
-                                .await?;
-                        }
+                        let judged = opening.admit(frame, motion);
+                        self.record_all(
+                            *recording_id,
+                            sequence,
+                            params,
+                            opening,
+                            buffer,
+                            judged,
+                        )
+                        .await?;
                     }
                 }
             }

@@ -169,7 +169,7 @@ fn tapped(frames: FrameStream, tap: Arc<Mutex<Tap>>) -> FrameStream {
     }))
 }
 
-/// Read every recording's init segment and every indexed fragment back.
+/// Read back every indexed fragment and the init segment it plays with.
 async fn verify(
     repos: &Repositories,
     media: &ChunkStore,
@@ -194,13 +194,14 @@ async fn verify(
             },
             None => None,
         };
-        obs.init_ok &= init.as_deref().and_then(init_video_codec).is_some();
-
         let segments = repos
             .segments
             .list_for_recording(recording.id, PAGE, 0)
             .await
             .map_err(|e| e.to_string())?;
+        // A recording without footage has no init segment (adr/0090), and
+        // the missing footage is a code of its own.
+        obs.init_ok &= segments.is_empty() || init.as_deref().and_then(init_video_codec).is_some();
         for (index, segment) in segments.into_iter().enumerate() {
             obs.fragments += 1;
             chunks.insert(segment.storage_key.clone());

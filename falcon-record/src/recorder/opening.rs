@@ -30,6 +30,8 @@ pub(super) struct Opening {
     start: Option<Duration>,
     /// Whether the gate saw motion in video discarded at the keyframe.
     motion_before: bool,
+    /// Whether [`begin`](Self::begin) was called.
+    begun: bool,
 }
 
 impl Opening {
@@ -41,6 +43,7 @@ impl Opening {
             held_from: None,
             start: None,
             motion_before: false,
+            begun: false,
         }
     }
 
@@ -82,6 +85,11 @@ impl Opening {
             "the camera sent no keyframe; recording from its first frame"
         );
         self.release()
+    }
+
+    /// Whether this is the first call: the recording begins with it.
+    pub(super) fn begin(&mut self) -> bool {
+        !std::mem::replace(&mut self.begun, true)
     }
 
     /// The session is over: whatever is still held is all there is of it.

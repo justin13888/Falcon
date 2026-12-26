@@ -469,29 +469,32 @@ async fn a_first_keyframe_with_new_parameter_sets_leaves_no_empty_recording() {
     }
 }
 
-/// Builds one init segment and no other.
-struct OneInit {
+/// Builds the first `limit` init segments and no other.
+struct FewInits {
     inner: Mp4SegmentMuxer,
-    built: std::sync::atomic::AtomicBool,
+    limit: usize,
+    asked: std::sync::atomic::AtomicUsize,
 }
 
-impl OneInit {
-    fn new() -> Self {
+impl FewInits {
+    fn new(limit: usize) -> Self {
         Self {
             inner: Mp4SegmentMuxer::new(),
-            built: std::sync::atomic::AtomicBool::new(false),
+            limit,
+            asked: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
 
 #[async_trait::async_trait]
-impl SegmentMuxer for OneInit {
+impl SegmentMuxer for FewInits {
     async fn init_segment(
         &self,
         params: &StreamParameters,
     ) -> Result<Bytes, falcon_media::StreamError> {
-        if self.built.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(falcon_media::StreamError::Ingest("no second init".into()));
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if asked >= self.limit {
+            return Err(falcon_media::StreamError::Ingest("no init".into()));
         }
         self.inner.init_segment(params).await
     }
@@ -504,7 +507,7 @@ impl SegmentMuxer for OneInit {
         self.inner.build_segment(params, frames, duration).await
     }
     fn name(&self) -> &'static str {
-        "one-init"
+        "few-inits"
     }
     fn content_type(&self) -> &'static str {
         self.inner.content_type()
@@ -535,7 +538,7 @@ impl MotionGate for NoKeyframes {
 #[tokio::test]
 async fn a_recording_that_fails_at_its_first_keyframe_stores_nothing_before_it() {
     for codec in [VideoCodec::H264, VideoCodec::H265] {
-        let unmuxed = Rig::with_muxer(Arc::new(AlwaysRecord), Arc::new(OneInit::new())).await;
+        let unmuxed = Rig::with_muxer(Arc::new(AlwaysRecord), Arc::new(FewInits::new(0))).await;
         let ungated = Rig::new(Arc::new(NoKeyframes)).await;
         for rig in [unmuxed, ungated] {
             rig.run(params(codec, false), changed_session(codec, 25, 130))
@@ -557,7 +560,7 @@ async fn a_change_after_the_wait_keeps_what_was_recorded_without_a_keyframe() {
     for codec in [VideoCodec::H264, VideoCodec::H265] {
         for fails in [false, true] {
             let muxer: Arc<dyn SegmentMuxer> = if fails {
-                Arc::new(OneInit::new())
+                Arc::new(FewInits::new(1))
             } else {
                 Arc::new(Mp4SegmentMuxer::new())
             };
