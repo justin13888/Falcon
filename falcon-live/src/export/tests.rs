@@ -786,6 +786,41 @@ async fn a_job_whose_hold_cannot_be_written_is_refused() {
     assert!(queue.jobs().is_empty());
 }
 
+/// Issue #135: a hold the database did not confirm refuses its job as one to
+/// ask for again, and is let go of, as it may have been stored.
+#[tokio::test]
+async fn a_hold_that_was_not_confirmed_is_let_go_of() {
+    let rig = rig(&two_recordings(), 1).await;
+    let closed = Pool::connect_in_memory_for_tests().await.unwrap();
+    closed.shutdown(false).await;
+    let lost = SqlxHoldRepo::new(closed);
+    let export = falcon_core::ExportId::new();
+    let error = lost.release_export(export).await.unwrap_err();
+    let error = parking_lot::Mutex::new(Some(error));
+    let held = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let mut holds = falcon_db::MockHoldRepo::new();
+    let taken = held.clone();
+    holds.expect_hold_export().returning(move |id, _, _, _| {
+        taken.lock().push(id);
+        Err(error.lock().take().unwrap())
+    });
+    let released = held.clone();
+    holds.expect_release_export().returning(move |id| {
+        released.lock().retain(|held| *held != id);
+        Ok(())
+    });
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let refused = queue.submit("user:a".into(), rig.range(3, 5), None).await;
+    let refused = refused.unwrap_err();
+    assert!(!matches!(refused, ExportError::Failed(_)), "{refused:?}");
+    assert!(queue.jobs().is_empty());
+    assert!(held.lock().is_empty());
+}
+
 /// Removing an unfinished job releases its footage, and a refused one never
 /// holds any.
 #[tokio::test]

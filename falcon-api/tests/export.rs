@@ -278,10 +278,11 @@ async fn a_failed_jobs_file_is_refused_where_it_still_exists() {
     assert!(detail.contains("its server is gone"), "{detail}");
 }
 
-/// Issue #135: while the jobs cannot be read, no file is handed out on this
-/// server's word alone, and the client is told to come back.
+/// Issue #135: while the database the jobs are in is out of reach, every
+/// route on them, the one that takes a job included, tells the client to
+/// come back, and no file is handed out on this server's word alone.
 #[tokio::test]
-async fn jobs_that_cannot_be_read_are_unavailable() {
+async fn jobs_out_of_reach_are_unavailable_on_every_route() {
     let (h, camera) = with_footage().await;
     let id = id_of(&submit(&h, camera, VIEWER, TEN_MIN).await);
     h.exports.finish(id);
@@ -293,6 +294,9 @@ async fn jobs_that_cannot_be_read_are_unavailable() {
         h.client.get(&job),
         h.client.get("/api/exports"),
         h.client.delete(&job),
+        h.client
+            .post(&format!("/api/cameras/{camera}/exports"))
+            .json(&json!({ "from": FROM, "to": TEN_MIN })),
     ] {
         let res = request.bearer(VIEWER).send().await;
         res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));

@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::routing::get;
 use testkit::TestInfra;
 
-use super::super::tests::member;
+use super::super::tests::{FlakyJobs, member};
 use super::*;
 
 /// Serve `router` on a port of its own.
@@ -303,6 +303,28 @@ async fn an_exports_file_comes_from_the_server_that_made_it() {
     // Gone by its lease, it is asked no more.
     holder.leave_now().await;
     assert_eq!(ask(&front, &paths[0], false).await, ours);
+}
+
+/// Issue #135: while the server holding a file cannot be looked up, a
+/// download is asked for again, not answered as if it were here.
+#[tokio::test]
+async fn an_export_whose_server_cannot_be_looked_up_is_asked_for_again() {
+    let infra = TestInfra::new().await.unwrap();
+    let me = member(&infra, None);
+    me.beat_now().await;
+    let id = store_export(&infra, &me).await;
+    let jobs = FlakyJobs::over(&infra).await;
+    jobs.fail("holder", false);
+    let here = get(|| async { "here" });
+    let front = Router::new().route("/api/exports/{id}/download", here);
+    let relay = Relay::new(me, jobs.clone()).unwrap();
+    let front = front.layer(axum::middleware::from_fn_with_state(relay, relay_to_owner));
+    let path = format!("/api/exports/{id}/download");
+    let (status, body) = ask(&front, &path, false).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("not known at the moment"), "{body}");
+    jobs.recover();
+    assert_eq!(ask(&front, &path, false).await.0, StatusCode::OK);
 }
 
 async fn store_export(infra: &TestInfra, holder: &Cluster) -> ExportId {

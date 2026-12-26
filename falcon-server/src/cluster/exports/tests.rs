@@ -1,9 +1,13 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
+
 use falcon_core::{CameraId, ExportState, INLINE_CLIP_MAX_SPAN};
+use falcon_db::{HoldRepo, MockHoldRepo};
 use falcon_live::{Exporter, QueueLimits};
 use testkit::TestInfra;
 
+use super::super::tests::FlakyJobs;
 use super::*;
 
 const TTL: Duration = Duration::from_secs(60);
@@ -31,6 +35,21 @@ impl Server {
 
     fn unannounced(infra: &TestInfra, retained: usize) -> Self {
         let repos = &infra.repos;
+        Self::over(
+            infra,
+            retained,
+            repos.holds.clone(),
+            repos.export_jobs.clone(),
+        )
+    }
+
+    fn over(
+        infra: &TestInfra,
+        retained: usize,
+        holds: Arc<dyn HoldRepo>,
+        jobs: Arc<dyn ExportJobRepo>,
+    ) -> Self {
+        let repos = &infra.repos;
         let exporter = Exporter::new(
             infra.media.clone(),
             repos.chunks.clone(),
@@ -42,10 +61,10 @@ impl Server {
             retained,
             ..QueueLimits::default()
         };
-        let queue = ExportQueue::new(exporter, repos.holds.clone(), limits);
+        let queue = ExportQueue::new(exporter, holds, limits);
         let me = ReplicaId::new();
         Self {
-            exports: SharedExports::new(queue, repos.export_jobs.clone(), me),
+            exports: SharedExports::new(queue, jobs, me),
             me,
         }
     }
@@ -241,6 +260,89 @@ async fn a_job_no_server_could_answer_for_is_refused() {
     queue.submit("user:a".into(), range, None).await.unwrap();
     assert!(!server.exports.tell().await.unwrap());
     assert!(queue.jobs().is_empty());
+}
+
+/// Issue #135: a job the database did not confirm is refused as one to ask
+/// for again, and nothing of it is left: not queued, no footage held, and no
+/// row once the database answers, whether or not it had stored one.
+#[tokio::test]
+async fn a_job_whose_row_was_not_confirmed_leaves_nothing() {
+    for stored in [false, true] {
+        let infra = TestInfra::new().await.unwrap();
+        let camera = infra.insert_camera("porch").await.unwrap();
+        let held = Arc::new(parking_lot::Mutex::new(BTreeSet::new()));
+        let mut holds = MockHoldRepo::new();
+        let taken = held.clone();
+        holds.expect_hold_export().returning(move |id, _, _, _| {
+            taken.lock().insert(id);
+            Ok(())
+        });
+        let released = held.clone();
+        holds.expect_release_export().returning(move |id| {
+            released.lock().remove(&id);
+            Ok(())
+        });
+        let jobs = FlakyJobs::over(&infra).await;
+        let server = Server::over(&infra, 1, Arc::new(holds), jobs.clone());
+        let leases = &infra.repos.camera_leases;
+        leases.heartbeat(server.me, None, TTL).await.unwrap();
+
+        jobs.fail("insert", stored);
+        jobs.fail("delete", false);
+        let refused = server.submit(camera).await.unwrap_err();
+        assert!(!matches!(refused, ExportError::Failed(_)), "{refused:?}");
+        assert!(server.exports.queue.jobs().is_empty());
+        assert!(held.lock().is_empty());
+
+        let rows = async || infra.repos.export_jobs.list().await.unwrap().len();
+        assert_eq!(rows().await, usize::from(stored));
+        server.exports.tell().await.unwrap_err();
+        jobs.recover();
+        assert!(!server.exports.tell().await.unwrap());
+        assert_eq!(rows().await, 0, "stored: {stored}");
+
+        let next = server.submit(camera).await.unwrap();
+        assert!(server.exports.tell().await.unwrap());
+        assert_eq!(server.job(next.id).await, Some(next));
+    }
+}
+
+/// Issue #135: each database call behind listing, reading, downloading and
+/// deleting a job fails the request that needed it, and only that. (Which
+/// server has a file is the relay's to look up, and tested there.)
+#[tokio::test]
+async fn no_call_that_fails_is_taken_for_an_answer() {
+    let infra = TestInfra::new().await.unwrap();
+    let camera = infra.insert_camera("porch").await.unwrap();
+    let jobs = FlakyJobs::over(&infra).await;
+    let server = Server::over(&infra, 1, infra.repos.holds.clone(), jobs.clone());
+    let leases = &infra.repos.camera_leases;
+    leases.heartbeat(server.me, None, TTL).await.unwrap();
+    let job = server.submit(camera).await.unwrap();
+    let exports = &server.exports;
+    for (call, read, list, delete) in [
+        ("settle_lost", false, false, true),
+        ("get", false, true, true),
+        ("list", true, false, true),
+        ("delete", true, true, false),
+    ] {
+        jobs.fail(call, false);
+        assert_eq!(exports.job(job.id).await.is_ok(), read, "{call}");
+        assert_eq!(exports.jobs().await.is_ok(), list, "{call}");
+        if !delete {
+            exports.remove(job.id).await.unwrap_err();
+        }
+        jobs.recover();
+        assert!(exports.tell().await.unwrap(), "{call}: it is still queued");
+        assert_eq!(server.job(job.id).await.as_ref(), Some(&job), "{call}");
+    }
+    // Deleted, though the answer was lost: it stops all the same.
+    jobs.fail("delete", true);
+    exports.remove(job.id).await.unwrap_err();
+    jobs.recover();
+    assert!(!exports.tell().await.unwrap());
+    assert!(exports.queue.jobs().is_empty());
+    assert_eq!(server.job(job.id).await, None);
 }
 
 /// The running task stores a job's end at once, not at its next turn.

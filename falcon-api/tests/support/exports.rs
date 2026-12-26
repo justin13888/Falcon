@@ -155,6 +155,7 @@ impl ClipExporter for FakeExports {
         range: ClipRange,
         timelapse: Option<Timelapse>,
     ) -> Result<ExportJob, ExportError> {
+        self.reach().map_err(ExportError::Failed)?;
         let mut jobs = self.jobs.lock();
         let queued = jobs
             .values()
