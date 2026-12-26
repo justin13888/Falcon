@@ -101,9 +101,9 @@ pub struct CameraConfig {
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
     /// Recording mode, schedule and retention tiers (adr/0066). The recorder
-    /// writes every frame; retention keeps what these settings say. A
-    /// motion gate marking chunks runs whenever the mode, or any schedule
-    /// window's mode, is `motion`.
+    /// writes every frame from a session's first keyframe on (adr/0090);
+    /// retention keeps what these settings say. A motion gate marking chunks
+    /// runs whenever the mode, or any schedule window's mode, is `motion`.
     #[serde(default)]
     pub recording: RecordingSettings,
     /// Fraction of the analysis pixels that must change before the gate fires.

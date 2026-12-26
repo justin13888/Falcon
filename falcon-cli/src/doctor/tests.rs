@@ -857,6 +857,23 @@ proptest! {
     }
 }
 
+/// A camera that sends no video has one fault, and it is not its init
+/// segment: the recorder stores none before there is footage (adr/0090).
+#[tokio::test]
+async fn a_camera_that_sends_nothing_is_not_told_of_its_init_segment() {
+    let ingest = falcon_ingest::SyntheticCameraIngest::new(falcon_core::CameraId::new())
+        .with_total_frames(0);
+    let scratch = tempfile::tempdir().unwrap();
+    let second = Duration::from_secs(1);
+    let stage =
+        super::record::record(std::sync::Arc::new(ingest), second, second, scratch.path()).await;
+    let Stage::Done(record) = stage else {
+        panic!("{stage:?}");
+    };
+    assert_eq!((record.recordings, record.fragments), (1, 0));
+    assert!(record.init_ok);
+}
+
 // ---------------------------------------------------------------------------
 // A run without the command line
 // ---------------------------------------------------------------------------

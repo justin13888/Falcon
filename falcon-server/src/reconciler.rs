@@ -234,8 +234,8 @@ impl Reconciler {
         let recording = match self.repos.cameras.get_recording(id).await {
             Ok(recording) => recording,
             // Settings that no longer parse keep the camera recording
-            // continuously: the recorder writes every frame whatever the
-            // mode, and must not stop over a marking choice (adr/0066).
+            // continuously: what the recorder writes does not depend on
+            // the mode, and it must not stop over a marking choice (adr/0066).
             Err(e) => {
                 warn!(camera_id = %id, error = %e,
                     "unreadable recording settings; the camera records continuously");

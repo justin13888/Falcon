@@ -4,12 +4,13 @@
 //! whole once full, adr/0036), indexes it, and emits `SegmentWritten`
 //! events.
 //!
-//! Every frame is recorded whatever the camera's recording mode: the motion
-//! gate's verdict only marks the chunk holding the frame as having motion,
-//! and retention keeps or discards the chunk on that mark later
-//! (adr/0066).
+//! Every frame from a session's first keyframe on (adr/0090) is recorded
+//! whatever the camera's recording mode: the motion gate's verdict only marks
+//! the chunk holding the frame as having motion, and retention keeps or
+//! discards the chunk on that mark later (adr/0066).
 
 mod config;
+mod opening;
 mod recording;
 mod segment;
 
@@ -19,7 +20,6 @@ use falcon_core::{CameraMeter, EventBus, HealthSignal, RecordingCursors, Recordi
 use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, SegmentRepo};
 use falcon_storage::ChunkStore;
 use jiff::Timestamp;
-use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, instrument, warn};
 
@@ -32,6 +32,7 @@ use falcon_media::{FrameKind, StreamParameters};
 use falcon_media::{MotionDecision, MotionGate};
 
 pub use config::RecorderConfig;
+use opening::{Judged, Opening};
 
 /// Wraps the collaborators the recorder needs.
 pub struct Recorder {
@@ -163,6 +164,7 @@ impl Recorder {
         info!(%recording_id, "recorder started");
 
         let mut buffer = SegmentCutter::new(self.config.cuts());
+        let mut opening = Opening::new(self.config.max_segment_duration);
         let mut sequence: u64 = 0;
         // Whether the row `recording_id` names has ALREADY been ended: true
         // only in the window where a rollover completed the old recording
@@ -184,19 +186,40 @@ impl Recorder {
                 &mut sequence,
                 &mut recording_ended,
                 &mut params,
+                &mut opening,
                 &mut buffer,
                 &mut frames,
                 &cancel,
             )
             .await;
 
-        // Flush remaining buffer if any (best-effort).
+        // A session that ended while it waited for a keyframe is recorded
+        // with what it held. No init segment, no recording: that fails it.
+        let held = opening.finish();
+        let recording_result = match self
+            .record_all(
+                recording_id,
+                &mut sequence,
+                &params,
+                &mut opening,
+                &mut buffer,
+                held,
+            )
+            .await
+        {
+            Ok(()) => recording_result,
+            Err(e) => {
+                warn!(error = %e, "failed to record what the session held");
+                self.storage_failed(&e);
+                recording_result.and(Err(e))
+            }
+        };
+
+        // Flush what is still buffered (best-effort).
         let mut flushed = true;
-        if let Some(final_cut) = buffer.drain()
-            && !final_cut.frames.is_empty()
-            && let Err(e) = self
-                .write_segment(recording_id, sequence, &params, final_cut)
-                .await
+        if let Err(e) = self
+            .flush(recording_id, sequence, &params, &mut buffer)
+            .await
         {
             warn!(error = %e, "failed to flush final segment");
             self.storage_failed(&e);
@@ -241,7 +264,7 @@ impl Recorder {
         recording_result.map(|()| recording_id)
     }
 
-    /// Upload the init segment and drive the frame loop for one recording.
+    /// Drive the frame loop for one session.
     /// Any `Err` returned here flows back into [`Recorder::run`]'s
     /// finalization (final flush + `RecordingRepo::end` as `Failed`), so no
     /// failure mode can leak a recording row stuck `active`.
@@ -252,17 +275,12 @@ impl Recorder {
         sequence: &mut u64,
         recording_ended: &mut bool,
         params: &mut StreamParameters,
+        opening: &mut Opening,
         buffer: &mut SegmentCutter,
         frames: &mut FrameStream,
         cancel: &CancellationToken,
     ) -> Result<(), RecordError> {
         use futures::StreamExt as _;
-
-        let init_segment = self.muxer.init_segment(params).await?;
-        if !init_segment.is_empty() {
-            self.upload_init_segment(*recording_id, init_segment)
-                .await?;
-        }
 
         loop {
             tokio::select! {
@@ -286,7 +304,16 @@ impl Recorder {
                         // recorded video frames, and never consulted for a
                         // cut.
                         if matches!(frame.kind, FrameKind::Audio(_)) {
-                            buffer.push_audio(frame);
+                            let judged = opening.admit(frame, false);
+                            self.record_all(
+                                *recording_id,
+                                sequence,
+                                params,
+                                opening,
+                                buffer,
+                                judged,
+                            )
+                            .await?;
                             continue;
                         }
                         // Past the audio branch every frame is video —
@@ -295,23 +322,33 @@ impl Recorder {
                         // sets — SPS/PPS, plus VPS on H.265 — that byte-differ
                         // from the current ones): roll over to a fresh
                         // recording so the one-init-per-recording model stays
-                        // true and playback keeps working.
+                        // true and playback keeps working. At the keyframe a
+                        // recording starts at, nothing is stored under the old
+                        // sets yet: it takes the new ones itself (adr/0090).
                         if frame.is_keyframe
                             && let FrameKind::Video(codec) = frame.kind
-                            && let Some(sets) =
-                                falcon_media::nal::extract_inband_parameter_sets(codec, &frame.payload)
-                            && !params.codec_config_eq(&sets)
                         {
-                            self.rollover_recording(
-                                recording_id,
-                                sequence,
-                                recording_ended,
-                                params,
-                                buffer,
-                                sets,
-                                frame.pts,
-                            )
-                            .await?;
+                            let starts_here = opening.reach_keyframe(frame.pts);
+                            if let Some(sets) = falcon_media::nal::extract_inband_parameter_sets(
+                                codec,
+                                &frame.payload,
+                            ) && !params.codec_config_eq(&sets)
+                            {
+                                if starts_here {
+                                    recording::adopt(params, sets);
+                                } else {
+                                    self.rollover_recording(
+                                        recording_id,
+                                        sequence,
+                                        recording_ended,
+                                        params,
+                                        buffer,
+                                        sets,
+                                        frame.pts,
+                                    )
+                                    .await?;
+                                }
+                            }
                         }
                         // The verdict marks the frame's chunk; it never
                         // drops the frame (adr/0066). The gate answers
@@ -322,17 +359,16 @@ impl Recorder {
                             self.mark_late_motion(&frame, late, buffer)
                                 .await;
                         }
-                        if !motion {
-                            counter!("falcon_recorder_frames_without_motion_total",
-                                "camera" => self.config.camera_id.to_string()).increment(1);
-                        }
-                        counter!("falcon_recorder_frames_recorded_total",
-                            "camera" => self.config.camera_id.to_string()).increment(1);
-                        if let Some(cut) = buffer.push(frame, motion) {
-                            self.write_segment(*recording_id, *sequence, params, cut)
-                                .await?;
-                            *sequence = sequence.saturating_add(1);
-                        }
+                        let judged = opening.admit(frame, motion);
+                        self.record_all(
+                            *recording_id,
+                            sequence,
+                            params,
+                            opening,
+                            buffer,
+                            judged,
+                        )
+                        .await?;
                     }
                 }
             }

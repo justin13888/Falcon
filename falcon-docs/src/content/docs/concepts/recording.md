@@ -3,7 +3,7 @@ title: "Recording and retention"
 status: draft
 ---
 
-Falcon writes the camera's own video, unchanged. Every frame is recorded;
+Falcon writes the camera's own video, unchanged, from its first keyframe on;
 **what differs between modes is what is kept**.
 
 ## From camera to disk
@@ -18,7 +18,12 @@ After a crash or power cut, the next start keeps what reached the disk of each
 open chunk. See [what a failure costs](../operations/backup.md#what-a-failure-costs).
 
 A new recording starts at each reconnect, and when the camera changes its
-format.
+format. Falcon usually connects between two keyframes, and video from before
+the first one cannot be shown, so the recording starts at that keyframe, sound
+included. A camera that sends none for 8 s is recorded from its first frame,
+and may show nothing until a keyframe comes. Recordings from before this rule
+play as they did: their first segment can be listed up to a keyframe interval
+longer than what it shows.
 
 ## Modes
 
