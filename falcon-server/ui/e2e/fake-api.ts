@@ -255,6 +255,9 @@ export interface Received {
   query: URLSearchParams;
   body: unknown;
   csrf: boolean;
+  contentType: string | undefined;
+  /** Whether the app closed the request before it was answered. */
+  abandoned: boolean;
   /** The `Authorization` header. */
   authorization: string | undefined;
   /** The `Last-Event-ID` header. */
@@ -296,6 +299,8 @@ export class FakeApi {
   /** Whether the pictures of review items are stored yet. */
   pictured = true;
   setupRequired = false;
+  /** What a camera being talked to waits for before it has played it all. */
+  played: Promise<void> = Promise.resolve();
   me: Schemas["Me"] = {
     id: ALICE,
     username: "alice",
@@ -487,18 +492,30 @@ export class FakeApi {
     }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
-    const text = Buffer.concat(chunks).toString();
-    const form = request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded");
+    const bytes = Buffer.concat(chunks);
+    const text = bytes.toString();
+    const contentType = request.headers["content-type"];
+    const form = contentType?.startsWith("application/x-www-form-urlencoded");
+    const read = () => {
+      if (contentType === "audio/wav") return bytes;
+      if (text === "") return undefined;
+      return form ? new URLSearchParams(text) : JSON.parse(text);
+    };
     const received: Received = {
       method: request.method ?? "GET",
       path: url.pathname,
       query: url.searchParams,
-      body: text === "" ? undefined : form ? new URLSearchParams(text) : JSON.parse(text),
+      body: read(),
       csrf: request.headers["x-falcon-csrf"] !== undefined,
+      contentType,
+      abandoned: false,
       authorization: request.headers.authorization,
       lastEventId: request.headers["last-event-id"]?.toString(),
     };
     this.received.push(received);
+    response.on("close", () => {
+      received.abandoned = !response.writableEnded;
+    });
     if (url.pathname === "/issuer/authorize") {
       response.writeHead(302, { location: this.#authorize(url.searchParams) }).end();
       return;
@@ -514,7 +531,7 @@ export class FakeApi {
       return;
     }
     try {
-      const answer = this.#answer(received);
+      const answer = await this.#answer(received);
       if (answer instanceof Raw) {
         response.writeHead(200, { "content-type": answer.type }).end(answer.bytes);
       } else if (answer === undefined) {
@@ -829,6 +846,25 @@ export class FakeApi {
         token: "t",
         token_expires_at: ago(-600),
       }),
+    ],
+    [
+      "POST /api/cameras/*/talk",
+      async ({ ids, body }) => {
+        if (!this.#find(this.cameras, ids[0]).settings.talkback_enabled) {
+          throw new Refusal(422, "talk-back is off for this camera");
+        }
+        // What `speech` in falcon-api/src/routes/talk.rs takes, as the app writes it.
+        const wav = body as Buffer;
+        const head = Buffer.from("WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0", "latin1");
+        if (!wav.subarray(8, 28).equals(head) || wav.readUInt16LE(34) !== 16) {
+          throw new Refusal(400, "the audio must be 16-bit mono PCM at 8000 Hz");
+        }
+        if (wav.length === 44) throw new Refusal(400, "the WAV file has no audio");
+        if (wav.length > 44 + 30 * 16_000) {
+          throw new Refusal(400, "the audio is longer than 30 seconds");
+        }
+        await this.played;
+      },
     ],
     ["POST /api/cameras/*/stream-token", () => ({ token: "t", expires_at: ago(-600) })],
     [

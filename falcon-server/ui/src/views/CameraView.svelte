@@ -5,10 +5,11 @@
 
   import CameraState from "../components/CameraState.svelte";
   import LiveVideo from "../components/LiveVideo.svelte";
+  import TalkButton from "../components/TalkButton.svelte";
   import { all, api, ok, type Schemas } from "../lib/api";
   import { cameras } from "../lib/cameras";
   import { dateTime, duration } from "../lib/format";
-  import { isAdmin } from "../lib/me";
+  import { canOperate, isAdmin } from "../lib/me";
   import { link } from "../lib/router";
   import { Task } from "../lib/task.svelte";
 
@@ -79,6 +80,9 @@
       {/if}
       <button onclick={() => void takeSnapshot()} disabled={snapping.busy}>Take snapshot</button>
     </nav>
+    {#if camera.settings.talkback_enabled && $canOperate}
+      {#key cameraId}<TalkButton {cameraId} name={camera.name} />{/key}
+    {/if}
     {#if snapping.error !== null}<p class="error" role="alert">{snapping.error}</p>{/if}
     {#if snapshot !== null}
       <figure class="stack">
