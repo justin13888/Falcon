@@ -72,7 +72,7 @@ deleted.
 | | Range | |
 | --- | --- | --- |
 | Clip | 10 minutes | downloads at once |
-| Export job | 6 hours | queued; the file can be fetched for an hour, and is lost at a restart |
+| Export job | 6 hours | queued; the file can be fetched for an hour, and is lost when its server restarts |
 | Timelapse | 6 hours | a job made from keyframes |
 
 Exports are MP4, cut at the nearest keyframes, with gaps closed up.

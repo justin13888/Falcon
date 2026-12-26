@@ -51,8 +51,8 @@ helm install falcon ./falcon -f falcon/values-ha.yaml \
 
 The Secrets have the names it expects. Point the `[storage.primary]` block of
 its `config` value at your bucket, and put the pod network's CIDR in
-`trustedProxies`. Create the first account with `falcon admin create`: the
-setup token is known only to the replica that logged it.
+`trustedProxies`. Create the first account with `falcon admin create`, or with
+the setup token in any replica's log.
 
 ## Values that matter
 

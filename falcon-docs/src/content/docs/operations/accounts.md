@@ -20,7 +20,8 @@ granted looks as if it did not exist.
 ## The first admin
 
 `falcon admin create <name>` on the server, or the one-time setup token the
-server logs while there is no account. When nobody can sign in any more, the same command
+server logs while there is no account. Of several servers sharing a database,
+any one's token works on all. When nobody can sign in any more, the same command
 makes another admin.
 
 ## Sign-in

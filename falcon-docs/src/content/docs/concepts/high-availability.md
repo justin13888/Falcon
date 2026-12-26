@@ -21,7 +21,9 @@ flowchart LR
 - **One server records each camera**, under a lease in the database. The
   servers divide the cameras evenly.
 - **Any server answers any request.** What only the recording server has (live
-  view, snapshots, the newest footage) is passed on to it.
+  view, snapshots, measurements, the newest footage) is passed on to it.
+- **An export runs on the server it was asked of.** Any server lists, reports
+  and deletes it, and passes its download on.
 - One server runs retention for all.
 
 ## When a server is lost
@@ -30,6 +32,8 @@ flowchart LR
   the camera takes to connect. They are not recorded meanwhile.
 - The chunk it was writing, up to 60 s, comes back if its container restarts
   with the same disk, and is lost with the pod.
+- Its export jobs fail once its lease ends, finished ones too, and say so. Ask
+  for them again.
 - A server that is stopped properly stores its chunks and hands its cameras over
   at once.
 
@@ -44,12 +48,16 @@ It must be highly available itself.
   network between them trusted, and list it in `server.trusted_proxies`.
 - Alert on `falcon_cluster_cameras_unowned` staying above 0.
 
+## First run
+
+Each server logs a setup token of its own, and any server takes any of them.
+The first one used creates the admin and voids the rest.
+
 ## Limits
 
-Some state is one server's own
-([issue 135](https://github.com/justin13888/Falcon/issues/135)):
-
-- a camera's live measurements in the health API;
-- export jobs: ask the server that took the job. A job that reaches footage
-  still being written on another server fails; try again a minute later;
-- the first-run setup token: use `falcon admin create` instead.
+- An export that reaches footage still being written on another server fails.
+  Try again a minute later.
+- Each server runs one export at a time and queues four more; a load balancer
+  may send a request to a full one while another is idle.
+- A camera whose recorder does not answer within 3 s has no measurements in the
+  health API. Old values are never shown instead.
