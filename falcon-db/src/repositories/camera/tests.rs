@@ -519,10 +519,13 @@ async fn names_are_compared_exactly_at_any_length(pool: Pool) {
     use std::fmt::Write as _;
 
     let repo = SqlxCameraRepo::new(pool);
-    // Incompressible, so PostgreSQL cannot shrink it to fit.
-    let mut long = String::new();
-    for _ in 0..400 {
-        write!(long, "{}", uuid::Uuid::new_v4().simple()).unwrap();
+    // Pseudorandom digits, which PostgreSQL cannot compress to fit.
+    let (mut long, mut state) = (String::new(), 1_u64);
+    for _ in 0..800 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        write!(long, "{state:016x}").unwrap();
     }
     let longer = format!("{long}x");
     for name in [
