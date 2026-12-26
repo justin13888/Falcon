@@ -73,13 +73,15 @@ impl ApiError {
     }
 }
 
-/// `NotFound`, `Conflict` and `Held` describe the caller's own entity and
+/// `NotFound`, `Conflict`, `NameTaken` and `Held` describe the caller's own entity and
 /// keep their messages; every other repository failure is internal and opaque.
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
         match &e {
             DbError::NotFound { .. } => Self::NotFound(e.to_string()),
-            DbError::Conflict { .. } | DbError::Held { .. } => Self::Conflict(e.to_string()),
+            DbError::Conflict { .. } | DbError::NameTaken { .. } | DbError::Held { .. } => {
+                Self::Conflict(e.to_string())
+            }
             _ => Self::internal("database", &e),
         }
     }

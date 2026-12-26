@@ -34,6 +34,8 @@ pub struct CameraRecord {
     pub config_revision: i64,
 }
 
+/// A camera's name is its own (adr/0089): a write that would give it another
+/// one's is [`DbError::NameTaken`] and changes nothing.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait CameraRepo: Send + Sync + 'static {

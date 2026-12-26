@@ -15,6 +15,24 @@ use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Camera, camera_state_as_db_str};
 
+/// Why writing `camera` failed: its name is another one's (adr/0089), its id
+/// is, or the database's own reason. PostgreSQL says which index refused,
+/// SQLite only which column.
+fn write_error(camera: &Camera, e: sqlx::Error) -> DbError {
+    let name_taken = e.as_database_error().is_some_and(|db| {
+        db.is_unique_violation()
+            && (db.constraint() == Some("idx_cameras_name")
+                || db.message().contains("cameras.name"))
+    });
+    if name_taken {
+        return DbError::NameTaken {
+            entity: "camera",
+            name: camera.name.clone(),
+        };
+    }
+    DbError::from_sqlx("camera", camera.id.to_string(), e)
+}
+
 #[async_trait]
 impl CameraRepo for SqlxCameraRepo {
     #[instrument(skip(self, record), fields(camera_id = %record.camera.id))]
@@ -42,7 +60,7 @@ impl CameraRepo for SqlxCameraRepo {
         .execute(p)
         .await
         .map(|_| ()))
-        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))
+        .map_err(|e| write_error(camera, e))
     }
 
     #[instrument(skip(self, record), fields(camera_id = %record.camera.id))]
@@ -66,7 +84,8 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(camera.id.to_string())
         .bind(record.config_revision)
         .fetch_optional(p)
-        .await?
+        .await
+        .map_err(|e| write_error(camera, e))?
         .map(|row| row.column("config_revision"))
         .transpose()?);
         if let Some(revision) = revision {
@@ -134,7 +153,7 @@ impl CameraRepo for SqlxCameraRepo {
         .execute(p)
         .await
         .map(|_| ()))
-        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))
+        .map_err(|e| write_error(camera, e))
     }
 
     #[instrument(skip(self), fields(camera_id = %camera.id))]
@@ -153,7 +172,8 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(SqlTimestamp(now))
         .bind(camera.id.to_string())
         .execute(p)
-        .await?
+        .await
+        .map_err(|e| write_error(camera, e))?
         .rows_affected());
         if affected == 0 {
             return Err(DbError::NotFound {

@@ -35,9 +35,10 @@ contract_tests!(
 );
 
 async fn setup(pool: Pool) -> (Pool, CameraId, RecordingId) {
+    let id = CameraId::new();
     let cam = Camera {
-        id: CameraId::new(),
-        name: "c".into(),
+        id,
+        name: id.to_string(),
         url: "rtsp://".into(),
         transport: "tcp".into(),
         state: CameraState::Disabled,

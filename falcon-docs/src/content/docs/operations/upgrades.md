@@ -30,6 +30,16 @@ first. Only the latest release gets fixes.
 
 Pin a version rather than `latest`.
 
+## Cameras that share a name
+
+A camera's name belongs to one camera. An older version let several share one:
+the upgrade renames all but the oldest, `Door` to `Door 2`, or the next number
+that is free. Footage, groups, grants and alert rules stay with their camera.
+Each rename is a warning in the log as the server first starts (or in the output
+of `falcon migrate`), and a `camera.rename` in the audit log with both names. Give
+a renamed camera a better name in its settings, and correct scripts that use the
+old one.
+
 ## Go back
 
 Migrations run one way, and an older version refuses a database that a newer

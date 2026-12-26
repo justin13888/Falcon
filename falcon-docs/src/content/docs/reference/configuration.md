@@ -148,6 +148,8 @@ See [Accounts and access](../operations/accounts.md).
 - A section in the file replaces the stored one; an absent one is left alone.
 - A camera is created, or updated when its `id` exists. The label only names it
   in errors.
+- Two cameras with one name are refused, in the file or with one in the database.
+  Cameras of a file may trade names.
 - The whole file is checked before anything is written. A running server applies it
   within 10 s.
 - Sections of the configuration file are ignored, so an old single file imports
@@ -284,7 +286,7 @@ See [Sounds](../concepts/analysis.md#sounds).
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `id` | required | UUID | identifies the camera |
-| `name` | required | | shown name |
+| `name` | required | | shown name, which no other camera has. `Door` and `door` are two names |
 | `url` | required | `rtsp`, `synthetic` | main stream, recorded. No password in it |
 | `substream_url` | unset | `rtsp`, `synthetic` | small H.264 stream, analysed |
 | `username`, `password_env` | unset | | credentials, and the variable the import reads the password from |

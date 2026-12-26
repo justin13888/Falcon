@@ -47,6 +47,11 @@ pub enum DbError {
     #[error("conflict: {entity} {key:?} already exists")]
     Conflict { entity: &'static str, key: String },
 
+    /// The name belongs to another one, which the caller may not know; the
+    /// write changed nothing.
+    #[error("another {entity} is named {name:?}; choose another name")]
+    NameTaken { entity: &'static str, name: String },
+
     /// A retention hold (adr/0066) pins footage the delete would take.
     #[error(
         "held: {entity} {id} has footage under a retention hold; delete its holds, and let its \

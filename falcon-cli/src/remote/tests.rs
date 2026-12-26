@@ -8,7 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::api::{body, fields, printable, table};
 use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs};
-use super::cameras::{addition, update};
+use super::cameras::{addition, find, update};
 use super::export::Destination;
 use super::session::{Session, credential, in_clear, load, save};
 
@@ -296,4 +296,49 @@ fn a_download_appears_whole_or_not_at_all() {
     std::fs::create_dir(dir.path().join("folder")).unwrap();
     assert!(open("folder", true).is_err());
     assert!(open("missing/clip.mp4", false).is_err());
+}
+
+/// A server from before names were unique (adr/0089) may answer with two
+/// cameras of one name. Picking either could delete the wrong footage.
+#[tokio::test]
+async fn a_name_an_older_server_gives_two_cameras_picks_neither() {
+    let camera = |id: &str, name: &str| {
+        serde_json::json!({
+            "id": id, "name": name, "url": "rtsp://cam.lan/main", "transport": "tcp",
+            "state": "healthy", "state_detail": null,
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            "settings": {
+                "substream_url": null, "onvif_url": null, "onvif_events": false,
+                "motion_source": "luma", "onvif_motion_hold_seconds": 5.0,
+                "onvif_max_alarm_seconds": 300.0, "segment_duration_seconds": 2.0,
+                "llhls": true, "part_duration_seconds": 0.5, "motion_sensitivity": 0.02,
+                "motion_luma_threshold": 25, "motion_cooldown_seconds": 5.0,
+                "detection_enabled": true, "face_enabled": true, "talkback_enabled": false
+            },
+            "has_credentials": false, "zones": [], "masks": []
+        })
+    };
+    let (a, b, c) = (
+        "0192f7b8-7c80-7000-8000-0000000000a1",
+        "0192f7b8-7c80-7000-8000-0000000000a2",
+        "0192f7b8-7c80-7000-8000-0000000000a3",
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cameras"))
+        .respond_with(ResponseTemplate::new(200).set_body_json([
+            camera(a, "Door"),
+            camera(b, "Door"),
+            camera(c, "door"),
+        ]))
+        .mount(&server)
+        .await;
+    let client = Client::new(&server.uri())
+        .unwrap()
+        .with_bearer_auth("falcon_s_x".into());
+
+    let error = find(&client, "Door").await.unwrap_err().to_string();
+    assert!(error.contains(a) && error.contains(b), "{error}");
+    assert!(!error.contains(c), "names are compared exactly: {error}");
+    assert_eq!(find(&client, "door").await.unwrap().id.to_string(), c);
 }

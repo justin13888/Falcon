@@ -616,6 +616,13 @@ export class FakeApi {
     return row;
   }
 
+  /** As the server's index does: names are compared exactly. */
+  #refuseTakenName(name: string | null | undefined, renamed?: string): void {
+    if (this.cameras.some((c) => c.name === name && c.id !== renamed)) {
+      throw new Refusal(409, `another camera is named "${name}"; choose another name`);
+    }
+  }
+
   #remove<T extends { id: string }>(rows: T[], wanted: string | undefined): void {
     rows.splice(rows.indexOf(this.#find(rows, wanted)), 1);
   }
@@ -783,6 +790,7 @@ export class FakeApi {
       "POST /api/cameras",
       ({ body }) => {
         const { name, url } = body as Schemas["AddCamera"];
+        this.#refuseTakenName(name);
         const added = camera(randomUUID(), name, { url });
         this.cameras.push(added);
         return added;
@@ -794,6 +802,7 @@ export class FakeApi {
         const { settings, credentials, clear_credentials, ...rest } =
           body as Schemas["UpdateCamera"];
         const changed = this.#find(this.cameras, ids[0]);
+        this.#refuseTakenName(rest.name, changed.id);
         Object.assign(changed, rest);
         Object.assign(changed.settings, settings);
         if (credentials) changed.has_credentials = true;

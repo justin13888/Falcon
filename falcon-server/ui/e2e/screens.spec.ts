@@ -433,6 +433,30 @@ test("wizard: says why a camera could not be checked, and lets a failed one be a
   await expect(page.getByRole("button", { name: "Add it anyway" })).toBeEnabled();
 });
 
+test("cameras: a name in use is refused in words, and another one is taken", async ({ page }) => {
+  const taken = 'another camera is named "Front door"; choose another name';
+  await page.goto("/ui/cameras/new");
+  await page.getByLabel("Name", { exact: true }).fill("Front door");
+  await page.getByLabel("RTSP URL").fill("rtsp://shed.lan/main");
+  await page.getByRole("button", { name: "Check camera" }).click();
+  await page.getByRole("button", { name: "Add camera" }).click();
+  await expect(page.getByRole("alert")).toHaveText(taken);
+  // The check still holds: only the name changes.
+  await page.getByLabel("Name", { exact: true }).fill("Shed");
+  await page.getByRole("button", { name: "Add camera" }).click();
+  await expect(page.getByRole("heading", { name: "Shed" })).toBeVisible();
+
+  await page.goto(`/ui/cameras/${YARD}/settings`);
+  const form = page.locator("form").first();
+  await form.getByLabel("Name", { exact: true }).fill("Front door");
+  await form.getByRole("button", { name: "Save camera" }).click();
+  await expect(form.getByRole("alert")).toHaveText(taken);
+  await expect(form.getByText("Saved.")).toBeHidden();
+  await form.getByLabel("Name", { exact: true }).fill("Yard");
+  await form.getByRole("button", { name: "Save camera" }).click();
+  await expect(form.getByText("Saved.")).toBeVisible();
+});
+
 test("camera: its live picture, health and a snapshot", async ({ page }) => {
   await page.goto(`/ui/cameras/${FRONT}`);
   await expect(page.getByLabel("Front door, live")).toBeVisible();

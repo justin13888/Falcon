@@ -1451,3 +1451,53 @@ async fn a_camera_check_that_cannot_run_says_why() {
         h.client.assert_conformance();
     }
 }
+
+/// A name in use is a 409 that says so, on add and on rename, and nothing
+/// is stored or applied. A camera may be renamed to the name it has, a name
+/// that differs in case is another name, and a removed camera's is free.
+#[tokio::test]
+async fn a_name_in_use_is_refused_on_add_and_rename() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let porch = h.camera("porch").await;
+    let gate = h.camera("gate").await;
+    let add = async |name: &str| {
+        h.client
+            .post("/api/cameras")
+            .bearer(ADMIN)
+            .json(&json!({ "name": name, "url": "rtsp://cam.lan/main" }))
+            .send()
+            .await
+    };
+    let rename = async |name: &str| {
+        h.client
+            .patch(&format!("/api/cameras/{gate}"))
+            .bearer(ADMIN)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+    };
+
+    for res in [add("porch").await, rename("porch").await] {
+        res.assert_problem(409, &problem("conflict"));
+        assert_eq!(
+            res.json::<Value>()["detail"],
+            "another camera is named \"porch\"; choose another name"
+        );
+    }
+    assert!(lifecycle.calls().is_empty(), "{:?}", lifecycle.calls());
+    let stored = h.infra.repos.cameras.list(10, 0).await.unwrap();
+    let names: Vec<_> = stored.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["gate", "porch"]);
+
+    rename("gate").await.assert_status(200);
+    add("Porch").await.assert_status(201);
+    h.client
+        .delete(&format!("/api/cameras/{porch}"))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_status(204);
+    rename("porch").await.assert_status(200);
+    h.client.assert_conformance();
+}
