@@ -21,36 +21,12 @@ all-features = true
 unmaintained = "workspace"
 unsound = "workspace"
 yanked = "deny"
-# Every entry is debt with an owner, never a waiver: these are the
-# advisories the lockfile held when this policy landed, each removed by the
-# dependency upgrade in #25, which must leave this list empty. A new advisory
-# fails the tier until it is fixed or listed here with the issue that
-# removes it.
-ignore = [
-    { id = "RUSTSEC-2024-0421", reason = "idna: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2025-0047", reason = "slab: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2025-0055", reason = "tracing-subscriber: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0007", reason = "bytes: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0097", reason = "rand: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0204", reason = "crossbeam-epoch: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0258", reason = "h2: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0285", reason = "rustls: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0346", reason = "rustls: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0348", reason = "rustls: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0349", reason = "rustls: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0381", reason = "webpki-roots: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0386", reason = "tokio: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0486", reason = "rustix: removed by the upgrade in #25" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono: removed by the upgrade in #25" },
-]
+# Every entry is debt with an owner, never a waiver. A new advisory fails
+# the tier until it is fixed or listed here by id, with a reason naming the
+# issue that removes it. Remove an entry once `mise run deny` reports it as
+# `advisory-not-detected`: left behind, it would hide the advisory if a
+# later lockfile change brought an affected version back.
+ignore = []
 
 [licenses]
 # AGPL-3.0-compatible permissive and weak-copyleft licenses only. A crate
