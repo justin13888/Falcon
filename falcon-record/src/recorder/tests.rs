@@ -1,3 +1,5 @@
+mod opening;
+
 use std::time::Duration;
 
 use falcon_core::{BroadcastEventBus, RecordingCursors};
