@@ -266,11 +266,7 @@ impl Recorder {
     ) -> Result<(), RecordError> {
         use futures::StreamExt as _;
 
-        let init_segment = self.muxer.init_segment(params).await?;
-        if !init_segment.is_empty() {
-            self.upload_init_segment(*recording_id, init_segment)
-                .await?;
-        }
+        self.store_init_segment(*recording_id, params).await?;
 
         loop {
             tokio::select! {
@@ -306,23 +302,34 @@ impl Recorder {
                         // sets — SPS/PPS, plus VPS on H.265 — that byte-differ
                         // from the current ones): roll over to a fresh
                         // recording so the one-init-per-recording model stays
-                        // true and playback keeps working.
+                        // true and playback keeps working. At the keyframe a
+                        // recording starts at, nothing is stored under the old
+                        // sets yet: it takes the new ones itself (adr/0090).
                         if frame.is_keyframe
                             && let FrameKind::Video(codec) = frame.kind
-                            && let Some(sets) =
-                                falcon_media::nal::extract_inband_parameter_sets(codec, &frame.payload)
-                            && !params.codec_config_eq(&sets)
                         {
-                            self.rollover_recording(
-                                recording_id,
-                                sequence,
-                                recording_ended,
-                                params,
-                                buffer,
-                                sets,
-                                frame.pts,
-                            )
-                            .await?;
+                            let starts_here = opening.reach_keyframe(frame.pts);
+                            if let Some(sets) = falcon_media::nal::extract_inband_parameter_sets(
+                                codec,
+                                &frame.payload,
+                            ) && !params.codec_config_eq(&sets)
+                            {
+                                if starts_here {
+                                    recording::adopt(params, sets);
+                                    self.store_init_segment(*recording_id, params).await?;
+                                } else {
+                                    self.rollover_recording(
+                                        recording_id,
+                                        sequence,
+                                        recording_ended,
+                                        params,
+                                        buffer,
+                                        sets,
+                                        frame.pts,
+                                    )
+                                    .await?;
+                                }
+                            }
                         }
                         // The verdict marks the frame's chunk; it never
                         // drops the frame (adr/0066). The gate answers

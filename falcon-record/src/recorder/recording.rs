@@ -14,6 +14,16 @@ use tracing::{debug, info, warn};
 use super::Recorder;
 use crate::error::RecordError;
 
+/// Take in-band parameter sets as the stream's. The size is cleared, so that
+/// the muxer derives it from the new SPS.
+pub(super) fn adopt(params: &mut StreamParameters, sets: ParameterSets) {
+    params.vps = sets.vps;
+    params.sps = sets.sps;
+    params.pps = sets.pps;
+    params.width = None;
+    params.height = None;
+}
+
 impl Recorder {
     /// Finalize the current recording and start a fresh one with the new codec
     /// configuration: drain + emit the buffered segment (audio partitioned at
@@ -55,11 +65,7 @@ impl Recorder {
             .await?;
         *recording_ended = true;
 
-        params.vps = sets.vps;
-        params.sps = sets.sps;
-        params.pps = sets.pps;
-        params.width = None;
-        params.height = None;
+        adopt(params, sets);
 
         let recording = self
             .recordings
@@ -72,12 +78,7 @@ impl Recorder {
         self.open_cursor(*recording_id);
         *recording_ended = false;
         *sequence = 0;
-        // `init_segment` also resets the muxer's fragment numbering.
-        let init_segment = self.muxer.init_segment(params).await?;
-        if !init_segment.is_empty() {
-            self.upload_init_segment(*recording_id, init_segment)
-                .await?;
-        }
+        self.store_init_segment(*recording_id, params).await?;
         counter!("falcon_recorder_param_rollovers_total",
             "camera" => self.config.camera_id.to_string())
         .increment(1);
@@ -117,7 +118,22 @@ impl Recorder {
         }
     }
 
-    pub(super) async fn upload_init_segment(
+    /// Build and store the init segment of a recording with no segments yet,
+    /// replacing one it already has. Building it also resets the muxer's
+    /// fragment numbering.
+    pub(super) async fn store_init_segment(
+        &self,
+        recording_id: RecordingId,
+        params: &StreamParameters,
+    ) -> Result<(), RecordError> {
+        let init_segment = self.muxer.init_segment(params).await?;
+        if init_segment.is_empty() {
+            return Ok(());
+        }
+        self.upload_init_segment(recording_id, init_segment).await
+    }
+
+    async fn upload_init_segment(
         &self,
         recording_id: RecordingId,
         body: Bytes,

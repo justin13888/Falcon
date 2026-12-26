@@ -28,6 +28,8 @@ pub(super) struct Opening {
     held_from: Option<Duration>,
     /// PTS the recording starts at, once it has started.
     start: Option<Duration>,
+    /// Whether the gate saw motion in video discarded at the keyframe.
+    motion_before: bool,
 }
 
 impl Opening {
@@ -38,6 +40,7 @@ impl Opening {
             held: Vec::new(),
             held_from: None,
             start: None,
+            motion_before: false,
         }
     }
 
@@ -45,15 +48,22 @@ impl Opening {
     /// order. The first returned is the video frame the recording starts at.
     pub(super) fn admit(&mut self, frame: MediaFrame, motion: bool) -> Vec<Judged> {
         let is_video = matches!(frame.kind, FrameKind::Video(_));
-        let judged = Judged { frame, motion };
+        let mut judged = Judged { frame, motion };
+        if is_video && judged.frame.is_keyframe {
+            self.reach_keyframe(judged.frame.pts);
+        }
         if let Some(start) = self.start {
+            if is_video {
+                // Motion seen while waiting is carried onto the keyframe, so
+                // that retention keeps the footage that follows.
+                judged.motion |= std::mem::take(&mut self.motion_before);
+                let audio = std::mem::take(&mut self.held);
+                return std::iter::once(judged).chain(audio).collect();
+            }
             // Audio that plays before the video has no place on the
             // recording's clock, which starts with it.
-            let plays = is_video || judged.frame.pts >= start;
+            let plays = judged.frame.pts >= start;
             return plays.then_some(judged).into_iter().collect();
-        }
-        if is_video && judged.frame.is_keyframe {
-            return self.start_at_keyframe(judged);
         }
         let Some(from) = self
             .held_from
@@ -79,25 +89,26 @@ impl Opening {
         self.release()
     }
 
-    /// Start at `keyframe`. Audio that arrived ahead of it and plays from it
-    /// on is kept; motion seen while waiting is carried onto it, so that
-    /// retention keeps the footage that follows.
-    fn start_at_keyframe(&mut self, mut keyframe: Judged) -> Vec<Judged> {
-        let start = keyframe.frame.pts;
-        self.start = Some(start);
-        let held = std::mem::take(&mut self.held);
+    /// A video keyframe that plays at `pts` has come, and is the next frame
+    /// to admit. Returns whether the recording starts at it: the video held
+    /// is then discarded, whatever becomes of the keyframe, and audio that
+    /// plays from it on waits to follow it.
+    pub(super) fn reach_keyframe(&mut self, pts: Duration) -> bool {
+        if self.start.is_some() {
+            return false;
+        }
+        self.start = Some(pts);
         if let Some(from) = self.held_from {
             info!(
-                frames = held.len(),
-                seconds = start.saturating_sub(from).as_secs_f64(),
+                frames = self.held.len(),
+                seconds = pts.saturating_sub(from).as_secs_f64(),
                 "recording starts at the first keyframe; what came before it does not decode"
             );
         }
-        keyframe.motion |= held.iter().any(|h| h.motion);
-        let audio = held
-            .into_iter()
-            .filter(|h| matches!(h.frame.kind, FrameKind::Audio(_)) && h.frame.pts >= start);
-        std::iter::once(keyframe).chain(audio).collect()
+        self.motion_before = self.held.iter().any(|h| h.motion);
+        self.held
+            .retain(|h| matches!(h.frame.kind, FrameKind::Audio(_)) && h.frame.pts >= pts);
+        true
     }
 
     /// Start at the first video frame held, with every one.

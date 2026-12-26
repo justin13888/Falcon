@@ -13,6 +13,9 @@ context {
 decision {
   "This record adds to record 66, whose decisions stand but for one: video before a session's first keyframe is not written. The recording's first segment, its stored start time and its media clock all begin at that keyframe."
   "The recorder holds a session's frames in memory from its first video frame. At a keyframe it discards the video held; from then on every frame is written."
+  "A first keyframe that carries other parameter sets than the session was described with starts this same recording, and its init segment is written again. Nothing was stored under the earlier one, so no empty recording is left."
+  "From then on, such a change starts a new recording."
+  "A recording that fails at that keyframe writes nothing of what came before it."
   "Audio that plays before the first video frame written is discarded, even when it arrives after it. Audio that plays from then on is kept, even when it arrived ahead of the keyframe."
   "After 8 s of media without a keyframe, the longest a segment gets, the recording starts at the first video frame held and all of it is written. A session that ends before a keyframe writes what it held too."
   "Such a recording's first segment is stored as not keyframe-aligned. It is listed as long as the media in it, but a decoder may show nothing until a keyframe comes."
