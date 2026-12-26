@@ -1,0 +1,61 @@
+amends "Adr.pkl"
+
+id = 89
+title = "A camera's name belongs to one camera"
+status = "accepted"
+date = "2026-12-25"
+context {
+  "The API described `AddCamera.name` as unique among cameras, but nothing enforced it: two cameras added with one name both got it (#137)."
+  "Nothing stored refers to a camera by its name: groups, grants, alert rules, holds, exports, backups and imported files all name its id. People and scripts do use the name: `falcon` takes it wherever it takes a camera."
+  "Existing databases may hold cameras that share a name, and an upgrade must not fail on them."
+  "Several servers may write to one PostgreSQL database, so a check made before a write proves nothing about the write."
+}
+decision {
+  "This record adds to record 46, whose decisions stand. A unique index on the camera's name, in both databases, decides. No write is preceded by a check that could be out of date."
+  "Two names are the same when they are equal byte for byte. Case, surrounding spaces and Unicode form count, and no name is changed on its way in. Index, API, `falcon` and `falcon config import` all compare this way."
+  "Adding or renaming a camera to a name in use is a 409 whose detail names it, and changes nothing. Writing a camera its own name succeeds."
+  "Removing a camera deletes its row, so its name is free at once."
+  "Migration 35 renames before it adds the index. Of the cameras that share a name the oldest keeps it, by creation time and then id. The others get the name, a space and the lowest number from 2 that gives a name no camera had."
+  "So Door, Door and Door 2 become Door, Door 3 and Door 2, the same on both databases. Names have no length limit, so no number is ever cut off."
+  "Each rename bumps the camera's `config_revision` and writes an audit entry, `camera.rename` by `system`, with both names. The process that migrated also logs a warning for each."
+  "On PostgreSQL the migration locks `cameras` against writes, so a server of the old version cannot add a duplicate between the renames and the index."
+  "PostgreSQL's index is over the SHA-256 of the name: a B-tree entry holds at most about 2,700 bytes, and a longer name would fail the upgrade."
+  "`falcon config import` compares the names as the file would leave them, among its own cameras and with every stored camera not in it, before it writes anything."
+  "Cameras of one file may trade names. One that still holds a name the file gives to another is first renamed to that name with its own id after it."
+}
+consequences {
+  "A client that added cameras under one name, or renamed one to a name in use, now gets a 409: a breaking change to the API."
+  "`falcon` finds at most one camera by name. It keeps refusing an ambiguous one, since it may talk to an older server."
+  "A configuration file with two cameras of one name no longer imports; it names both labels. A file imported before the upgrade gives a renamed camera its old name again, and is refused while another camera has it."
+  "Names that look alike, such as Door and door, can still be two cameras."
+  "While an import that trades names runs, and after one that was cut short, a camera may show its name with its id after it. Importing the file again finishes it."
+}
+alternatives {
+  new {
+    option = "Stop promising unique names"
+    rejectedBecause =
+      "Alerts, lists and the command line show and take names. Two cameras of one name cannot be told apart there, and removing the wrong one deletes its footage."
+  }
+  new {
+    option = "Compare without case or surrounding spaces"
+    rejectedBecause =
+      "SQLite folds case for ASCII alone and PostgreSQL by its locale, so the two would disagree, and upgrades would rename more cameras than anybody asked for."
+  }
+  new {
+    option = "Refuse to start until an operator has renamed the duplicates"
+    rejectedBecause =
+      "Recording would stop on an upgrade until somebody notices, and the server that offers the rename would be the one not running."
+  }
+  new {
+    option = "Add part of the camera's id to a duplicate name"
+    rejectedBecause =
+      "It cannot collide in practice, but nobody can read it out or remember it. A number is as safe once the names in use are left out."
+  }
+  new {
+    option = "Limit the length of a name instead of hashing it"
+    rejectedBecause =
+      "It would refuse names that work today and force the upgrade to shorten them, to gain a plainer index on one database."
+  }
+}
+issues { 137 }
+tags { "api"; "database"; "config" }

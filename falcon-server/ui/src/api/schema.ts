@@ -16,8 +16,9 @@ export interface paths {
         put?: never;
         /**
          * Adds a camera and starts recording it.
-         * @description Absent settings take their defaults. A camera whose chain cannot start
-         *     is still added, unhealthy, and retried when it is next changed.
+         * @description Absent settings take their defaults. A name another camera has is a 409.
+         *     A camera whose chain cannot start is still added, unhealthy, and retried
+         *     when it is next changed.
          */
         post: operations["add_camera"];
         delete?: never;
@@ -43,8 +44,9 @@ export interface paths {
         head?: never;
         /**
          * Changes a camera, and rebuilds its running chain on the result.
-         * @description Absent fields keep their value. The change is committed and audited even
-         *     when the rebuild fails; the camera is then unhealthy with the reason.
+         * @description Absent fields keep their value. A name another camera has is a 409. The
+         *     change is committed and audited even when the rebuild fails; the camera
+         *     is then unhealthy with the reason.
          */
         patch: operations["update_camera"];
         trace?: never;
@@ -1727,7 +1729,10 @@ export interface components {
         };
         /** @description A camera to add. It starts recording as soon as it is added. */
         AddCamera: {
-            /** @description Unique among cameras. */
+            /**
+             * @description Unique among cameras: one in use is a 409. Names are compared
+             *     exactly, so case and spaces count.
+             */
             name: string;
             /** @description An `rtsp://` or `synthetic://` URL, without credentials in it. */
             url: string;
@@ -1739,6 +1744,7 @@ export interface components {
         };
         /** @description The fields of a camera to change; absent fields keep their value. */
         UpdateCamera: {
+            /** @description Unique among cameras: another camera's name is a 409. */
             name?: string | null;
             /** @description An `rtsp://` or `synthetic://` URL, without credentials in it. */
             url?: string | null;

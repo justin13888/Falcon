@@ -122,8 +122,8 @@ async fn all(client: &Client) -> Result<Vec<Camera>> {
     Ok(cameras)
 }
 
-/// The camera `wanted` names, by id or by name. The server lets two cameras
-/// share a name, and picking one could remove the wrong one's footage.
+/// The camera `wanted` names, by id or by name. An older server lets two
+/// cameras share a name, and picking one could remove the wrong one's footage.
 pub(super) async fn find(client: &Client, wanted: &str) -> Result<Camera> {
     if let Ok(id) = wanted.parse::<Uuid>() {
         return body(client.get_camera(id).await);

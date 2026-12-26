@@ -62,9 +62,10 @@ async fn the_state_of_a_camera_is_its_holders_to_write(pool: Pool) {
 }
 
 async fn store_camera(pool: &Pool) -> CameraId {
+    let id = CameraId::new();
     let camera = Camera {
-        id: CameraId::new(),
-        name: "c".into(),
+        id,
+        name: id.to_string(),
         url: "rtsp://".into(),
         transport: "tcp".into(),
         state: CameraState::Disabled,

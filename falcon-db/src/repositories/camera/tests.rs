@@ -28,6 +28,7 @@ contract_tests!(
     a_name_is_one_cameras_on_every_write,
     names_are_compared_exactly_at_any_length,
     of_two_racing_writes_of_one_name_one_succeeds,
+    migration_0035_gives_every_camera_a_name_of_its_own,
 );
 
 fn make_record(name: &str) -> CameraRecord {
@@ -311,8 +312,9 @@ async fn set_state_returns_not_found_for_unknown_id(pool: Pool) {
 
 async fn duplicate_id_is_a_conflict(pool: Pool) {
     let repo = SqlxCameraRepo::new(pool);
-    let cam = make_camera("x");
+    let mut cam = make_camera("x");
     repo.create(&cam).await.unwrap();
+    cam.name = "y".into();
     let err = repo.create(&cam).await.unwrap_err();
     assert!(matches!(
         err,
@@ -545,5 +547,106 @@ async fn of_two_racing_writes_of_one_name_one_succeeds(pool: Pool) {
         b.camera.name.clone_from(&name);
         let (added, renamed) = tokio::join!(repo.create_record(&a), repo.update_record(&b));
         assert!(added.is_ok() != renamed.is_ok(), "{added:?} {renamed:?}");
+    }
+}
+
+/// Migration 35 over cameras that share names, as an upgrade runs it: the
+/// oldest keeps the name, the others get the lowest free number, and what it
+/// did is in the audit log and handed to `migrate` to log, once.
+async fn migration_0035_gives_every_camera_a_name_of_its_own(pool: Pool) {
+    let repo = SqlxCameraRepo::new(pool.clone());
+    on_pool!(pool, |p| {
+        for undo in [
+            "DROP INDEX idx_cameras_name",
+            "DELETE FROM _sqlx_migrations WHERE version = 35",
+        ] {
+            sqlx::query(undo).execute(p).await.unwrap();
+        }
+    });
+    let long = "ü".repeat(5000);
+    // Oldest first but for the last, whose creation time makes it the oldest;
+    // the two that share a time go by their ids.
+    let cameras: Vec<(&str, i64, String)> = vec![
+        ("Door", 2, "Door 3".into()),
+        ("Door", 2, "Door 4".into()),
+        ("Door 2", 3, "Door 2".into()),
+        ("Door 2", 4, "Door 2 2".into()),
+        ("door", 5, "door".into()),
+        ("Door ", 6, "Door ".into()),
+        ("Tür \"\\ 1", 7, "Tür \"\\ 1".into()),
+        ("Tür \"\\ 1", 8, "Tür \"\\ 1 2".into()),
+        (&long, 9, long.clone()),
+        (&long, 10, format!("{long} 2")),
+        ("Door", 1, "Door".into()),
+    ];
+    let mut wanted = Vec::new();
+    for (i, (name, created, new_name)) in cameras.iter().enumerate() {
+        let mut record = make_record(name);
+        record.camera.id =
+            CameraId::from_uuid(uuid::Uuid::from_u128(0xa0 + u128::try_from(i).unwrap()));
+        record.camera.created_at = Timestamp::from_second(*created).unwrap();
+        repo.create_record(&record).await.unwrap();
+        wanted.push((record, new_name.clone()));
+    }
+
+    let renames = pool.apply_migrations().await.unwrap();
+
+    let mut expected = Vec::new();
+    for (mut record, new_name) in wanted {
+        let id = record.camera.id;
+        let stored = repo.get_record(id).await.unwrap().unwrap();
+        if new_name != record.camera.name {
+            let old_name = std::mem::replace(&mut record.camera.name, new_name.clone());
+            expected.push((id.to_string(), old_name, new_name));
+            assert!(stored.camera.updated_at > record.camera.updated_at);
+            record.camera.updated_at = stored.camera.updated_at;
+            record.config_revision = 2;
+        }
+        assert_eq!(stored, record, "only the name changes");
+    }
+    let renames: Vec<_> = renames
+        .into_iter()
+        .map(|r| (r.camera_id, r.from, r.to))
+        .collect();
+    assert_eq!(renames, expected);
+    let audit = crate::repositories::SqlxAuditRepo::new(pool.clone());
+    let entries = crate::repositories::AuditRepo::list(&audit, None, Some("camera".into()), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), expected.len());
+    assert!(entries.iter().all(|e| e.action == "camera.rename"));
+
+    repo.create(&make_camera("Door")).await.unwrap_err();
+    assert_eq!(pool.apply_migrations().await.unwrap(), [], "said once");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    /// Whatever cameras an SQLite database holds, the migration ends with
+    /// distinct names, and changes none that was one camera's alone.
+    #[test]
+    fn migration_0035_never_picks_a_name_in_use(
+        names in proptest::collection::vec("(a|b)( [2-4]){0,2}", 0..14),
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+            for undo in [
+                "DROP INDEX idx_cameras_name",
+                "DELETE FROM _sqlx_migrations WHERE version = 35",
+            ] {
+                sqlx::query(undo).execute(pool.sqlite()).await.unwrap();
+            }
+            let repo = SqlxCameraRepo::new(pool.clone());
+            for name in &names {
+                repo.create(&make_camera(name)).await.unwrap();
+            }
+            pool.migrate().await.unwrap();
+            let after: std::collections::BTreeSet<_> = repo
+                .list(50, 0).await.unwrap().into_iter().map(|c| c.name).collect();
+            assert_eq!(after.len(), names.len());
+            assert!(names.iter().all(|name| after.contains(name)));
+        });
     }
 }

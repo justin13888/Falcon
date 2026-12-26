@@ -152,8 +152,9 @@ pub(crate) async fn list_cameras(
 
 /// Adds a camera and starts recording it.
 ///
-/// Absent settings take their defaults. A camera whose chain cannot start
-/// is still added, unhealthy, and retried when it is next changed.
+/// Absent settings take their defaults. A name another camera has is a 409.
+/// A camera whose chain cannot start is still added, unhealthy, and retried
+/// when it is next changed.
 #[kynos::post("/cameras")]
 pub(crate) async fn add_camera(
     caller: Scoped<Caller, Admin>,
@@ -233,8 +234,9 @@ pub(crate) async fn get_camera(
 
 /// Changes a camera, and rebuilds its running chain on the result.
 ///
-/// Absent fields keep their value. The change is committed and audited even
-/// when the rebuild fails; the camera is then unhealthy with the reason.
+/// Absent fields keep their value. A name another camera has is a 409. The
+/// change is committed and audited even when the rebuild fails; the camera
+/// is then unhealthy with the reason.
 #[kynos::patch("/cameras/{camera_id}")]
 pub(crate) async fn update_camera(
     caller: Scoped<Caller, Admin>,

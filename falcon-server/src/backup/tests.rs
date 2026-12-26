@@ -84,7 +84,7 @@ impl Server {
             .cameras
             .create(&Camera {
                 id: camera,
-                name: "front".into(),
+                name: camera.to_string(),
                 url: "rtsp://".into(),
                 transport: "tcp".into(),
                 state: CameraState::Disabled,

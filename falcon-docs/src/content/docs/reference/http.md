@@ -26,7 +26,7 @@ Errors are `application/problem+json` (RFC 9457). Act on the status and `type`;
 | Status | |
 | --- | --- |
 | 401, 403 | not signed in; not allowed |
-| 409 | somebody else changed it first: read it again |
+| 409 | somebody else changed it first: read it again. Or the name is in use: choose another |
 | 413 | the body is over 1 MiB (16 MiB for face photos) |
 | 422 | understood, but not possible |
 | 429 | too many failed sign-ins |

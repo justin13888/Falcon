@@ -15,9 +15,11 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use tracing::{info, instrument, warn};
 
+use self::camera_renames::CameraRename;
 use self::sanitize::sanitize_url;
 use crate::error::DbError;
 
+mod camera_renames;
 mod sanitize;
 
 /// The database a [`Pool`] talks to, chosen by the URL's scheme.
@@ -105,15 +107,33 @@ impl Pool {
     /// `./migrations/sqlite` or `./migrations/postgres` (adr/0006). On
     /// PostgreSQL sqlx holds an advisory lock while it migrates, so replicas
     /// booting together apply each migration once.
+    ///
+    /// Logs each camera that had to be renamed (adr/0089).
     #[instrument(skip(self))]
     pub async fn migrate(&self) -> Result<(), DbError> {
+        for rename in self.apply_migrations().await? {
+            rename.log();
+        }
+        info!("migrations applied");
+        Ok(())
+    }
+
+    /// Apply the migrations and return the cameras they renamed.
+    pub(crate) async fn apply_migrations(&self) -> Result<Vec<CameraRename>, DbError> {
+        let renames_pending = camera_renames::pending(self).await;
         match &self.inner {
             Inner::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite").run(pool).await,
             Inner::Postgres(pool) => sqlx::migrate!("./migrations/postgres").run(pool).await,
         }
         .map_err(DbError::Migrate)?;
-        info!("migrations applied");
-        Ok(())
+        if !renames_pending {
+            return Ok(Vec::new());
+        }
+        // The upgrade is done, and stands whether or not this can be read.
+        Ok(camera_renames::read(self).await.unwrap_or_else(|error| {
+            warn!(%error, "the cameras renamed are in the audit log alone, as camera.rename");
+            Vec::new()
+        }))
     }
 
     /// The underlying sqlx pool. Repository implementations live in this

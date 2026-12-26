@@ -127,7 +127,8 @@ impl Camera {
 /// A camera to add. It starts recording as soon as it is added.
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct AddCamera {
-    /// Unique among cameras.
+    /// Unique among cameras: one in use is a 409. Names are compared
+    /// exactly, so case and spaces count.
     pub name: String,
     /// An `rtsp://` or `synthetic://` URL, without credentials in it.
     pub url: String,
@@ -141,6 +142,7 @@ pub struct AddCamera {
 /// The fields of a camera to change; absent fields keep their value.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Schema)]
 pub struct UpdateCamera {
+    /// Unique among cameras: another camera's name is a 409.
     pub name: Option<String>,
     /// An `rtsp://` or `synthetic://` URL, without credentials in it.
     pub url: Option<String>,

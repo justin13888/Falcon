@@ -427,12 +427,19 @@ async fn cameras_are_added_changed_and_removed() {
     let error = refused(&site.remote("admin", &["cameras", "show", "Front"]));
     assert!(error.contains("no camera is named 'Front'"), "{error}");
 
-    // A name two cameras share names neither: removing either is by id.
-    let twin = site.json("admin", &["cameras", "add", "Front door", url]);
-    let twin = twin["id"].as_str().unwrap();
-    let error = refused(&site.remote("admin", &["cameras", "remove", "Front door", "--yes"]));
-    assert!(error.contains(id) && error.contains(twin), "{error}");
-    ok(&site.remote("admin", &["cameras", "remove", twin, "--yes"]));
+    // The name is taken until the camera is gone or renamed.
+    ok(&site.remote("admin", &["cameras", "add", "Back", url]));
+    for taking in [
+        &["cameras", "add", "Front door", url][..],
+        &["cameras", "update", "Back", "--name", "Front door"],
+    ] {
+        let error = refused(&site.remote("admin", taking));
+        assert!(
+            error.contains("another camera is named \"Front door\""),
+            "{error}"
+        );
+    }
+    ok(&site.remote("admin", &["cameras", "remove", "Back", "--yes"]));
 
     // Its footage goes with it, so removing asks to be told.
     let error = refused(&site.remote("admin", &["cameras", "remove", id]));
