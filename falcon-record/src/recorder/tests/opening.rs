@@ -144,12 +144,16 @@ struct Rig {
 
 impl Rig {
     async fn new(motion: Arc<dyn MotionGate>) -> Self {
+        Self::with_muxer(motion, Arc::new(Mp4SegmentMuxer::new())).await
+    }
+
+    async fn with_muxer(motion: Arc<dyn MotionGate>, muxer: Arc<dyn SegmentMuxer>) -> Self {
         let camera_id = CameraId::new();
         let (pool, media) = setup(camera_id).await;
         let recorder = Recorder::new(
             RecorderConfig::defaults_for_camera(camera_id),
             media.clone(),
-            Arc::new(Mp4SegmentMuxer::new()),
+            muxer,
             motion,
             Arc::new(SqlxSegmentRepo::new(pool.clone())),
             chunk_repo(&pool),
@@ -169,12 +173,33 @@ impl Rig {
         params: StreamParameters,
         frames: Vec<MediaFrame>,
     ) -> Vec<(Segment, Vec<Run>)> {
+        let recording = self.run(params, frames).await.unwrap();
+        self.stored(recording).await
+    }
+
+    async fn run(
+        &self,
+        params: StreamParameters,
+        frames: Vec<MediaFrame>,
+    ) -> Result<RecordingId, RecordError> {
         let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
-        let recording = self
-            .recorder
+        self.recorder
             .run(params, stream, CancellationToken::new())
             .await
+    }
+
+    /// The camera's recordings, oldest first.
+    async fn recordings(&self) -> Vec<Recording> {
+        let mut all = SqlxRecordingRepo::new(self.pool.clone())
+            .list_for_camera(self.recorder.config.camera_id, 100, 0)
+            .await
             .unwrap();
+        all.sort_by_key(|r| r.started_at);
+        all
+    }
+
+    /// What was stored of `recording`.
+    async fn stored(&self, recording: RecordingId) -> Vec<(Segment, Vec<Run>)> {
         let mut stored = Vec::new();
         for segment in SqlxSegmentRepo::new(self.pool.clone())
             .list_for_recording(recording, u32::MAX, 0)
@@ -349,6 +374,225 @@ async fn motion_before_the_first_keyframe_marks_the_first_chunk() {
     let key = &stored[0].0.storage_key;
     let chunk = chunk_repo(&rig.pool).get(key).await.unwrap().unwrap();
     assert!(chunk.motion);
+}
+
+/// `params` with another parameter set, as a camera sends in band once its
+/// settings changed after the session was described.
+fn changed(codec: VideoCodec) -> StreamParameters {
+    let mut params = params(codec, false);
+    let sets = match codec {
+        VideoCodec::H264 => &mut params.sps,
+        VideoCodec::H265 => &mut params.vps,
+    };
+    let mut nal = sets[0].to_vec();
+    *nal.last_mut().unwrap() ^= 0x10;
+    sets[0] = Bytes::from(nal);
+    params
+}
+
+/// `session`, whose keyframes carry the parameter sets of `changed`.
+fn changed_session(codec: VideoCodec, first_keyframe: u64, count: u64) -> Vec<MediaFrame> {
+    let sets = changed(codec);
+    let sets = [sets.vps, sets.sps, sets.pps].concat().concat();
+    let mut frames = session(codec, Timestamp::now(), first_keyframe, count);
+    for frame in frames.iter_mut().filter(|f| f.is_keyframe) {
+        frame.payload = Bytes::from([&sets[..], &frame.payload[..]].concat());
+    }
+    frames
+}
+
+/// The parameter set `changed` changes, without its start code.
+fn changing_set(params: &StreamParameters) -> &[u8] {
+    &params.vps.first().unwrap_or(&params.sps[0])[4..]
+}
+
+/// A first keyframe whose parameter sets differ from the session's starts
+/// the one recording there is, under those sets.
+#[tokio::test]
+async fn a_first_keyframe_with_new_parameter_sets_leaves_no_empty_recording() {
+    for codec in [VideoCodec::H264, VideoCodec::H265] {
+        for first_keyframe in [0, 25] {
+            let rig = Rig::new(Arc::new(AlwaysRecord)).await;
+            let stored = rig
+                .record(
+                    params(codec, false),
+                    changed_session(codec, first_keyframe, 130),
+                )
+                .await;
+            assert_eq!(samples(&stored) as u64, 130 - first_keyframe);
+            assert!(stored[0].1[0].samples[0].1, "starts on a sync sample");
+            assert_eq!(stored[0].0.sequence, 0);
+            assert_in_step(&stored);
+
+            let recordings = rig.recordings().await;
+            assert_eq!(recordings.len(), 1, "{codec:?}: {recordings:?}");
+            assert_eq!(recordings[0].status, RecordingStatus::Completed);
+            let key = StorageKey::new(recordings[0].init_storage_key.clone().unwrap()).unwrap();
+            let init = rig
+                .media
+                .get_object(&key, recordings[0].camera_id)
+                .await
+                .unwrap();
+            let holds = |set: &[u8]| init.windows(set.len()).any(|w| w == set);
+            assert!(holds(changing_set(&changed(codec))), "{codec:?}");
+            assert!(!holds(changing_set(&params(codec, false))), "{codec:?}");
+        }
+    }
+}
+
+/// Builds one init segment and no other.
+struct OneInit {
+    inner: Mp4SegmentMuxer,
+    built: std::sync::atomic::AtomicBool,
+}
+
+impl OneInit {
+    fn new() -> Self {
+        Self {
+            inner: Mp4SegmentMuxer::new(),
+            built: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SegmentMuxer for OneInit {
+    async fn init_segment(
+        &self,
+        params: &StreamParameters,
+    ) -> Result<Bytes, falcon_media::StreamError> {
+        if self.built.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(falcon_media::StreamError::Ingest("no second init".into()));
+        }
+        self.inner.init_segment(params).await
+    }
+    async fn build_segment(
+        &self,
+        params: &StreamParameters,
+        frames: &[MediaFrame],
+        duration: Duration,
+    ) -> Result<Bytes, falcon_media::StreamError> {
+        self.inner.build_segment(params, frames, duration).await
+    }
+    fn name(&self) -> &'static str {
+        "one-init"
+    }
+    fn content_type(&self) -> &'static str {
+        self.inner.content_type()
+    }
+}
+
+/// A gate that fails on keyframes.
+struct NoKeyframes;
+
+#[async_trait::async_trait]
+impl MotionGate for NoKeyframes {
+    async fn decide(
+        &self,
+        frame: &MediaFrame,
+    ) -> Result<MotionDecision, falcon_media::StreamError> {
+        if frame.is_keyframe {
+            return Err(falcon_media::StreamError::Ingest("a keyframe".into()));
+        }
+        Ok(MotionDecision::Skip)
+    }
+    fn name(&self) -> &'static str {
+        "no-keyframes"
+    }
+}
+
+/// Video held for a keyframe is worthless once one has come, even where the
+/// recording then fails to start at it.
+#[tokio::test]
+async fn a_recording_that_fails_at_its_first_keyframe_stores_nothing_before_it() {
+    for codec in [VideoCodec::H264, VideoCodec::H265] {
+        let unmuxed = Rig::with_muxer(Arc::new(AlwaysRecord), Arc::new(OneInit::new())).await;
+        let ungated = Rig::new(Arc::new(NoKeyframes)).await;
+        for rig in [unmuxed, ungated] {
+            rig.run(params(codec, false), changed_session(codec, 25, 130))
+                .await
+                .unwrap_err();
+            let recordings = rig.recordings().await;
+            assert_eq!(recordings.len(), 1, "{codec:?}: {recordings:?}");
+            assert_eq!(recordings[0].status, RecordingStatus::Failed);
+            assert!(rig.stored(recordings[0].id).await.is_empty(), "{codec:?}");
+        }
+    }
+}
+
+/// Once the wait is over the frames held are footage: a keyframe with new
+/// parameter sets ends their recording, and they stay in it even when the
+/// next one cannot start.
+#[tokio::test]
+async fn a_change_after_the_wait_keeps_what_was_recorded_without_a_keyframe() {
+    for codec in [VideoCodec::H264, VideoCodec::H265] {
+        for fails in [false, true] {
+            let muxer: Arc<dyn SegmentMuxer> = if fails {
+                Arc::new(OneInit::new())
+            } else {
+                Arc::new(Mp4SegmentMuxer::new())
+            };
+            let rig = Rig::with_muxer(Arc::new(AlwaysRecord), muxer).await;
+            let result = rig
+                .run(params(codec, false), changed_session(codec, 150, 300))
+                .await;
+            assert_eq!(result.is_err(), fails);
+            let recordings = rig.recordings().await;
+            assert_eq!(recordings.len(), 2);
+            assert_eq!(recordings[0].status, RecordingStatus::Completed);
+            assert_eq!(samples(&rig.stored(recordings[0].id).await), 150);
+            let after = if fails { 0 } else { 150 };
+            assert_eq!(samples(&rig.stored(recordings[1].id).await), after);
+        }
+    }
+}
+
+/// A gate that sees no motion in time, and reports some late, if at all,
+/// while it judges frame `at`.
+struct LateGate {
+    at: Option<u32>,
+    judged: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl MotionGate for LateGate {
+    async fn decide(
+        &self,
+        _frame: &MediaFrame,
+    ) -> Result<MotionDecision, falcon_media::StreamError> {
+        self.judged
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(MotionDecision::Skip)
+    }
+    fn take_late_motion(&self) -> Option<Duration> {
+        let judged = self.judged.load(std::sync::atomic::Ordering::SeqCst);
+        (Some(judged) == self.at).then_some(Duration::ZERO)
+    }
+    fn name(&self) -> &'static str {
+        "late"
+    }
+}
+
+/// So does motion analysis reports late, while frames are still held.
+#[tokio::test]
+async fn late_motion_before_the_first_keyframe_marks_the_first_chunk() {
+    let codec = VideoCodec::H264;
+    for at in [Some(10), None] {
+        for frames in [
+            session(codec, Timestamp::now(), 25, 130),
+            changed_session(codec, 25, 130),
+        ] {
+            let rig = Rig::new(Arc::new(LateGate {
+                at,
+                judged: std::sync::atomic::AtomicU32::new(0),
+            }))
+            .await;
+            let stored = rig.record(params(codec, false), frames).await;
+            let key = &stored[0].0.storage_key;
+            let chunk = chunk_repo(&rig.pool).get(key).await.unwrap().unwrap();
+            assert_eq!(chunk.motion, at.is_some());
+        }
+    }
 }
 
 /// A camera that is always joined 25 frames before a keyframe. The third
