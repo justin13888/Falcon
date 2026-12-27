@@ -171,8 +171,9 @@ async fn an_unreachable_endpoint_is_retried() {
         .unwrap()
         .send(&d, Timestamp::UNIX_EPOCH)
         .await;
-    let Outcome::Retry(why) = got else {
-        panic!("{got:?}");
-    };
-    assert!(!why.starts_with("HTTP "), "somebody answered: {why}");
+    // "HTTP 503" would be a retry too, but from somebody who answered.
+    assert!(
+        matches!(&got, Outcome::Retry(why) if !why.starts_with("HTTP ")),
+        "{got:?}"
+    );
 }
