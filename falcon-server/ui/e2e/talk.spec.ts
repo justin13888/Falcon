@@ -66,6 +66,16 @@ async function open(page: Page, api: FakeApi) {
   await expect(talkButton(page)).toBeVisible();
 }
 
+/** Hold the next microphone back until `give`. */
+const holdBack = (page: Page) =>
+  page.evaluate(() => {
+    const page = globalThis as unknown as Given;
+    page.wait = new Promise((resolve) => {
+      page.give = resolve;
+    });
+  });
+const give = (page: Page) => page.evaluate(() => (globalThis as unknown as Given).give?.());
+
 /** Press the mouse on the button. */
 async function grab(page: Page) {
   await talkButton(page).scrollIntoViewIfNeeded();
@@ -232,6 +242,40 @@ test("without holding: nothing is kept to be sent when the window loses the focu
   expect(sent(api)).toEqual([]);
 });
 
+test("without holding: the browser's question and Discard may take the focus", async ({
+  page,
+  api,
+}) => {
+  await open(page, api);
+  await holdBack(page);
+  await page.getByLabel(BY_PRESS).check();
+  await page.getByRole("button", { name: "Start talking" }).click();
+  await expect(status(page)).toContainText("Waiting for the microphone");
+  await blurWindow(page);
+  await give(page);
+  await recording(page);
+
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Discard" })).toBeFocused();
+  await recording(page);
+  await page.waitForTimeout(700);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(status(page)).toHaveText("Sent.");
+  expect(sent(api)).toHaveLength(1);
+});
+
+test("without holding: a recording ends when the window loses the focus", async ({ page, api }) => {
+  await open(page, api);
+  await page.getByLabel(BY_PRESS).check();
+  await page.getByRole("button", { name: "Start talking" }).click();
+  await recording(page);
+  await page.waitForTimeout(700);
+  await blurWindow(page);
+  await expect(status(page)).toContainText("Nothing was sent");
+  await off(page);
+  expect(sent(api)).toEqual([]);
+});
+
 test("leaving the page switches the microphone off", async ({ page, api }) => {
   await open(page, api);
   await page.getByLabel(BY_PRESS).check();
@@ -242,6 +286,48 @@ test("leaving the page switches the microphone off", async ({ page, api }) => {
   await off(page);
   expect(sent(api)).toEqual([]);
 });
+
+const departures: [string, (page: Page) => Promise<unknown>][] = [
+  ["another screen", (page) => page.getByRole("link", { name: "Playback" }).last().click()],
+  // The browser itself closes the requests of a page it unloads, but not
+  // those of one it keeps to go back to.
+  ["another site", (page) => page.evaluate(() => window.dispatchEvent(new Event("pagehide")))],
+];
+for (const [where, leave] of departures) {
+  test(`leaving for ${where} stops a talk being sent`, async ({ page, api }) => {
+    await open(page, api);
+    api.played = new Promise(() => {});
+    await grab(page);
+    await recording(page);
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await expect.poll(() => sent(api)).toHaveLength(1);
+    expect(sent(api)[0]?.abandoned).toBe(false);
+    await leave(page);
+    await expect.poll(() => sent(api)[0]?.abandoned).toBe(true);
+  });
+}
+
+for (const [where, side] of [
+  ["above and left of", -1],
+  ["below and right of", 1],
+] as const) {
+  test(`let go a little ${where} the button, it is sent`, async ({ page, api }) => {
+    await open(page, api);
+    // Room on every side of it.
+    await talkButton(page).evaluate((button) => button.scrollIntoView({ block: "center" }));
+    await grab(page);
+    await recording(page);
+    await page.waitForTimeout(700);
+    const box = await talkButton(page).boundingBox();
+    if (box === null) throw new Error("no button");
+    const [x, y] = side < 0 ? [box.x, box.y] : [box.x + box.width, box.y + box.height];
+    await page.mouse.move(x + 20 * side, y + 20 * side);
+    await page.mouse.up();
+    await expect(status(page)).toHaveText("Sent.");
+    expect(sent(api)).toHaveLength(1);
+  });
+}
 
 test("after 30 seconds the microphone is off, and letting go sends", async ({ page, api }) => {
   await page.clock.install();
@@ -274,17 +360,12 @@ test("a slip sends nothing and says why", async ({ page, api }) => {
 
 test("let go before the microphone was allowed, nothing is recorded", async ({ page, api }) => {
   await open(page, api);
-  await page.evaluate(() => {
-    const page = globalThis as unknown as Given;
-    page.wait = new Promise((resolve) => {
-      page.give = resolve;
-    });
-  });
+  await holdBack(page);
   await grab(page);
   await expect(status(page)).toContainText("Waiting for the microphone");
   await page.mouse.up();
   await expect(status(page)).toContainText("not ready yet");
-  await page.evaluate(() => (globalThis as unknown as Given).give?.());
+  await give(page);
   await off(page);
   await expect(status(page)).toContainText("not ready yet");
   expect(sent(api)).toEqual([]);
