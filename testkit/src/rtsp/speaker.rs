@@ -425,6 +425,46 @@ mod tests {
             .await;
     }
 
+    /// A talker who goes away while a camera that ignores `TEARDOWN` is waited
+    /// for does not start the two seconds again, and is not waited for at all
+    /// once they are over.
+    ///
+    /// In real time: a paused clock runs ahead of the sockets. A second wait
+    /// would end two seconds after the talker left, twice what is allowed.
+    #[tokio::test]
+    async fn leaving_during_the_teardown_does_not_wait_again() {
+        const WAIT: Duration = Duration::from_secs(2);
+        const SLACK: Duration = Duration::from_secs(1);
+        for leaves_after in [Duration::from_millis(1_500), Duration::from_millis(2_500)] {
+            let speaker = SpeakerCamera::ignoring_teardown().await;
+            let (hold, released) = tokio::sync::oneshot::channel::<()>();
+            let opened = Speaker::open(&camera(&speaker.url()), &IngestConfig::default(), hold)
+                .await
+                .unwrap();
+            let mut playing = Box::pin(opened.play(&[]));
+            let started = tokio::time::Instant::now();
+            tokio::select! {
+                played = &mut playing => panic!("not waited for: {played:?}"),
+                _ = speaker.heard(|h| h.requests.iter().any(|r| r == "TEARDOWN")) => {}
+            }
+            let ended = tokio::time::Instant::now();
+
+            tokio::time::sleep(leaves_after).await;
+            drop(playing);
+            let left = ended.elapsed();
+            // Nothing is sent: the hold is dropped.
+            assert!(released.await.is_err());
+
+            let held = ended.elapsed();
+            assert!(
+                held < left.max(WAIT) + SLACK,
+                "left after {left:?}, held for {held:?}"
+            );
+            // The session ended after `started`, so this never fails early.
+            assert!(started.elapsed() >= WAIT, "{:?}", started.elapsed());
+        }
+    }
+
     /// A talker who goes away stops the audio and frees the camera.
     #[tokio::test]
     async fn dropping_the_playback_ends_the_session() {
