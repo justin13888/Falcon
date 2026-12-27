@@ -16,6 +16,7 @@ use super::detection::{DetectionConfig, IngestConfig};
 use super::recognition::{FaceConfig, PlateConfig};
 use super::search::SearchConfig;
 use super::settings::RuntimeSettings;
+use super::source::toml_at;
 use super::stale_keys::FigmentData;
 use crate::error::ConfigError;
 
@@ -92,13 +93,7 @@ impl ConfigImport {
     /// A missing file, a parse error naming the file, or the first broken
     /// rule, naming the camera's label.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        if !path.exists() {
-            return Err(ConfigError::Read {
-                path: path.to_path_buf(),
-                source: std::io::Error::from(std::io::ErrorKind::NotFound),
-            });
-        }
-        let import: Self = Figment::from(Toml::file(path)).extract()?;
+        let import: Self = Figment::from(toml_at(path)?).extract()?;
         import.check()?;
         Ok(import)
     }
