@@ -22,7 +22,7 @@ Falcon is a modern, open surveillance service. It ingests surveillance streams o
 
 - The root is a Cargo and mise monorepo.
 - Declare shared dependency versions under `[workspace.dependencies]`. Add a dependency to a member crate with `workspace = true` only when the crate consumes it.
-- A module becomes a directory once it holds two independently-changing concerns or exceeds ~400 lines excluding tests; tests move to a sibling `tests.rs`.
+- A module becomes a directory once it holds two independently-changing concerns or exceeds 400 lines excluding tests; tests move to a sibling `tests.rs`. `falcon-server/tests/module_bound.rs` fails on a module over the bound that its `EXCEPTIONS` list does not name with a reason (ADR 0084).
 
 ## Tooling
 
