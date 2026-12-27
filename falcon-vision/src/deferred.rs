@@ -84,10 +84,10 @@ pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,
     clock: Arc<dyn Clock>,
-    /// The `cv:persistence` component's ONE shared signal: every queue
-    /// (motion-gate pump, analysis and audio rows) holds the same instance,
-    /// each degrading under its own [`Self::health_cause`], so one queue
-    /// draining to empty never masks the other's drops.
+    /// The `cv:persistence` component's ONE shared signal: the camera
+    /// analyzers' shared queue and the audio analyzer's hold the same
+    /// instance, each degrading under its own [`Self::health_cause`], so one
+    /// queue draining to empty never masks the other's drops.
     health: Arc<HealthSignal>,
     /// This queue's cause key on the shared signal — distinct per queue.
     health_cause: String,
@@ -108,9 +108,9 @@ impl std::fmt::Debug for DeferredWriteQueue {
 
 impl DeferredWriteQueue {
     /// `health` is the `cv:persistence` component's shared signal;
-    /// `health_cause` is this queue's own cause key on it — the CV and audio
-    /// queues pass distinct causes so their episodes aggregate instead of
-    /// masking each other.
+    /// `health_cause` is this queue's own cause key on it — the analysis and
+    /// audio queues pass distinct causes so their episodes aggregate instead
+    /// of masking each other.
     #[must_use]
     pub fn new(
         capacity: usize,
@@ -158,9 +158,9 @@ impl DeferredWriteQueue {
 
     /// Retry queued writes FIFO through `sink`, stopping at the first failure
     /// (the flush interval provides the backoff). Entries older than `max_age`
-    /// are dropped first. Draining to empty recovers `cv:persistence`. The CV
-    /// scheduler's queue holds detection/face rows and the audio analyzer's
-    /// holds audio rows; the one sink serves every kind.
+    /// are dropped first. Draining to empty recovers `cv:persistence`. The
+    /// camera analyzers' shared queue holds detection and face rows and the
+    /// audio analyzer's holds audio rows; the one sink serves every kind.
     pub async fn flush(&self, sink: &Arc<dyn DetectionSink>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
@@ -344,7 +344,7 @@ mod tests {
             max_age,
             clock,
             Arc::new(HealthSignal::new("cv:persistence", bus)),
-            "cv-writes",
+            "analysis-writes",
         );
         (q, sub)
     }
@@ -490,7 +490,7 @@ mod tests {
             Duration::from_secs(300),
             clock,
             Arc::new(HealthSignal::new("cv:persistence", bus)),
-            "cv-writes",
+            "analysis-writes",
         ));
 
         let row_a = detection_row();
@@ -530,12 +530,12 @@ mod tests {
         assert_eq!(q.depth(), 0);
     }
 
-    /// The systemic multi-instance defect this queue participated in: the CV
-    /// and audio queues used to each hold a private `cv:persistence`
+    /// The systemic multi-instance defect this queue participated in: the
+    /// analysis and audio queues used to each hold a private `cv:persistence`
     /// `HealthSignal`, so the audio queue's routine drain-to-empty published
-    /// `Up` while the CV queue still had dropped rows — and the CV queue's
-    /// next drop was swallowed by its own already-degraded instance. With
-    /// ONE shared signal and per-queue causes, the healthy queue's flush is
+    /// `Up` while the analysis queue still had dropped rows — and the analysis
+    /// queue's next drop was swallowed by its own already-degraded instance.
+    /// With ONE shared signal and per-queue causes, the healthy queue's flush is
     /// silent and `Up` publishes only when the LAST degraded queue drains.
     #[tokio::test]
     async fn two_queues_share_one_persistence_signal() {
@@ -543,12 +543,12 @@ mod tests {
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let mut sub = bus.subscribe();
         let health = Arc::new(HealthSignal::new("cv:persistence", bus));
-        let cv_q = DeferredWriteQueue::new(
+        let analysis_q = DeferredWriteQueue::new(
             1,
             Duration::from_secs(300),
             clock.clone(),
             health.clone(),
-            "cv-writes",
+            "analysis-writes",
         );
         let audio_q = DeferredWriteQueue::new(
             8,
@@ -558,16 +558,16 @@ mod tests {
             "audio-writes",
         );
 
-        // CV queue overflows: one Degraded on the shared component.
-        cv_q.enqueue(DeferredWrite::Detection(detection_row()));
-        cv_q.enqueue(DeferredWrite::Detection(detection_row())); // drops oldest
+        // The analysis queue overflows: one Degraded on the shared component.
+        analysis_q.enqueue(DeferredWrite::Detection(detection_row()));
+        analysis_q.enqueue(DeferredWrite::Detection(detection_row())); // drops oldest
         assert_eq!(
             health_statuses(&mut sub).await,
             vec![HealthStatus::Degraded]
         );
 
         // The (empty) audio queue's routine flush must NOT publish Up: the
-        // CV queue's drop episode is still open.
+        // analysis queue's drop episode is still open.
         let audio_sink: Arc<dyn DetectionSink> = Arc::new(MockDetectionSink::new());
         audio_q.flush(&audio_sink).await;
         assert!(
@@ -576,11 +576,11 @@ mod tests {
         );
         assert!(health.is_degraded());
 
-        // The CV queue drains: now (last cause cleared) exactly one Up.
+        // The analysis queue drains: now (last cause cleared) exactly one Up.
         let mut detections = MockDetectionSink::new();
         detections.expect_insert_detection().returning(|_| Ok(()));
         let detections: Arc<dyn DetectionSink> = Arc::new(detections);
-        cv_q.flush(&detections).await;
+        analysis_q.flush(&detections).await;
         assert_eq!(health_statuses(&mut sub).await, vec![HealthStatus::Up]);
         assert!(!health.is_degraded());
     }

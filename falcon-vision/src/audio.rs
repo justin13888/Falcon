@@ -51,7 +51,7 @@ pub use config::{AnalyzerAudioFrame, AudioAnalyzerConfig, AudioStreamSpec};
 use state::{CameraSlot, PcmDecoder, build_camera_state};
 
 /// How often the deferred-write queue retries failed audio rows — the same
-/// cadence as the CV scheduler's flush tick.
+/// cadence as the camera analyzers' shared queue.
 const DEFERRED_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// One-way, non-blocking, infallible signal into the recording path: a

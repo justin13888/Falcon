@@ -5,9 +5,9 @@
 //! ```
 //!
 //! The bus is the spine of Falcon's decoupling: the recorder, supervisor and
-//! CV scheduler publish; live view and API event streams consume. Two properties
-//! surprise people, and both are deliberate, so this example demonstrates them
-//! rather than describing them:
+//! camera analyzers publish; live view and API event streams consume. Two
+//! properties surprise people, and both are deliberate, so this example
+//! demonstrates them rather than describing them:
 //!
 //! 1. **Publishing with no subscribers is a no-op, not an error.** A
 //!    producer never learns or cares whether anyone is listening.
