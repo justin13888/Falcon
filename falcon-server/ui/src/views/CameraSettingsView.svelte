@@ -94,6 +94,7 @@
     { key: "face_enabled", label: "Face recognition" },
     { key: "onvif_events", label: "ONVIF events" },
     { key: "llhls", label: "Low-latency live view" },
+    { key: "talkback_enabled", label: "Talk-back (untested on real cameras)" },
   ];
 
   async function save(event: SubmitEvent) {

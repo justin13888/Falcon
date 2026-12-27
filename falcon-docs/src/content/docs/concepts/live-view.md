@@ -47,6 +47,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: audio/wav' \
 The answer comes once the sound has played. What was said is not stored; who
 spoke, and when, is in the audit log.
 
+In the web app, press and hold **Hold to talk** on the camera's page, speak,
+and let go to send. It is there for operators once the camera's talk-back
+setting is on. A recording not yet sent is thrown away when you go to another
+tab, window or app, also when you talk without holding the button. Browsers
+give a microphone only to a page opened over HTTPS, and a proxy that sends a
+`Permissions-Policy` must allow `microphone=(self)`. Its tests use Chromium
+and a fake microphone: Safari, Firefox and real phones are untried.
+
 ## The web app
 
 At `/ui`, for a browser or installed as an app: live view, review, search,
