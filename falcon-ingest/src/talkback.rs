@@ -17,6 +17,7 @@ use retina::client::{
     StreamDirection, Transport,
 };
 use retina::rtp::SendingPacket;
+use tokio::time::Instant;
 use tracing::debug;
 
 use crate::ingest::{RetinaCameraIngest, USER_AGENT, map_stream_error};
@@ -52,35 +53,47 @@ pub enum TalkbackError {
 struct Ending {
     /// Tracks the session's teardown.
     group: Arc<SessionGroup>,
+    /// When to stop waiting, fixed once the session is dropped.
+    deadline: Option<Instant>,
     hold: Option<Box<dyn Send>>,
 }
 
 impl Ending {
     /// Wait for the end, with the session dropped.
     async fn wait(mut self) {
-        await_teardown(&self.group).await;
+        let deadline = self.deadline();
+        await_teardown(&self.group, deadline).await;
         self.hold = None;
+    }
+
+    /// The one deadline of this session, counted from the first call.
+    fn deadline(&mut self) -> Instant {
+        *self
+            .deadline
+            .get_or_insert_with(|| Instant::now() + TEARDOWN_TIMEOUT)
     }
 }
 
 impl Drop for Ending {
-    /// Whoever goes away does not wait, so a task does.
+    /// Whoever goes away does not wait, so a task does, for what is left of
+    /// the time.
     fn drop(&mut self) {
+        let deadline = self.deadline();
         if let Some(hold) = self.hold.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let group = self.group.clone();
             runtime.spawn(async move {
-                await_teardown(&group).await;
+                await_teardown(&group, deadline).await;
                 drop(hold);
             });
         }
     }
 }
 
-async fn await_teardown(group: &SessionGroup) {
+async fn await_teardown(group: &SessionGroup, deadline: Instant) {
     // A camera that will not say goodbye ends the session by itself.
-    let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, group.await_teardown()).await;
+    let _ = tokio::time::timeout_at(deadline, group.await_teardown()).await;
 }
 
 /// A camera's speaker, ready to play. Dropping it ends its session.
@@ -109,7 +122,8 @@ impl Speaker {
     ///
     /// `hold` is dropped once the camera has ended the session, or did not
     /// within two seconds, however the session came to its end: played,
-    /// failed, or dropped part-way.
+    /// failed, or dropped part-way. Dropping the wait for that end does not
+    /// extend it.
     ///
     /// # Errors
     ///
@@ -127,6 +141,7 @@ impl Speaker {
         let after = ingest.connect_timeout;
         let ending = Ending {
             group: Arc::default(),
+            deadline: None,
             hold: Some(Box::new(hold)),
         };
         let connected = tokio::time::timeout(after, connect(camera, ending.group.clone()))
