@@ -1,4 +1,8 @@
 //! Detection throughput and latency, with a real model.
+//!
+//! It measures neither yet (#153): the synthetic cameras' frames are not
+//! H.264, so none decodes, `frames_analysed` stays 0 and both latencies are
+//! `null`. `cpu-budget` measures analysis on real video.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

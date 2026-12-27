@@ -17,9 +17,12 @@ report.
 | `record-throughput` | segments a second, and the time to store them |
 | `api-search` | latency of the list operations |
 | `boot-to-ready` | start and stop |
-| `cv` | analysis; needs `FALCON_BENCH_YOLO_MODEL` |
+| `cv` | nothing about the model yet, see below; needs `FALCON_BENCH_YOLO_MODEL` |
 | `crash-recovery` | restart and lost footage after repeated `SIGKILL` |
 | `cpu-budget` | the release gate, below |
+
+`cv` does not measure analysis. Its test cameras send no decodable video, so it
+reports 0 frames analysed, whatever the model. Use `cpu-budget` instead.
 
 Results are recorded by hand in `falcon-bench/baselines/`, one file per
 machine. **Only `cpu-budget` can fail a build**: shared CI machines are too
