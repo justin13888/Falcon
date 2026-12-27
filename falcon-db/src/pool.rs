@@ -280,6 +280,22 @@ impl Pool {
         pool.migrate().await?;
         Ok(pool)
     }
+
+    /// For tests of a full disk: whether a pool from
+    /// [`connect_in_memory_for_tests`](Self::connect_in_memory_for_tests)
+    /// is refused more pages than it has.
+    pub async fn set_full_for_tests(&self, full: bool) -> Result<(), DbError> {
+        if let Inner::Sqlite(pool) = &self.inner {
+            // Below its size, the limit is its size.
+            let pages = if full { 1 } else { 1 << 30 };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA max_page_count = {pages}"
+            )))
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
 }
 
 /// Open the SQLite pool with Falcon's pinned pragmas, then refuse a corrupt
