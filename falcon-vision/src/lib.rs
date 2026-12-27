@@ -89,7 +89,7 @@ pub use pcm::{
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
-pub use analysis::{MockBatchDetector, MockPlateReader};
+pub use analysis::{MockBatchDetector, MockPlateReader, moving_square_stream};
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]
