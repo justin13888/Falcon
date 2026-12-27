@@ -30,7 +30,7 @@ pub(super) async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::
     let storage_root = dir.join("segments");
     let divergence_bound = u64::from(args.cameras);
 
-    let mut server = Server::spawn(args, &dir, args.cameras, None);
+    let mut server = Server::spawn(args, &dir, args.cameras);
     let cold = server.wait_ready().await;
     eprintln!(
         "crash-recovery: {} cameras @ {} fps, {} × (record {}s → SIGKILL → reconcile → restart); cold boot {:.2}s",
@@ -81,7 +81,7 @@ pub(super) async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::
 
         // Restart against the same data dir; this ready time is the
         // iteration's crash-to-ready sample.
-        server = Server::spawn(args, &dir, args.cameras, None);
+        server = Server::spawn(args, &dir, args.cameras);
         let ready_seconds = server.wait_ready().await.as_secs_f64();
         ready_samples.push(ready_seconds);
 
@@ -147,8 +147,7 @@ pub(super) async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::
 }
 
 /// p50/p95/p99 over raw samples (nearest-rank on the sorted vector, matching
-/// the `api-search` percentiles), in the same JSON shape as the `cv`
-/// histogram quantiles. `null` when fewer than 2 samples exist.
+/// the `api-search` percentiles). `null` when fewer than 2 samples exist.
 pub(super) fn sample_percentiles(samples: &[f64]) -> serde_json::Value {
     if samples.len() < 2 {
         return serde_json::Value::Null;

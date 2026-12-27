@@ -20,18 +20,21 @@
 mod fleet;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::Args;
-use super::cv::{YOLO_MODEL_ENV, resolve_yolo_model};
 use super::recovery::sqlite_connect;
 use super::scrape::{metric_sum, summary_quantile};
 use super::server::Server;
 
 use fleet::{CLIP_FPS, Fleet, encode_clip, publish, require, start_mediamtx};
+
+/// Names the YOLO ONNX model to analyse with.
+pub(crate) const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
 
 /// Cameras in the budget, each with a main stream and a substream.
 pub(crate) const CAMERAS: usize = 8;
@@ -216,6 +219,21 @@ async fn segment_spans(
         }
     }
     Ok(by_camera)
+}
+
+/// The model file the raw value of [`YOLO_MODEL_ENV`] names, or why there is
+/// none.
+pub(crate) fn resolve_yolo_model(raw: Option<OsString>) -> Result<PathBuf, String> {
+    let value = raw.ok_or_else(|| format!("{YOLO_MODEL_ENV} is unset"))?;
+    if value.is_empty() {
+        return Err(format!("{YOLO_MODEL_ENV} is empty"));
+    }
+    let path = PathBuf::from(value);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("{YOLO_MODEL_ENV}={} is not a file", path.display()))
+    }
 }
 
 /// Run the scenario. `Err` is a setup failure; a run that breaks a budget

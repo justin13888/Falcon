@@ -185,3 +185,26 @@ fn a_quota_runs_falcon_in_a_cpu_limited_scope() {
         ]
     );
 }
+
+/// The gate needs a model: each way of not naming one is an error that says
+/// which.
+#[test]
+fn a_model_that_is_not_a_file_is_refused() {
+    for (raw, reason) in [
+        (None, "unset"),
+        (Some(""), "empty"),
+        (Some("/no/such/yolo-model.onnx"), "is not a file"),
+    ] {
+        let refused = resolve_yolo_model(raw.map(OsString::from)).expect_err("no model");
+        assert!(refused.contains(reason), "{raw:?}: {refused}");
+    }
+}
+
+#[test]
+fn a_model_file_resolves_to_its_path() {
+    let file = tempfile::NamedTempFile::new().expect("temp model");
+    assert_eq!(
+        resolve_yolo_model(Some(file.path().as_os_str().to_owned())),
+        Ok(file.path().to_path_buf())
+    );
+}

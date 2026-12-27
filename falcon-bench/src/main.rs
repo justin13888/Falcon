@@ -11,7 +11,6 @@
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
 mod cpu_budget;
-mod cv;
 mod recovery;
 mod scrape;
 mod server;
@@ -23,7 +22,6 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use serde_json::json;
 
-use cv::cv;
 use recovery::crash_recovery;
 use scrape::metric_sum;
 use server::Server;
@@ -31,11 +29,9 @@ use server::Server;
 #[derive(Parser, Debug)]
 #[command(name = "falcon-bench", about = "Falcon end-to-end benchmark harness")]
 struct Args {
-    /// Scenario: record-throughput | api-search | boot-to-ready | cv |
-    /// crash-recovery | all (`cv` is model-gated: skipped unless
-    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file), or cpu-budget,
-    /// the release gate, which is never part of `all` and exits non-zero
-    /// unless every budget holds.
+    /// Scenario: record-throughput | api-search | boot-to-ready |
+    /// crash-recovery | all, or cpu-budget, the release gate, which is never
+    /// part of `all` and exits non-zero unless every budget holds.
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Path to the falcon binary. Build with:
@@ -115,11 +111,6 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
             results.insert("api_search".into(), search);
         }
     }
-    // `cv` always contributes a result under `all`; it resolves to a skip stub
-    // when no model is available so `all` never fails on its account.
-    if all || args.scenario == "cv" {
-        results.insert("cv".into(), cv(args, data_dir).await);
-    }
     if all || args.scenario == "crash-recovery" {
         results.insert(
             "crash_recovery".into(),
@@ -165,7 +156,7 @@ async fn boot_to_ready(args: &Args, data_dir: &Path) -> serde_json::Value {
     std::fs::create_dir_all(&dir).expect("boot dir");
     let mut out = serde_json::Map::new();
     for phase in ["cold", "warm"] {
-        let mut server = Server::spawn(args, &dir, 0, None);
+        let mut server = Server::spawn(args, &dir, 0);
         let boot = server.wait_ready().await;
         let stopped = Instant::now();
         server.sigterm();
@@ -192,7 +183,7 @@ async fn boot_to_ready(args: &Args, data_dir: &Path) -> serde_json::Value {
 async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, serde_json::Value) {
     let dir = data_dir.join("record");
     std::fs::create_dir_all(&dir).expect("record dir");
-    let mut server = Server::spawn(args, &dir, args.cameras, None);
+    let mut server = Server::spawn(args, &dir, args.cameras);
     let ready = server.wait_ready().await;
     eprintln!(
         "record-throughput: {} cameras @ {} fps for {}s (ready in {:.2}s)…",

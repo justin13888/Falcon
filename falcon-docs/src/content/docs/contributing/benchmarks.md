@@ -17,12 +17,11 @@ report.
 | `record-throughput` | segments a second, and the time to store them |
 | `api-search` | latency of the list operations |
 | `boot-to-ready` | start and stop |
-| `cv` | nothing about the model yet, see below; needs `FALCON_BENCH_YOLO_MODEL` |
 | `crash-recovery` | restart and lost footage after repeated `SIGKILL` |
 | `cpu-budget` | the release gate, below |
 
-`cv` does not measure analysis. Its test cameras send no decodable video, so it
-reports 0 frames analysed, whatever the model. Use `cpu-budget` instead.
+Only `cpu-budget` measures analysis: the other scenarios' test cameras send no
+decodable video.
 
 Results are recorded by hand in `falcon-bench/baselines/`, one file per
 machine. **Only `cpu-budget` can fail a build**: shared CI machines are too
@@ -37,7 +36,7 @@ killed process left behind.
 pinned to 4 cores. It fails unless:
 
 - CPU use is at most 70%;
-- 95% of analysis results come within 2 s;
+- frames are analysed, and 95% of the results come within 2 s;
 - no footage is missing, and no camera is analysed less often.
 
 It stands in for the [i5-6500 target](../operations/sizing.md#cpu-and-memory),

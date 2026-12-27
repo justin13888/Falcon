@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use testkit::{ConfigBuilder, ServerProcess};
 
 use super::Args;
-use super::cv::YOLO_MODEL_ENV;
+use super::cpu_budget::YOLO_MODEL_ENV;
 
 pub(super) struct Server {
     process: ServerProcess,
@@ -15,15 +15,9 @@ pub(super) struct Server {
 
 impl Server {
     /// Spawn the falcon binary with `cameras` synthetic cameras, data under
-    /// `dir`, and ephemeral main/ops ports. When `detection_model` is `Some`,
-    /// the cameras run object detection against that ONNX model (the `cv`
-    /// scenario); otherwise CV is off so the recording path is measured alone.
-    pub(super) fn spawn(
-        args: &Args,
-        dir: &Path,
-        cameras: u32,
-        detection_model: Option<&Path>,
-    ) -> Self {
+    /// `dir`, and ephemeral main/ops ports. Analysis is off, so the recording
+    /// path is measured alone; synthetic frames do not decode anyway.
+    pub(super) fn spawn(args: &Args, dir: &Path, cameras: u32) -> Self {
         let cameras = (0..cameras)
             .map(|i| {
                 let id = falcon_core::CameraId::new();
@@ -33,13 +27,12 @@ impl Server {
                     args.fps, args.fps
                 ))
                 .expect("camera url");
-                // CV runs only for the `cv` scenario; face recognition stays off.
-                cam.detection_enabled = detection_model.is_some();
+                cam.detection_enabled = false;
                 cam.face_enabled = false;
                 cam
             })
             .collect();
-        Self::launch(args, dir, cameras, detection_model, None)
+        Self::launch(args, dir, cameras, None, None)
     }
 
     /// Spawn the falcon binary over `cameras`, optionally under `pinned`, a
