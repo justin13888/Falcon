@@ -817,12 +817,15 @@ mod mediamtx {
         }
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// A loopback port nobody else is given while the socket lives: bound,
+    /// never listened on, and shared through `SO_REUSEADDR` with a server
+    /// that is told to use it, as mediamtx is.
+    fn held_port() -> (tokio::net::TcpSocket, u16) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
     }
 
     fn start_mediamtx(dir: &Path, port: u16) -> Child {
@@ -886,7 +889,7 @@ mod mediamtx {
     /// Publish `main` (and `sub`) and run the doctor against them over RTSP.
     async fn doctor(main: &[&str], sub: Option<&[&str]>) -> Observations {
         let dir = tempfile::tempdir().unwrap();
-        let port = free_port();
+        let (_held, port) = held_port();
         let mut fleet = Fleet(vec![start_mediamtx(dir.path(), port)]);
         tokio::time::sleep(Duration::from_secs(1)).await;
         let main_url = format!("rtsp://127.0.0.1:{port}/main");
