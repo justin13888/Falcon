@@ -3,9 +3,8 @@
 //! Rows a DB outage keeps from being stored wait here for best-effort,
 //! bounded-time recovery: every few seconds a queue is flushed, FIFO,
 //! stopping at the first failure (natural backoff to the next tick). The
-//! audio analyzer and the keyframe scheduler each flush their own queue; the
-//! camera analyzers share one, which a task of its own flushes
-//! ([`DeferredWriteQueue::run_flusher`]).
+//! audio analyzer flushes a queue of its own; the camera analyzers share one,
+//! which a task of its own flushes ([`DeferredWriteQueue::run_flusher`]).
 //!
 //! The bounds are hard: on overflow the *oldest* entry is dropped, and
 //! entries older than `max_age` are dropped at flush time — both loudly

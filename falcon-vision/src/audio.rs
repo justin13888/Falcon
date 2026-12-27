@@ -79,8 +79,7 @@ pub struct AudioAnalyzer {
     sink: Arc<dyn DetectionSink>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
-    /// Per-(camera, class) debounce: monotonic `Instant`, the same key shape
-    /// as the detection scheduler's `(CameraId, label)`.
+    /// Per-(camera, class) debounce: monotonic `Instant`.
     last_emit: Mutex<HashMap<(CameraId, AudioClass), Instant>>,
     cameras: Mutex<HashMap<CameraId, CameraSlot>>,
     /// The one-way gate-open signal; `None` when `audio.trigger_recording`

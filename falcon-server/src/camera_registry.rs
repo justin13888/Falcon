@@ -75,7 +75,7 @@ pub(crate) struct CameraRegistryDeps {
     /// for removed cameras.
     pub cv_cleanup: Arc<crate::wiring::CameraCleanupHooks>,
     /// Shared per-camera recording positions. The recorder publishes into this
-    /// map; the CV scheduler and audio analyzer read from it to stamp
+    /// map; the camera and audio analyzers read from it to stamp
     /// `recording_id`/`segment_id` on their events. One map for the whole
     /// process, cloned to both sides.
     pub recording_cursors: RecordingCursors,

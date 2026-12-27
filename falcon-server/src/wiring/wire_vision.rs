@@ -10,8 +10,7 @@ use falcon_core::{
 use falcon_db::Repositories;
 use falcon_vision::{
     AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DetectionScheduler, FaceMatcher,
-    KeyframeDecoder, ObjectDetector, OpenH264Decoder, SchedulerConfig, SchedulerKeyframe,
-    StubObjectDetector, TimedDecoder,
+    KeyframeDecoder, OpenH264Decoder, SchedulerKeyframe, TimedDecoder,
 };
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -34,9 +33,7 @@ const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::
 /// accounting (`cv:keyframes:{id}`).
 pub(super) const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
-/// The motion-gate pump's and the audio analyzer's causes on the shared
-/// `cv:persistence` signal.
-pub(super) const PUMP_WRITES_CAUSE: &str = "detection-writes";
+/// The audio analyzer's cause on the shared `cv:persistence` signal.
 pub(super) const AUDIO_WRITES_CAUSE: &str = "audio-writes";
 
 /// What the analysis tasks share: the process-wide handles every CV
@@ -62,119 +59,49 @@ pub(super) fn keyframe_decoder() -> Arc<dyn KeyframeDecoder> {
     Arc::new(TimedDecoder::new(Arc::new(OpenH264Decoder::new())))
 }
 
-/// The motion-gate decode pump's inputs beyond [`CvShared`].
-pub(super) struct SchedulerParts {
-    pub(super) cv_rx: Option<tokio::sync::mpsc::Receiver<SchedulerKeyframe>>,
-    pub(super) decoder: Arc<dyn KeyframeDecoder>,
-}
-
-/// Start the `detection-scheduler` task as the motion gates' decode pump
-/// when any camera gates recording on motion (`cv_rx` is `Some`). Object
-/// detection and faces run in the per-camera analyzers (adr/0011); this
-/// scheduler runs an inert detector and no face stack.
+/// Start the `detection-scheduler` task, the motion gates' decode pump: it
+/// decodes each keyframe from the registry's forwarder channel once, for the
+/// motion gates of cameras that gate recording on motion. Object detection
+/// and faces run in the per-camera analyzers (adr/0034).
 pub(super) fn spawn_detection_scheduler(
-    parts: SchedulerParts,
+    cv_rx: tokio::sync::mpsc::Receiver<SchedulerKeyframe>,
+    decoder: Arc<dyn KeyframeDecoder>,
     shared: &CvShared<'_>,
-) -> Option<JoinHandle<()>> {
-    let SchedulerParts { cv_rx, decoder } = parts;
-    let CvShared {
-        config,
-        repos,
-        event_bus,
-        clock,
-        shutdown,
-        cv_health,
-        cv_persistence_health,
-        motion_gates,
-        recording_cursors,
-        cv_cleanup,
-    } = *shared;
-    // Decode pump: consumes keyframes from the registry's forwarder channel
-    // and decodes each exactly once for the motion gates. Spawned only when
-    // some camera gates recording on motion; detection and faces never run
-    // here.
-    if let Some(cv_rx) = cv_rx {
-        let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
-        // Deferred-write queue: detection/face rows whose insert fails during
-        // a DB outage are retried best-effort within bounds; drops are loud
-        // and degrade `cv:persistence`.
-        let deferred_queue = Arc::new(falcon_vision::DeferredWriteQueue::new(
-            config.detection.write_retry_capacity as usize,
-            config.detection.write_retry_max_age,
-            clock.clone(),
-            // The shared `cv:persistence` signal — the audio queue holds the
-            // same instance under its own cause.
-            cv_persistence_health.clone(),
-            PUMP_WRITES_CAUSE,
-        ));
-        let scheduler = Arc::new(
-            DetectionScheduler::new(
-                SchedulerConfig {
-                    sample_interval: std::time::Duration::from_secs_f32(
-                        1.0 / config.detection.analysis_fps,
-                    ),
-                    event_debounce: config.detection.event_debounce,
-                    min_confidence: config.detection.confidence_threshold,
-                    face_enabled: false,
-                    max_faces_per_frame: 8,
-                    decode_failure_threshold: config.detection.decode_failure_threshold,
-                },
-                // The one shared keyframe decoder.
-                decoder,
-                detector,
-                None,
-                None,
-                None,
-                // The vision ports' database adapter
-                // (adr/0077).
-                Arc::new(repos.clone()),
-                Arc::new(repos.clone()),
-                event_bus.clone(),
-                clock.clone(),
-            )
-            .with_deferred_queue(deferred_queue)
-            // Share the CV health registry so this scheduler and the audio
-            // analyzer degrade the same `cv:camera:{id}` signal instances.
-            .with_health_registry(cv_health.clone())
-            // Decoded keyframes flow to the per-camera luma gates BEFORE the
-            // sampling throttle.
-            .with_motion_sink(motion_gates.clone())
-            // Read-only view of the recorders' positions, so detection and
-            // face events name the footage they came from. Read-only by
-            // construction: nothing here can influence recording.
-            .with_recording_cursors(recording_cursors.clone()),
-        );
-        // Camera removal drops the scheduler's per-camera state.
-        {
-            let scheduler = scheduler.clone();
-            cv_cleanup.register(move |camera_id| scheduler.forget_camera(camera_id));
-        }
-        let scheduler_for_task = scheduler.clone();
-        // Consume the registry's keyframe channel. The registry holds the
-        // sender for the process lifetime, and the chained `pending()` keeps
-        // the stream alive even if every sender drops, so the supervised
-        // scheduler task never exits early. The receiver sits behind a lock
-        // so a restarted scheduler reads on where the last one stopped.
-        let cv_cancel = shutdown.child_token();
-        let cv_rx = Arc::new(tokio::sync::Mutex::new(cv_rx));
-        Some(spawn_supervised(
-            "detection-scheduler",
-            shutdown.clone(),
-            move || {
-                let (scheduler, cv_rx) = (scheduler_for_task.clone(), cv_rx.clone());
-                let cancel = cv_cancel.clone();
-                async move {
-                    let mut cv_rx = cv_rx.lock_owned().await;
-                    let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
-                        .chain(futures::stream::pending());
-                    tokio::pin!(stream);
-                    scheduler.run(&mut stream, cancel).await
-                }
-            },
-        ))
-    } else {
-        None
+) -> JoinHandle<()> {
+    let scheduler = Arc::new(DetectionScheduler::new(
+        // The one shared keyframe decoder.
+        decoder,
+        shared.motion_gates.clone(),
+        // Shared, so this scheduler and the analyzers degrade the same
+        // `cv:camera:{id}` signal instances.
+        shared.cv_health.clone(),
+        shared.config.detection.decode_failure_threshold,
+    ));
+    // Camera removal drops the scheduler's per-camera state.
+    {
+        let scheduler = scheduler.clone();
+        shared
+            .cv_cleanup
+            .register(move |camera_id| scheduler.forget_camera(camera_id));
     }
+    // Consume the registry's keyframe channel. The registry holds the
+    // sender for the process lifetime, and the chained `pending()` keeps
+    // the stream alive even if every sender drops, so the supervised
+    // scheduler task never exits early. The receiver sits behind a lock
+    // so a restarted scheduler reads on where the last one stopped.
+    let cv_cancel = shared.shutdown.child_token();
+    let cv_rx = Arc::new(tokio::sync::Mutex::new(cv_rx));
+    spawn_supervised("detection-scheduler", shared.shutdown.clone(), move || {
+        let (scheduler, cv_rx) = (scheduler.clone(), cv_rx.clone());
+        let cancel = cv_cancel.clone();
+        async move {
+            let mut cv_rx = cv_rx.lock_owned().await;
+            let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
+                .chain(futures::stream::pending());
+            tokio::pin!(stream);
+            scheduler.run(&mut stream, cancel).await;
+        }
+    })
 }
 
 /// Start the `audio-analyzer` task when `audio.enabled` built a rig.
@@ -211,7 +138,7 @@ pub(super) fn spawn_audio_analyzer(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
-            // Same `cv:persistence` instance as the CV queue, own cause.
+            // Same `cv:persistence` instance as the analysis queue, own cause.
             cv_persistence_health.clone(),
             AUDIO_WRITES_CAUSE,
         ));
@@ -239,8 +166,8 @@ pub(super) fn spawn_audio_analyzer(
         // Shared with the scheduler: one `cv:camera:{id}` signal per camera
         // across both writers.
         .with_health_registry(cv_health.clone())
-        // Same read-only recording positions the scheduler uses, so audio
-        // events link to footage identically.
+        // Same read-only recording positions the camera analyzers use, so
+        // audio events link to footage identically.
         .with_recording_cursors(recording_cursors.clone());
         if config.audio.trigger_recording {
             analyzer = analyzer.with_trigger(motion_gates.clone());

@@ -86,7 +86,7 @@ pub use pcm::{
     AacPcmDecoder, AnalysisAccumulator, G711Law, MonoResampler, PcmChunk, decode_g711,
     downmix_mono,
 };
-pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
+pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
 pub use analysis::{MockBatchDetector, MockPlateReader, moving_square_stream};

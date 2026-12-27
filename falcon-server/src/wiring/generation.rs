@@ -186,7 +186,7 @@ impl Generation {
         );
         let motion_gates = Arc::new(wire_motion::MotionGateDirectory::default());
         // One `HealthSignal` construction point for the CV components, and
-        // one recording-cursor map (see the scheduler and analyzer).
+        // one recording-cursor map (see the analyzers).
         let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
         let recording_cursors = falcon_core::RecordingCursors::new();
         let cv_persistence_health = cv_health.component("cv:persistence");
@@ -246,12 +246,8 @@ impl Generation {
             cv_cleanup: &cv_cleanup,
         };
         let mut handles = Vec::new();
-        handles.extend(wire_vision::spawn_detection_scheduler(
-            wire_vision::SchedulerParts {
-                cv_rx: Some(cv_rx),
-                decoder,
-            },
-            &cv_shared,
+        handles.push(wire_vision::spawn_detection_scheduler(
+            cv_rx, decoder, &cv_shared,
         ));
         handles.extend(wire_vision::spawn_audio_analyzer(audio_rig, &cv_shared));
         if let Some(analysis) = &analysis {
