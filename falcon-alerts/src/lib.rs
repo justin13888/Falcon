@@ -27,6 +27,7 @@ mod send;
 mod signature;
 #[cfg(test)]
 mod testing;
+mod web_push;
 
 pub use engine::AlertEngine;
 pub use faults::{
@@ -43,3 +44,4 @@ pub use send::{
     WEBHOOK_EVENT, WebhookPayload,
 };
 pub use signature::{SIGNATURE_HEADER, SignatureError, sign, verify};
+pub use web_push::{ServerKey, Subscription, SubscriptionError};
