@@ -7,10 +7,11 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::api::{body, fields, printable, table};
-use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs};
+use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs, TlsArgs};
 use super::cameras::{addition, find, update};
 use super::export::Destination;
 use super::session::{Session, credential, in_clear, load, save};
+use super::tls::{ClientFiles, TlsFiles};
 
 fn url(text: &str) -> Url {
     Url::parse(text).unwrap()
@@ -21,6 +22,7 @@ fn args(server: Option<&str>, token_env: Option<&str>) -> RemoteArgs {
         server: server.map(url),
         token_env: token_env.map(str::to_owned),
         json: false,
+        tls: TlsArgs::default(),
     }
 }
 
@@ -28,6 +30,7 @@ fn session() -> Session {
     Session {
         server: url("https://falcon.example.com"),
         token: "falcon_s_saved".into(),
+        tls: TlsFiles::default(),
     }
 }
 
@@ -36,7 +39,7 @@ const SET: &str = "PATH";
 
 #[test]
 fn a_saved_session_is_sent_only_to_the_server_that_issued_it() {
-    let (server, token) = credential(&args(None, None), Ok(Some(session()))).unwrap();
+    let Session { server, token, .. } = credential(&args(None, None), Ok(Some(session()))).unwrap();
     assert_eq!(server, session().server);
     assert_eq!(token, "falcon_s_saved");
 
@@ -48,7 +51,9 @@ fn a_saved_session_is_sent_only_to_the_server_that_issued_it() {
         "http://falcon.example.com",
         "https://falcon.example.com:8443",
     ] {
-        let refused = credential(&args(Some(other), None), Ok(Some(session()))).unwrap_err();
+        let refused = credential(&args(Some(other), None), Ok(Some(session())))
+            .err()
+            .unwrap();
         assert!(refused.to_string().contains("signed in to"), "{refused}");
     }
 }
@@ -57,22 +62,99 @@ fn a_saved_session_is_sent_only_to_the_server_that_issued_it() {
 fn a_token_from_the_environment_replaces_the_session() {
     let own = std::env::var(SET).unwrap().trim().to_owned();
     // Beside a session it goes to the session's server, or the one named.
-    let (server, token) = credential(&args(None, Some(SET)), Ok(Some(session()))).unwrap();
+    let Session { server, token, .. } =
+        credential(&args(None, Some(SET)), Ok(Some(session()))).unwrap();
     assert_eq!((server, token), (session().server, own.clone()));
     let other = "https://other.example.com/";
-    let (server, token) = credential(&args(Some(other), Some(SET)), Ok(Some(session()))).unwrap();
+    let Session { server, token, .. } =
+        credential(&args(Some(other), Some(SET)), Ok(Some(session()))).unwrap();
     assert_eq!((server.as_str(), token), (other, own));
     // With both given, a session that cannot be read does not matter.
     assert!(credential(&args(Some(other), Some(SET)), Err(eyre!("no home"))).is_ok());
     assert!(credential(&args(None, Some(SET)), Ok(None)).is_err());
     let unset = credential(&args(Some(other), Some("FALCON_TEST_UNSET_X")), Ok(None));
-    assert!(unset.unwrap_err().to_string().contains("not set"));
+    assert!(unset.err().unwrap().to_string().contains("not set"));
 }
 
 #[test]
 fn without_a_session_or_a_token_the_answer_is_how_to_sign_in() {
-    let error = credential(&args(None, None), Ok(None)).unwrap_err();
+    let error = credential(&args(None, None), Ok(None)).err().unwrap();
     assert!(error.to_string().contains("falcon login"), "{error}");
+}
+
+#[test]
+fn saved_certificates_are_shown_only_to_the_server_they_were_saved_for() {
+    let saved = TlsFiles {
+        client: Some(ClientFiles {
+            cert: "/saved/me.pem".into(),
+            key: "/saved/me.key".into(),
+        }),
+        ca: Some("/saved/ca.pem".into()),
+    };
+    let with_tls = || {
+        Ok(Some(Session {
+            tls: saved.clone(),
+            ..session()
+        }))
+    };
+    let own = "https://falcon.example.com/";
+    for (server, token) in [(None, None), (None, Some(SET)), (Some(own), Some(SET))] {
+        let chosen = credential(&args(server, token), with_tls()).unwrap();
+        assert_eq!(chosen.tls, saved);
+    }
+    let other = args(Some("https://falcon.example.org"), Some(SET));
+    let chosen = credential(&other, with_tls()).unwrap();
+    assert_eq!(chosen.tls, TlsFiles::default());
+
+    // A named certificate replaces the saved pair whole, never half of it.
+    let mut named = args(None, None);
+    named.tls.client_cert = Some("/new/both.pem".into());
+    let chosen = credential(&named, with_tls()).unwrap().tls;
+    let both = std::path::PathBuf::from("/new/both.pem");
+    assert_eq!(
+        chosen.client,
+        Some(ClientFiles {
+            cert: both.clone(),
+            key: both
+        })
+    );
+    assert_eq!(chosen.ca, saved.ca);
+
+    named.tls.client_cert = Some("me.pem".into());
+    let relative = credential(&named, with_tls()).unwrap().tls;
+    assert!(relative.client.unwrap().cert.is_absolute());
+}
+
+#[test]
+fn a_session_saved_before_certificates_were_still_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.json");
+    std::fs::write(&file, r#"{"server":"https://a.example/","token":"t"}"#).unwrap();
+    assert_eq!(load(&file).unwrap().unwrap().tls, TlsFiles::default());
+}
+
+#[test]
+fn certificates_that_cannot_be_used_say_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    let ca = |path: &std::path::Path| TlsFiles {
+        client: None,
+        ca: Some(path.to_owned()),
+    };
+    let client = TlsFiles {
+        client: Some(ClientFiles {
+            cert: empty.clone(),
+            key: empty.clone(),
+        }),
+        ca: None,
+    };
+    let secure = url("https://falcon.example.com");
+    let why = |files: &TlsFiles, server| files.connect(server).err().unwrap().to_string();
+    assert!(why(&ca(&empty), &secure).contains("no PEM certificate"));
+    assert!(why(&ca(&dir.path().join("gone.pem")), &secure).contains("gone.pem"));
+    assert!(why(&client, &secure).contains("unencrypted private key"));
+    assert!(why(&ca(&empty), &url("http://falcon.example.com")).contains("not https"));
 }
 
 #[test]

@@ -1,0 +1,38 @@
+amends "Adr.pkl"
+
+id = 93
+title = "The admin CLI presents a client certificate and trusts a private CA"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Falcon does no TLS; its edge does, and may ask every client for a certificate (mTLS) or hold one from a private CA. The admin CLI (ADR 0077) could do neither, so such a server was out of its reach."
+  "Every `FALCON_*` variable is read as server configuration, and an unknown one stops the server."
+}
+decision {
+  "This record adds to record 77, whose decisions stand."
+  "The commands that reach a server take `--client-cert`, `--client-key` and `--ca-cert`, each a PEM file. The key may be in the certificate's file, and must not be encrypted."
+  "`--ca-cert` adds to the CAs the system trusts. No option turns verification off."
+  "`falcon login` saves the paths, made absolute, with its session, and later commands use them. The files are never copied. A flag replaces what was saved; a certificate and its key are replaced together."
+  "Saved certificates are used only with the server of that session, as its token is."
+  "No environment variable names these files. The shell can fill in a flag, and the session does away with repeating it."
+  "The generated client stays as generated: the CLI hands it an HTTP client with the same timeouts, which follows redirects within the server's origin alone."
+}
+consequences {
+  "A file moved after signing in breaks later commands, `logout` included, until `falcon login` is run with the new path."
+  "A key that a phone or browser keeps in a PKCS #12 file has to be converted to PEM first."
+  "`tokio-rustls` becomes a dependency of the tests alone. It was in the lock file already."
+}
+alternatives {
+  new {
+    option = "Read `FALCON_CLIENT_CERT` and the like"
+    rejectedBecause =
+      "The server refuses a `FALCON_*` variable it does not know, so each would need an exception, and setting one on a server would look as if it did something there."
+  }
+  new {
+    option = "Copy the certificate and key into the session file"
+    rejectedBecause =
+      "It would make a second copy of a private key, which outlives the first when that is renewed or removed."
+  }
+}
+issues { 162 }
+tags { "cli"; "security" }
