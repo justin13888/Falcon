@@ -735,6 +735,11 @@ mod onvif {
             check(&obs, CheckId::OnvifDevice),
             (Status::Warn, vec!["onvif_unreachable".to_string()])
         );
+        // Nobody answered, rather than somebody without a device service.
+        let Stage::Failed { detail, .. } = &obs.onvif else {
+            panic!("{:?}", obs.onvif);
+        };
+        assert!(detail.starts_with("onvif transport error"), "{detail}");
         assert_eq!(check(&obs, CheckId::OnvifEvents).0, Status::Skip);
     }
 
