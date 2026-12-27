@@ -270,6 +270,10 @@ pub(crate) fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Time
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod recording_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use std::sync::Arc;
 
