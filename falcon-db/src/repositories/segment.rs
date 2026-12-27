@@ -10,9 +10,10 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::repositories::camera_lease::on_clock;
+use crate::repositories::recording::{EXTEND_FAILED, SET_END, last_segment_end, segment_end};
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
-use crate::types::Segment;
+use crate::types::{RecordingStatus, Segment};
 
 /// Filter for `list_for_recording` / `list_in_window`.
 #[derive(Debug, Clone, Copy)]
@@ -27,7 +28,8 @@ pub struct SegmentWindow {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait SegmentRepo: Send + Sync + 'static {
-    /// Index a fragment. Its chunk's row must exist.
+    /// Index a fragment. Its chunk's row must exist. A recording that was
+    /// ended as failed meanwhile then ends no earlier than it (adr/0092).
     async fn insert(&self, segment: &Segment) -> Result<(), DbError>;
     async fn delete(&self, id: SegmentId) -> Result<(), DbError>;
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError>;
@@ -35,7 +37,13 @@ pub trait SegmentRepo: Send + Sync + 'static {
     /// against the chunk's surviving bytes.
     async fn list_for_chunk(&self, storage_key: &str) -> Result<Vec<Segment>, DbError>;
     /// Drop the index rows of a chunk's fragments at or after `byte_offset`:
-    /// the ones crash recovery found were never durably written.
+    /// the ones crash recovery found were never durably written. Returns how
+    /// many went.
+    ///
+    /// A failed recording that ended with one of them then ends with the
+    /// last of the segments it has left, but not before the chunk began: what
+    /// retention deleted before it was still recorded. With no segment left
+    /// it keeps its end (adr/0092).
     async fn delete_for_chunk_from(
         &self,
         storage_key: &str,
@@ -103,22 +111,31 @@ impl SqlxSegmentRepo {
 impl SegmentRepo for SqlxSegmentRepo {
     #[instrument(skip(self), fields(segment_id = %segment.id))]
     async fn insert(&self, segment: &Segment) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(INSERT)
-            .bind(segment.id.to_string())
-            .bind(segment.recording_id.to_string())
-            .bind(segment.camera_id.to_string())
-            .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
-            .bind(SqlTimestamp(segment.started_at))
-            .bind(segment.duration_seconds)
-            .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
-            .bind(&segment.storage_key)
-            .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
-            .bind(&segment.content_type)
-            .bind(segment.is_keyframe_aligned)
-            .execute(p)
-            .await
-            .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?
-            .rows_affected());
+        let ended_at = segment_end(segment.started_at, segment.duration_seconds);
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            sqlx::query(INSERT)
+                .bind(segment.id.to_string())
+                .bind(segment.recording_id.to_string())
+                .bind(segment.camera_id.to_string())
+                .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
+                .bind(SqlTimestamp(segment.started_at))
+                .bind(segment.duration_seconds)
+                .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
+                .bind(&segment.storage_key)
+                .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
+                .bind(&segment.content_type)
+                .bind(segment.is_keyframe_aligned)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?;
+            sqlx::query(EXTEND_FAILED)
+                .bind(segment.recording_id.to_string())
+                .bind(SqlTimestamp(ended_at))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        });
         Ok(())
     }
 
@@ -170,14 +187,58 @@ impl SegmentRepo for SqlxSegmentRepo {
         storage_key: &str,
         byte_offset: u64,
     ) -> Result<u64, DbError> {
-        Ok(on_pool!(self.pool, |p| sqlx::query(
-            "DELETE FROM segments WHERE storage_key = $1 AND byte_offset >= $2"
-        )
-        .bind(storage_key)
-        .bind(i64::try_from(byte_offset).unwrap_or(i64::MAX))
-        .execute(p)
-        .await?
-        .rows_affected()))
+        // The recording's row is locked first, and as `fail_abandoned` locks
+        // it: whatever ends the recording or adds a segment to it is either
+        // seen here or sees this. What locks a recording and its chunks or
+        // segments takes them in this order too.
+        Ok(on_clock!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            // Changes nothing, but on SQLite takes the write lock.
+            let recording = sqlx::query(concat!(
+                "WITH mine AS MATERIALIZED (SELECT id FROM recordings WHERE id = \
+                     (SELECT recording_id FROM chunks WHERE storage_key = $1)",
+                for_update!(),
+                ") UPDATE recordings SET ended_at = ended_at \
+                 WHERE id IN (SELECT id FROM mine) RETURNING id, status, ended_at, \
+                     (SELECT started_at FROM chunks WHERE storage_key = $1) AS chunk_began"
+            ))
+            .bind(storage_key)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let dropped = sqlx::query(
+                "DELETE FROM segments WHERE storage_key = $1 AND byte_offset >= $2 \
+                 RETURNING started_at, duration_seconds",
+            )
+            .bind(storage_key)
+            .bind(i64::try_from(byte_offset).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut lost_until = None;
+            for row in &dropped {
+                let started_at = row.column::<SqlTimestamp>("started_at")?.0;
+                let ended_at = segment_end(started_at, row.column("duration_seconds")?);
+                lost_until = lost_until.max(Some(ended_at));
+            }
+            if let Some(recording) = recording
+                && recording.column::<String>("status")? == RecordingStatus::Failed.as_str()
+                && let Some(SqlTimestamp(end)) = recording.column("ended_at")?
+                // Otherwise it was recorded, or its writer said it was, past
+                // what is lost.
+                && lost_until >= Some(end)
+            {
+                let id: String = recording.column("id")?;
+                let began = recording.column::<SqlTimestamp>("chunk_began")?.0;
+                if let Some(kept_until) = last_segment_end!(tx, &id) {
+                    sqlx::query(SET_END)
+                        .bind(&id)
+                        .bind(SqlTimestamp(kept_until.max(began.min(end))))
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+            dropped.len() as u64
+        }))
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, sequence))]

@@ -17,7 +17,7 @@ mod segment;
 use std::sync::Arc;
 
 use falcon_core::{CameraMeter, EventBus, HealthSignal, RecordingCursors, RecordingId, SegmentId};
-use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, SegmentRepo};
+use falcon_db::{ChunkRepo, RecordingRepo, RecordingStatus, SegmentRepo};
 use falcon_storage::ChunkStore;
 use jiff::Timestamp;
 use tokio_util::sync::CancellationToken;
@@ -33,6 +33,7 @@ use falcon_media::{MotionDecision, MotionGate};
 
 pub use config::RecorderConfig;
 use opening::{Judged, Opening};
+use recording::Current;
 
 /// Wraps the collaborators the recorder needs.
 pub struct Recorder {
@@ -154,37 +155,23 @@ impl Recorder {
     ) -> Result<RecordingId, RecordError> {
         let mut params = params;
         let mut frames = frames;
-        let started_at = Timestamp::now();
-        let recording: Recording = self
-            .recordings
-            .start(self.config.camera_id, started_at)
-            .await?;
-        let mut recording_id = recording.id;
-        self.open_cursor(recording_id);
-        info!(%recording_id, "recorder started");
+        let mut current = self.start_recording().await?;
+        info!(recording_id = %current.id, "recorder started");
 
         let mut buffer = SegmentCutter::new(self.config.cuts());
         let mut opening = Opening::new(self.config.max_segment_duration);
         let mut sequence: u64 = 0;
-        // Whether the row `recording_id` names has ALREADY been ended: true
-        // only in the window where a rollover completed the old recording
-        // but failed before starting its successor. The finalization below
-        // must not re-end that row — it would overwrite its honest
-        // `Completed` status with `Failed`.
-        let mut recording_ended = false;
 
-        // Everything after `RecordingRepo::start` funnels through this one
+        // Everything after the recording starts funnels through this one
         // result so that EVERY exit path — clean stream end, cancellation,
         // stream error, motion-gate error, muxer/storage/DB failure, rollover
         // failure — reaches the finalization below (flush best-effort +
-        // `RecordingRepo::end`). A recording leaked
-        // `active` would claim the camera is recording forever, and its last
-        // chunk would wait for the chunk sweep.
+        // `RecordingRepo::end`). Only a panic skips it, and leaves the
+        // recording and its last chunk to the sweep (adr/0092).
         let recording_result = self
             .record_frames(
-                &mut recording_id,
+                &mut current,
                 &mut sequence,
-                &mut recording_ended,
                 &mut params,
                 &mut opening,
                 &mut buffer,
@@ -198,7 +185,7 @@ impl Recorder {
         let held = opening.finish();
         let recording_result = match self
             .record_all(
-                recording_id,
+                current.id,
                 &mut sequence,
                 &params,
                 &mut opening,
@@ -217,10 +204,7 @@ impl Recorder {
 
         // Flush what is still buffered (best-effort).
         let mut flushed = true;
-        if let Err(e) = self
-            .flush(recording_id, sequence, &params, &mut buffer)
-            .await
-        {
+        if let Err(e) = self.flush(current.id, sequence, &params, &mut buffer).await {
             warn!(error = %e, "failed to flush final segment");
             self.storage_failed(&e);
             flushed = false;
@@ -248,12 +232,12 @@ impl Recorder {
         // before a successor row existed leaves nothing active to finalize:
         // re-ending here would overwrite the honest `Completed` with
         // `Failed`.
-        if !recording_ended {
+        if !current.ended {
             let (status, ended_at) = match &recording_result {
                 Ok(()) => (RecordingStatus::Completed, Timestamp::now()),
                 Err(_) => (RecordingStatus::Failed, Timestamp::now()),
             };
-            if let Err(e) = self.recordings.end(recording_id, ended_at, status).await {
+            if let Err(e) = self.recordings.end(current.id, ended_at, status).await {
                 warn!(error = %e, "failed to mark recording finished");
             }
         }
@@ -261,7 +245,7 @@ impl Recorder {
         // already closed by a half-finished rollover, this camera is no
         // longer writing footage and must stop being reported as if it were.
         self.close_cursor();
-        recording_result.map(|()| recording_id)
+        recording_result.map(|()| current.id)
     }
 
     /// Drive the frame loop for one session.
@@ -271,9 +255,8 @@ impl Recorder {
     #[allow(clippy::too_many_arguments)]
     async fn record_frames(
         &self,
-        recording_id: &mut RecordingId,
+        current: &mut Current,
         sequence: &mut u64,
-        recording_ended: &mut bool,
         params: &mut StreamParameters,
         opening: &mut Opening,
         buffer: &mut SegmentCutter,
@@ -306,7 +289,7 @@ impl Recorder {
                         if matches!(frame.kind, FrameKind::Audio(_)) {
                             let judged = opening.admit(frame, false);
                             self.record_all(
-                                *recording_id,
+                                current.id,
                                 sequence,
                                 params,
                                 opening,
@@ -338,9 +321,8 @@ impl Recorder {
                                     recording::adopt(params, sets);
                                 } else {
                                     self.rollover_recording(
-                                        recording_id,
+                                        current,
                                         sequence,
-                                        recording_ended,
                                         params,
                                         buffer,
                                         sets,
@@ -361,7 +343,7 @@ impl Recorder {
                         }
                         let judged = opening.admit(frame, motion);
                         self.record_all(
-                            *recording_id,
+                            current.id,
                             sequence,
                             params,
                             opening,

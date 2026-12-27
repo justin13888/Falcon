@@ -24,8 +24,8 @@ mod storage;
 
 pub use backend::OpendalStorage;
 pub use chunk::{
-    ChunkClaim, ChunkStore, FragmentRange, Recovered, RecoverySource, SPOOL_SUBDIR, Spool,
-    surviving_prefix,
+    ChunkClaim, ChunkStore, FragmentRange, RecordingClaim, Recovered, RecoverySource, SPOOL_SUBDIR,
+    Spool, surviving_prefix,
 };
 pub use credentials::{CameraCredentials, CredentialSealer};
 pub use disk::{DiskMonitor, DiskPressure, DiskSpace, DiskUsage};

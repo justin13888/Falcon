@@ -23,7 +23,9 @@ pub use chunk_index::{IndexError, footage_of_index};
 pub use error::RecordError;
 pub use orphan::{OrphanConfig, OrphanSweeper, camera_of_key, recording_of_key};
 pub use recorder::{Recorder, RecorderConfig};
-pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
+pub use recovery::{
+    RecoveryReport, fail_abandoned_recordings, recover_open_chunks, retry_unowned_chunks,
+};
 pub use replication::{DbOutbox, ReplicaTarget, Replicator};
 pub use retention::{
     CameraRecordingPolicies, EvictionConfig, RecordingPolicies, RetentionConfig, RetentionSweeper,

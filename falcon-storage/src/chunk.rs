@@ -33,10 +33,10 @@ mod tests;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use falcon_core::CameraId;
+use falcon_core::{CameraId, RecordingId};
 use tracing::{debug, instrument};
 
-pub use claim::ChunkClaim;
+pub use claim::{ChunkClaim, RecordingClaim};
 pub use spool::{OWNED_SUBDIR as SPOOL_SUBDIR, Spool};
 
 use crate::encrypted::object_aad;
@@ -75,6 +75,8 @@ pub struct ChunkStore {
     encryption: Option<Arc<Envelope>>,
     /// Shared by every clone, so a writer's claim is seen by the sweep.
     claims: claim::Claims,
+    /// The recordings being made in this process, shared alike.
+    recordings: claim::Claims,
     identities: StoreIdentities,
 }
 
@@ -97,6 +99,7 @@ impl ChunkStore {
             spool,
             encryption: None,
             claims: claim::Claims::default(),
+            recordings: claim::Claims::default(),
             identities: StoreIdentities::default(),
         }
     }
@@ -107,13 +110,27 @@ impl ChunkStore {
     /// about a chunk another process writes.
     #[must_use]
     pub fn claim(&self, key: &StorageKey) -> ChunkClaim {
-        self.claims.claim(key.as_str())
+        ChunkClaim(self.claims.claim(key.as_str()))
     }
 
     /// Whether a writer in this process holds `key`.
     #[must_use]
     pub fn is_claimed(&self, key: &str) -> bool {
         self.claims.is_claimed(key)
+    }
+
+    /// Claim the recording `id` for a recorder, before its row is written
+    /// and until it is ended, so no sweep ends one that is being made
+    /// (adr/0092). An id is claimed once: a row seen unclaimed stays so.
+    #[must_use]
+    pub fn claim_recording(&self, id: RecordingId) -> RecordingClaim {
+        RecordingClaim(self.recordings.claim(&id.to_string()))
+    }
+
+    /// Whether a recorder in this process is making the recording `id`.
+    #[must_use]
+    pub fn is_recording(&self, id: RecordingId) -> bool {
+        self.recordings.is_claimed(&id.to_string())
     }
 
     /// Seal every fragment and whole object with `envelope`.

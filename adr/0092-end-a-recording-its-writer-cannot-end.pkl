@@ -1,0 +1,73 @@
+amends "Adr.pkl"
+
+id = 92
+title = "End a recording its writer cannot end"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Record 54 says a recording cut short stays `active` until boot recovery or the chunk sweep reconciles it. Neither touched its row, so it was reported as being recorded for good (#152)."
+  "Nothing said who was writing a recording. Ending one that is still being made is worse than ending a dead one late."
+  "A writer whose lease ended may still run (record 91), so any judgement that it is gone can be wrong."
+}
+decision {
+  "This record carries out what record 54 promises, and adds to records 36, 75 and 91. Their decisions stand."
+  "A recording's row names the server writing it. Its recorder also claims it within the process, before the row can be seen, and until the row is ended."
+  "At boot, and every minute, a server ends as `failed` each active recording nobody is writing: its own that no recorder claims, and those of a server that is not running. A server alone on its database takes every active recording for its own."
+  "The recording ends where the last of its segments does, or at its start when it has none."
+  "The last segment is the one that ends last. That need not be the newest: a burst can close with a short segment, and a clock can be set back."
+  "A server settles the open chunks it can before it ends recordings, and ends them even where a chunk or a store could not be reconciled."
+  "The statement that ends it judges its writer again, so a recording ended or taken up meanwhile is left as it is."
+  "A segment indexed after that moves the end along, in the transaction that indexes it."
+  "Dropping the segments of a chunk whose bytes were lost moves back the end of a recording that ended with one of them, in the same transaction: to the end of the last of the segments left, but not before that chunk began, and not at all when none is left."
+  "What a writer says of its own recording stands: one that was taken for gone and ends its recording itself replaces both the end and the status."
+  "But no recording ends before a segment it has, completed or failed. Frames may come faster than they play, or the clock may be set back, so a writer's end that is earlier becomes that of the last segment."
+  "A row with no writer, on a database servers share, is of a version before this one. It is ended only by the server that holds the camera's lease, or by any while nobody holds it."
+}
+consequences {
+  "A recording whose server restarts is ended before a camera starts, one whose session panicked within a minute, and one whose server is lost within its lease and a minute."
+  "Recordings that versions before this one left `active` are ended at the first boot. Where retention has deleted their footage they end at their start."
+  "A server that hangs past its lease and goes on can have its recording read `failed` while it writes the last of it, never with a segment past the recording's end."
+  "Servers of the version before may run beside this one during a rolling upgrade. Theirs hold the lease of every camera they record, so their recordings are left alone. One they left behind waits until a server of this version records the camera."
+  "A recording whose ending could not be written, because the database was out of reach, ends as `failed` though its footage is whole."
+  "Indexing a segment takes a transaction of two statements instead of one statement."
+  "Ending a recording reads the index rows of all its segments once."
+  "A failed recording can end after the last segment it has, by what retention deleted or a crash lost of it: that was still recorded."
+}
+alternatives {
+  new {
+    option = "Wait for the chunk of a gone writer to be settled before ending its recording"
+    rejectedBecause =
+      "That chunk may wait a day for its spool (record 75), and the recording would read `active` all that time."
+  }
+  new {
+    option = "Correct the end once the chunk is sealed or deleted"
+    rejectedBecause =
+      "No later pass visits a settled chunk, so a crash or a database error in between would leave the end wrong for good."
+  }
+  new {
+    option = "Always end with the last segment left"
+    rejectedBecause =
+      "Retention may have deleted hours of later footage by the time a lost chunk is given up, and the end would move back over all of it."
+  }
+  new {
+    option = "Judge a recording by the age of its last segment"
+    rejectedBecause =
+      "A camera that connects and sends nothing yet, or a store that is slow, looks the same as a dead writer, and would have its live recording ended."
+  }
+  new {
+    option = "Spare every recording of a camera that has a recorder running"
+    rejectedBecause =
+      "A session that panicked is followed by another of the same camera, so its recording would stay `active` for as long as the camera records."
+  }
+  new {
+    option = "Refuse the segments of a recording that was ended"
+    rejectedBecause = "It throws away footage to keep a row tidy."
+  }
+  new {
+    option = "Make the recording `active` again when a segment arrives late"
+    rejectedBecause =
+      "Its writer still counts as gone, so the next sweep would end it again, and it would flip between the two."
+  }
+}
+issues { 152 }
+tags { "recording"; "ha"; "reliability" }

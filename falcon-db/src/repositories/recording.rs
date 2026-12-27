@@ -1,13 +1,15 @@
-//! Recordings: per-camera session boundaries.
+//! Recordings: per-camera session boundaries, and who is writing each
+//! (migration 0036, adr/0092).
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, RecordingId};
-use jiff::Timestamp;
+use falcon_core::{CameraId, RecordingId, ReplicaId};
+use jiff::{SignedDuration, Timestamp};
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
+use crate::repositories::camera_lease::on_clock;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Recording, RecordingStatus};
@@ -15,8 +17,26 @@ use crate::types::{Recording, RecordingStatus};
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait RecordingRepo: Send + Sync + 'static {
-    async fn start(&self, camera_id: CameraId, started_at: Timestamp)
-    -> Result<Recording, DbError>;
+    /// Start a recording under an id of its own.
+    async fn start(
+        &self,
+        camera_id: CameraId,
+        started_at: Timestamp,
+    ) -> Result<Recording, DbError> {
+        self.start_as(RecordingId::new(), camera_id, started_at)
+            .await
+    }
+    /// Start a recording under `id`, which its recorder claimed before
+    /// anyone could see the row (adr/0092).
+    async fn start_as(
+        &self,
+        id: RecordingId,
+        camera_id: CameraId,
+        started_at: Timestamp,
+    ) -> Result<Recording, DbError>;
+    /// End a recording: its writer's own word, which replaces what another
+    /// server made of it meanwhile. Where a segment of it ends after
+    /// `ended_at`, the recording ends with that segment (adr/0092).
     async fn end(
         &self,
         id: RecordingId,
@@ -33,36 +53,128 @@ pub trait RecordingRepo: Send + Sync + 'static {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Recording>, DbError>;
+    /// The active recordings no other running server may be writing, oldest
+    /// first: this one's own, whose recorders the caller must rule out, and
+    /// those of servers that are gone (adr/0092).
+    async fn list_abandoned(&self) -> Result<Vec<RecordingId>, DbError>;
+    /// End `id` as failed where the last of its segments does, or at its
+    /// start when it has none. Returns `false`, changing nothing, when
+    /// [`list_abandoned`](Self::list_abandoned) would not list it any more.
+    async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError>;
+}
+
+/// The condition an active recording meets when no other running server may
+/// be writing it. `$1` is this server, NULL for one that is alone; `$now` is
+/// the database's clock.
+///
+/// A row without a writer is of a version before migration 0036, of which
+/// other servers may still run. Such a server records a camera only while
+/// it holds the lease.
+macro_rules! abandoned {
+    ($now:expr) => {
+        concat!(
+            "status = 'active' AND (CAST($1 AS TEXT) IS NULL OR writer = $1 OR CASE \
+                WHEN writer IS NULL THEN NOT EXISTS (SELECT 1 FROM camera_leases l \
+                    WHERE l.camera_id = recordings.camera_id AND l.holder <> $1 \
+                    AND l.expires_at > ",
+            $now,
+            ") ELSE NOT EXISTS (SELECT 1 FROM replicas r \
+                    WHERE r.id = recordings.writer AND r.expires_at > ",
+            $now,
+            ") END)"
+        )
+    };
+}
+
+/// When the last of the segments `$id` has ends, if it has any. That need
+/// not be the newest: a burst can close with a short one, and a clock can be
+/// set back. Asked within `$tx` once that holds the recording's row, in a
+/// statement of its own, so it sees every segment that was committed before
+/// the lock was granted.
+macro_rules! last_segment_end {
+    ($tx:expr, $id:expr) => {{
+        // Of the segments that are equally long, the latest ends last.
+        let latest = sqlx::query(
+            "SELECT MAX(started_at) AS started_at, duration_seconds FROM segments \
+             WHERE recording_id = $1 GROUP BY duration_seconds",
+        )
+        .bind($id)
+        .fetch_all(&mut *$tx)
+        .await?;
+        let mut last = None;
+        for row in &latest {
+            last = last.max(Some($crate::repositories::recording::segment_end(
+                row.column::<SqlTimestamp>("started_at")?.0,
+                row.column("duration_seconds")?,
+            )));
+        }
+        last
+    }};
+}
+pub(super) use last_segment_end;
+
+/// Set the end of recording `$1` to `$2`, or to its start where that is
+/// later.
+pub(super) const SET_END: &str = "UPDATE recordings SET ended_at = \
+     CASE WHEN started_at < $2 THEN $2 ELSE started_at END WHERE id = $1";
+
+/// Move the end of a recording that failed to `$2` where it is earlier: a
+/// segment of it was indexed after another server took its writer for gone
+/// (adr/0092). In the transaction that adds the segment, whose foreign key
+/// waits for one that is ending the recording.
+pub(super) const EXTEND_FAILED: &str =
+    "UPDATE recordings SET ended_at = $2 WHERE id = $1 AND status = 'failed' AND ended_at < $2";
+
+/// When a segment of `duration_seconds` that starts at `started_at` ends.
+pub(super) fn segment_end(started_at: Timestamp, duration_seconds: f64) -> Timestamp {
+    SignedDuration::try_from_secs_f64(duration_seconds)
+        .ok()
+        .and_then(|length| started_at.checked_add(length).ok())
+        .unwrap_or(started_at)
 }
 
 #[derive(Debug, Clone)]
 pub struct SqlxRecordingRepo {
     pool: Pool,
+    writer: Option<ReplicaId>,
 }
 
 impl SqlxRecordingRepo {
     #[must_use]
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self { pool, writer: None }
+    }
+
+    /// Sign the recordings started from here on as `writer`'s, and tell them
+    /// from other replicas'. `None` is a process alone on its database.
+    #[must_use]
+    pub fn with_writer(self, writer: Option<ReplicaId>) -> Self {
+        Self { writer, ..self }
+    }
+
+    fn me(&self) -> Option<String> {
+        self.writer.map(|id| id.to_string())
     }
 }
 
 #[async_trait]
 impl RecordingRepo for SqlxRecordingRepo {
     #[instrument(skip(self), fields(camera_id = %camera_id))]
-    async fn start(
+    async fn start_as(
         &self,
+        id: RecordingId,
         camera_id: CameraId,
         started_at: Timestamp,
     ) -> Result<Recording, DbError> {
-        let id = RecordingId::new();
         on_pool!(self.pool, |p| sqlx::query(
-            "INSERT INTO recordings (id, camera_id, started_at, status) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO recordings (id, camera_id, started_at, status, writer) \
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(id.to_string())
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(started_at))
         .bind(RecordingStatus::Active.as_str())
+        .bind(self.me())
         .execute(p)
         .await?
         .rows_affected());
@@ -83,15 +195,31 @@ impl RecordingRepo for SqlxRecordingRepo {
         ended_at: Timestamp,
         status: RecordingStatus,
     ) -> Result<(), DbError> {
-        let affected = on_pool!(self.pool, |p| sqlx::query(
-            "UPDATE recordings SET ended_at = $1, status = $2 WHERE id = $3"
-        )
-        .bind(SqlTimestamp(ended_at))
-        .bind(status.as_str())
-        .bind(id.to_string())
-        .execute(p)
-        .await?
-        .rows_affected());
+        let key = id.to_string();
+        let affected = on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            // First, so that it locks the recording before its segments are
+            // read.
+            let affected =
+                sqlx::query("UPDATE recordings SET ended_at = $1, status = $2 WHERE id = $3")
+                    .bind(SqlTimestamp(ended_at))
+                    .bind(status.as_str())
+                    .bind(&key)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            if let Some(last) = last_segment_end!(tx, &key)
+                && last > ended_at
+            {
+                sqlx::query(SET_END)
+                    .bind(&key)
+                    .bind(SqlTimestamp(last))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            affected
+        });
         if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "recording",
@@ -154,20 +282,72 @@ impl RecordingRepo for SqlxRecordingRepo {
         .map(row_to_recording)
         .collect())
     }
+
+    #[instrument(skip(self))]
+    async fn list_abandoned(&self) -> Result<Vec<RecordingId>, DbError> {
+        let ids: Vec<String> = on_clock!(self.pool, |p| sqlx::query_scalar(concat!(
+            "SELECT id FROM recordings WHERE ",
+            abandoned!(now!()),
+            " ORDER BY started_at ASC"
+        ))
+        .bind(self.me())
+        .fetch_all(p)
+        .await?);
+        ids.iter()
+            .map(|id| parse_id("id", id).map(RecordingId::from_uuid))
+            .collect()
+    }
+
+    #[instrument(skip(self), fields(recording_id = %id))]
+    async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError> {
+        let id = id.to_string();
+        // PostgreSQL locks the row as a deletion would, which waits for a
+        // segment being added to it, and one added later waits for this.
+        // One statement, so SQLite takes its write lock before it reads.
+        let ended = on_clock!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            let ended = sqlx::query(concat!(
+                "WITH mine AS MATERIALIZED (SELECT id FROM recordings WHERE id = $2 AND ",
+                abandoned!(now!()),
+                for_update!(),
+                ") UPDATE recordings SET status = 'failed', ended_at = started_at \
+                 WHERE id IN (SELECT id FROM mine) AND ",
+                abandoned!(now!()),
+            ))
+            .bind(self.me())
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if ended > 0
+                && let Some(ended_at) = last_segment_end!(tx, &id)
+            {
+                sqlx::query(SET_END)
+                    .bind(&id)
+                    .bind(SqlTimestamp(ended_at))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            ended
+        });
+        Ok(ended > 0)
+    }
+}
+
+fn parse_id(column: &str, text: &str) -> Result<Uuid, DbError> {
+    Uuid::parse_str(text).map_err(|e| DbError::InvalidRow {
+        entity: "recording",
+        source: format!("invalid recording.{column} {text:?}: {e}").into(),
+    })
 }
 
 fn row_to_recording(row: &impl DbRow) -> Result<Recording, DbError> {
     let id_str: String = row.column("id")?;
     let camera_id_str: String = row.column("camera_id")?;
     let status_str: String = row.column("status")?;
-    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
-        entity: "recording",
-        source: format!("invalid recording.id {id_str:?}: {e}").into(),
-    })?;
-    let camera_id = Uuid::parse_str(&camera_id_str).map_err(|e| DbError::InvalidRow {
-        entity: "recording",
-        source: format!("invalid recording.camera_id {camera_id_str:?}: {e}").into(),
-    })?;
+    let id = parse_id("id", &id_str)?;
+    let camera_id = parse_id("camera_id", &camera_id_str)?;
     let status = RecordingStatus::parse(&status_str).ok_or_else(|| DbError::InvalidRow {
         entity: "recording",
         source: format!("invalid recording.status {status_str:?}").into(),
@@ -181,6 +361,10 @@ fn row_to_recording(row: &impl DbRow) -> Result<Recording, DbError> {
         init_storage_key: row.column("init_storage_key")?,
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod abandoned_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]

@@ -173,7 +173,7 @@ mod postgres {
     use std::collections::{BTreeMap, BTreeSet};
 
     use falcon_core::{DatabaseConfig, ReplicaId};
-    use falcon_db::{Pool, Repositories, Segment, SegmentWindow};
+    use falcon_db::{Pool, Recording, RecordingStatus, Repositories, Segment, SegmentWindow};
     use jiff::{SignedDuration, Timestamp};
     use testkit::PostgresDatabase;
 
@@ -225,6 +225,36 @@ mod postgres {
                 .list_for_camera_in_window(camera, window, 10_000, 0)
                 .await
                 .unwrap()
+        }
+
+        async fn recordings(&self, camera: CameraId) -> Vec<Recording> {
+            let all = self.repos.recordings.list_for_camera(camera, 100, 0).await;
+            all.unwrap()
+        }
+
+        /// How many of the camera's recordings begun before `died` are
+        /// still active.
+        async fn recordings_left_active(&self, camera: CameraId, died: Timestamp) -> usize {
+            let all = self.recordings(camera).await;
+            let active = |r: &&Recording| r.status == RecordingStatus::Active;
+            all.iter()
+                .filter(active)
+                .filter(|r| r.started_at < died)
+                .count()
+        }
+
+        /// The camera's last recording begun before `died` failed at the end
+        /// of its last segment, and the camera is being recorded now.
+        async fn assert_cut_short(&self, camera: CameraId, died: Timestamp) {
+            let all = self.recordings(camera).await;
+            assert_eq!(all[0].status, RecordingStatus::Active, "{all:?}");
+            let cut = all.iter().find(|r| r.started_at < died).unwrap();
+            assert_eq!(cut.status, RecordingStatus::Failed);
+            let segments = self.repos.segments.list_for_recording(cut.id, 10_000, 0);
+            let segments = segments.await.unwrap();
+            let last = segments.last().unwrap();
+            let length = SignedDuration::try_from_secs_f64(last.duration_seconds).unwrap();
+            assert_eq!(cut.ended_at, Some(last.started_at + length));
         }
 
         async fn records_past(&self, cameras: &[CameraId], from: Timestamp) {
@@ -468,6 +498,13 @@ mod postgres {
         for camera in &shares[&first.1] {
             let footage = cluster.footage(*camera).await;
             assert!(widest(&footage) <= missing[camera], "{camera}");
+            // Issue #152: what the dead server was recording ends where its
+            // footage does, and what the live ones record goes on.
+            until("the dead server's recordings to end", async || {
+                cluster.recordings_left_active(*camera, killed_at).await == 0
+            })
+            .await;
+            cluster.assert_cut_short(*camera, killed_at).await;
         }
 
         println!("taken over after {taken:?}; missing at worst, in seconds: {missing:?}");

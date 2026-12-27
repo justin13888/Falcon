@@ -143,24 +143,8 @@ pub(crate) async fn run_server(
     } = wire_storage::build_storage(&config, &repos).await?;
     probes.startup().complete(StartupStep::Keys);
     let stores = media.identities().clone();
-    // Chunks a crash left open are reconciled before any recorder starts
-    // appending (adr/0036). A failure here is logged, not fatal: recording
-    // new footage outranks tidying old, and the next boot retries.
-    if let Err(e) =
-        falcon_record::recover_open_chunks(&media, repos.chunks.as_ref(), repos.segments.as_ref())
-            .await
-    {
-        tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
-    }
-    // Review items a crash or a lost write left open, of every camera no
-    // other server records, including ones since removed, are closed before
-    // analysis starts (adr/0047, adr/0075). Each analyzer also sweeps its
-    // own camera as it starts.
-    match repos.reviews.close_unowned().await {
-        Ok(0) => {}
-        Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),
-        Err(e) => tracing::error!(error = %e, "review item recovery failed; retrying at next boot"),
-    }
+    // Before any camera starts, so nothing of this server is being written.
+    wire_record::recover(&media, &repos).await;
 
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
     let health_handle = wire_db::spawn_health_recorder(&event_bus, &repos, &shutdown);

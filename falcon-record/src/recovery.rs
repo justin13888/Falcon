@@ -24,6 +24,11 @@
 //! before its row (adr/0091). Elsewhere nothing found says nothing, and the
 //! chunk is deleted only once its writer is not expected back
 //! ([`WRITER_GRACE`]).
+//!
+//! The recordings a crash left active are ended after either
+//! ([`fail_abandoned_recordings`], adr/0092).
+
+mod recordings;
 
 use falcon_db::{ChunkRepo, ChunkWriter, OpenChunk, SegmentRepo};
 use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
@@ -33,6 +38,8 @@ use tracing::{info, instrument, warn};
 
 use crate::chunk_index::seal_indexed;
 use crate::error::RecordError;
+
+pub use recordings::fail_abandoned_recordings;
 
 /// Open chunks fetched per page. Recovery deletes or seals every chunk it
 /// fetches, so each page is a fresh one.
@@ -267,6 +274,10 @@ pub(crate) fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Time
         .and_then(|d| started_at.checked_add(d).ok())
         .unwrap_or(started_at)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod recording_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
