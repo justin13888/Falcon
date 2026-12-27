@@ -8,6 +8,7 @@ mod speaker;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use speaker::{Backchannel, Heard, SpeakerCamera};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -78,13 +79,43 @@ impl RtspCamera {
     /// # Panics
     /// Panics when no loopback port can be bound.
     pub async fn start(sps: &[u8], pps: &[u8], frames: broadcast::Sender<Arc<AccessUnit>>) -> Self {
+        Self::start_with(sps, pps, frames, None).await
+    }
+
+    /// As [`start`](Self::start), and once a session's video has begun, send
+    /// an RTCP sender report every `every`, whether or not video follows: a
+    /// camera whose encoder hung while its RTSP server lives on.
+    ///
+    /// # Panics
+    /// Panics when no loopback port can be bound.
+    pub async fn start_reporting(
+        sps: &[u8],
+        pps: &[u8],
+        frames: broadcast::Sender<Arc<AccessUnit>>,
+        every: Duration,
+    ) -> Self {
+        Self::start_with(sps, pps, frames, Some(every)).await
+    }
+
+    async fn start_with(
+        sps: &[u8],
+        pps: &[u8],
+        frames: broadcast::Sender<Arc<AccessUnit>>,
+        reports: Option<Duration>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let sdp = sdp(sps, pps);
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 // A client that goes away ends its session, nothing else.
-                tokio::spawn(serve(socket, port, sdp.clone(), frames.subscribe()));
+                tokio::spawn(serve(
+                    socket,
+                    port,
+                    sdp.clone(),
+                    frames.subscribe(),
+                    reports,
+                ));
             }
         });
         Self { port, task }
@@ -124,6 +155,7 @@ async fn serve(
     port: u16,
     sdp: String,
     frames: broadcast::Receiver<Arc<AccessUnit>>,
+    reports: Option<Duration>,
 ) -> std::io::Result<()> {
     socket.set_nodelay(true)?;
     let (read, write) = socket.into_split();
@@ -158,7 +190,11 @@ async fn serve(
         if request.method == "PLAY"
             && let Some(frames) = frames.take()
         {
-            playing = Some(tokio::spawn(play(write.clone(), frames.resubscribe())));
+            playing = Some(tokio::spawn(play(
+                write.clone(),
+                frames.resubscribe(),
+                reports,
+            )));
         }
         if request.method == "TEARDOWN" {
             break Ok(());
@@ -222,11 +258,20 @@ async fn read_request(
 async fn play(
     write: Arc<Mutex<OwnedWriteHalf>>,
     mut frames: broadcast::Receiver<Arc<AccessUnit>>,
+    reports: Option<Duration>,
 ) -> std::io::Result<()> {
     let mut sequence = 0u16;
     let mut started = false;
+    let mut rtp_time = 0;
     loop {
-        let unit = match frames.recv().await {
+        let next = tokio::select! {
+            next = frames.recv() => next,
+            () = report_due(reports), if started => {
+                write.lock().await.write_all(&sender_report(rtp_time)).await?;
+                continue;
+            }
+        };
+        let unit = match next {
             Ok(unit) => unit,
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 started = false;
@@ -238,6 +283,7 @@ async fn play(
         if !started {
             continue;
         }
+        rtp_time = unit.rtp_time;
         let mut wire = Vec::new();
         for (payload, last) in packetize(&unit.nals) {
             let len = u16::try_from(12 + payload.len()).unwrap();
@@ -252,6 +298,25 @@ async fn play(
         }
         write.lock().await.write_all(&wire).await?;
     }
+}
+
+/// Waits until a sender report is due: never, without an interval.
+async fn report_due(every: Option<Duration>) {
+    match every {
+        Some(every) => tokio::time::sleep(every).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// An RTCP sender report (RFC 3550 section 6.4.1) without report blocks, on
+/// the interleaved channel after the video's.
+fn sender_report(rtp_time: u32) -> Vec<u8> {
+    let mut wire = vec![b'$', 1, 0, 28, 0x80, 200, 0, 6];
+    wire.extend_from_slice(&[0, 0, 0, 1]);
+    wire.extend_from_slice(&[0; 8]);
+    wire.extend_from_slice(&rtp_time.to_be_bytes());
+    wire.extend_from_slice(&[0; 8]);
+    wire
 }
 
 /// The RTP payloads of one access unit, the last one marked: a NAL unit
@@ -281,8 +346,6 @@ fn packetize(nals: &[Vec<u8>]) -> Vec<(Vec<u8>, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use falcon_core::IngestConfig;
     use futures::StreamExt as _;
 
@@ -330,6 +393,66 @@ mod tests {
         assert!(got[0].payload.ends_with(&idr));
         assert_eq!(got[1].pts - got[0].pts, Duration::from_nanos(33_333_333));
         sender.abort();
+    }
+
+    /// A camera whose video stops while it goes on sending RTCP is as silent
+    /// as one that sends nothing: only video holds off `read_timeout`.
+    #[tokio::test]
+    async fn sender_reports_do_not_stand_in_for_video() {
+        let sps = [
+            0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0xa0, 0x3d, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x18, 0x32, 0x48,
+        ];
+        let pps = [0x68, 0xcb, 0x83, 0xcb, 0x20];
+        let (tx, _) = broadcast::channel(64);
+        let camera =
+            RtspCamera::start_reporting(&sps, &pps, tx.clone(), Duration::from_millis(50)).await;
+        let mut cfg = crate::synthetic_camera_config(falcon_core::CameraId::new());
+        cfg.url = camera.url().parse().unwrap();
+        let ingest_cfg = IngestConfig {
+            read_timeout: Duration::from_millis(500),
+            ..IngestConfig::default()
+        };
+        let ingest = falcon_ingest::build_camera_ingest(&cfg, &ingest_cfg, false).unwrap();
+        // One picture, sent until the session has begun and taken it.
+        let sender = tokio::spawn({
+            let tx = tx.clone();
+            async move {
+                for i in 0u32.. {
+                    let _ = tx.send(Arc::new(AccessUnit {
+                        nals: vec![vec![0x65, 1, 2]],
+                        is_keyframe: true,
+                        rtp_time: i * 3_000,
+                    }));
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        let (_, mut frames) = ingest.start().await.unwrap();
+        frames.next().await.unwrap().unwrap();
+        sender.abort();
+
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match frames.next().await {
+                    Some(Ok(_)) => {}
+                    ended => return ended,
+                }
+            }
+        })
+        .await
+        .expect("sender reports kept a session without video open");
+        assert!(
+            matches!(
+                ended,
+                Some(Err(falcon_media::StreamError::Timeout {
+                    phase: "read",
+                    ..
+                }))
+            ),
+            "{ended:?}"
+        );
+        drop(tx);
     }
 
     #[test]
