@@ -74,9 +74,10 @@ pub struct ChunkFootage {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ChunkRepo: Send + Sync + 'static {
-    /// Record a chunk the recorder is about to append to. Its row exists
-    /// before its spool entry, so a crash never leaves spooled bytes no row
-    /// names that recovery cannot attribute.
+    /// Record a chunk the recorder is about to append to. Its spool entry
+    /// exists by then and is still empty, so a crash leaves neither a row
+    /// whose writer's machine has nothing for it, nor spooled bytes no row
+    /// names (adr/0091).
     async fn open(&self, chunk: &Chunk) -> Result<(), DbError>;
     /// Mark an uploaded chunk sealed, with its end, size, and whether the
     /// motion gate saw motion in it (adr/0066).

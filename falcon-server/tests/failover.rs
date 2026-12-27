@@ -26,6 +26,41 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) -> Duration {
     start.elapsed()
 }
 
+/// Where a test's servers keep their configuration, footage and logs. The
+/// logs would go with it, so a test that fails prints them first.
+struct Workdir(tempfile::TempDir);
+
+impl Workdir {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Workdir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let files = std::fs::read_dir(self.path()).into_iter().flatten();
+        let mut logs: Vec<_> = files
+            .filter_map(|file| Some(file.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|e| e == "log"))
+            .collect();
+        logs.sort();
+        for path in logs {
+            // Not UTF-8 where a killed server was cut off, and no second
+            // panic whatever happens: that would abort before it is printed.
+            let log = std::fs::read(&path).unwrap_or_else(|e| e.to_string().into_bytes());
+            let log = String::from_utf8_lossy(&log);
+            eprintln!("---- {} ----\n{log}", path.display());
+        }
+    }
+}
+
 /// The binary on `config`, without what nextest tells the tests: it refuses
 /// a `FALCON_` variable it does not know.
 fn falcon(config: &Path) -> Command {
@@ -97,7 +132,7 @@ fn write(dir: &Path, name: &str, config: &FalconConfig) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_server_on_sqlite_is_refused() {
     let issuer = MockIssuer::start().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Workdir::new();
     let database = format!(
         "sqlite://{}?mode=rwc",
         dir.path().join("falcon.sqlite").display()
@@ -335,7 +370,7 @@ mod postgres {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_killed_server_is_taken_over_within_the_lease() {
         let issuer = MockIssuer::start().await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Workdir::new();
         let database = PostgresDatabase::create().await;
         let times = (LEASE, Duration::from_secs(2));
         let [first, second] = pair(dir.path(), &database, &issuer, times);
@@ -452,7 +487,7 @@ mod postgres {
         const LONG_CHUNK: Duration = Duration::from_secs(300);
 
         let issuer = MockIssuer::start().await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Workdir::new();
         let database = PostgresDatabase::create().await;
         let times = (LONG_LEASE, LONG_CHUNK);
         let [first, second] = pair(dir.path(), &database, &issuer, times);
@@ -532,7 +567,7 @@ mod postgres {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn either_server_answers_for_measurements_exports_and_setup() {
         let issuer = MockIssuer::start().await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Workdir::new();
         let database = PostgresDatabase::create().await;
         // Long enough to look at a server that is gone and still has its
         // lease.

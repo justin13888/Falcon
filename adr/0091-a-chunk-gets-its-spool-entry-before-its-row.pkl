@@ -1,0 +1,49 @@
+amends "Adr.pkl"
+
+id = 91
+title = "A chunk gets its spool entry before its row"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Record 36 has the recorder commit a chunk's row and then create its spool entry. A server killed between the two leaves a row with no bytes anywhere."
+  "Beside other servers (record 75) that row's writer is gone, and nothing found for it is what a server sees of any chunk in another's spool. So the row stayed open for a day, though its own machine was back within seconds (#148)."
+  "No index row does not mean no bytes: a fragment is in the spool before it is indexed. Nor does a writer that is gone mean one that stopped: a server that lost its lease may still index a fragment."
+}
+decision {
+  "This record adds to record 75, whose decisions stand, and to record 36, whose decisions stand but for one: a chunk's empty spool entry is created before its row, not after."
+  "An open chunk is settled at once only by a server that has its spool entry, an empty one included, or can read its object. That server is the one on the machine that wrote it."
+  "Any other server still leaves a gone writer's chunk alone for up to 24 hours, whether or not it has an indexed fragment."
+  "A spool entry with no row holds nothing, and boot recovery drops it, as record 36 has it do with any entry no open row names."
+  "A row the database refuses takes the entry made for it along. Opening a chunk whose entry exists is refused, and the entry kept, since it may be all there is of a chunk."
+}
+consequences {
+  "Killing a server at any point of opening a chunk leaves nothing open once it is back over the same spool: at boot, or within a minute of its old lease ending if it boots sooner than that."
+  "No server judges a chunk empty from afar, so none can delete one its writer is about to index a fragment in."
+  "Bytes spooled but not yet indexed are cut when their machine returns, as before: one fragment at most, which no row places in time."
+  "A chunk with nothing in it still waits a day where its spool does not come back, where a power loss undid the entry, which is never fsynced, or where a version before this one left it. It holds no footage."
+  "A spool that cannot be written fails before the database is asked, so it leaves no row."
+}
+alternatives {
+  new {
+    option = "Have any server delete a gone writer's chunk that has no indexed fragment"
+    rejectedBecause =
+      "The writer may have the first fragment in its spool and still run. Checking the index in the deleting statement saves a fragment indexed before it, but one indexed just after finds no chunk and is lost."
+  }
+  new {
+    option = "Have the server that returns settle every chunk it finds nothing for"
+    rejectedBecause =
+      "Each run of a server has a new id, so it cannot tell its machine's chunks from those of another that is still down."
+  }
+  new {
+    option = "Keep a server's id in its spool, so that its next run knows its chunks"
+    rejectedBecause =
+      "Record 75 has a restart inherit nothing, and the order of two steps does the same without a file to keep true."
+  }
+  new {
+    option = "Wait less than a day for a chunk with no indexed fragment"
+    rejectedBecause =
+      "Any shorter wait is a guess at how long a server without its lease can hang before it goes on writing."
+  }
+}
+issues { 148 }
+tags { "storage"; "ha"; "recording" }
