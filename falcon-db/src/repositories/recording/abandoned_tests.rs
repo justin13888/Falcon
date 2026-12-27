@@ -27,6 +27,8 @@ contract_tests!(
     lost_segments_stay_until_the_end_can_follow,
     a_drop_during_the_ending_moves_the_end,
     a_drop_waits_for_a_segment_being_added,
+    a_writer_never_ends_its_recording_before_a_segment,
+    an_end_is_past_every_segment_not_only_the_newest,
 );
 
 const TTL: Duration = Duration::from_secs(60);
@@ -563,4 +565,71 @@ async fn a_drop_waits_for_a_segment_being_added(pool: Pool) {
         assert_eq!(dropping.await.unwrap(), 1);
     });
     assert_eq!(rig.state(recording).await, failed_at(rig.end_of(1)));
+}
+
+/// Frames that arrive faster than they play, or a clock set back, have a
+/// writer end its recording before the end of what it recorded.
+async fn a_writer_never_ends_its_recording_before_a_segment(pool: Pool) {
+    let rig = Rig::new(pool);
+    let camera = rig.camera().await;
+    let writer = Some(rig.running().await);
+    let me = rig.server(writer);
+    for status in [RecordingStatus::Completed, RecordingStatus::Failed] {
+        let id = rig.recording(camera, writer).await;
+        rig.write(camera, id, 0).await;
+        rig.write(camera, id, 1).await;
+        me.end(id, rig.end_of(0), status).await.unwrap();
+        assert_eq!(rig.state(id).await, (status, Some(rig.end_of(1))));
+        // Once nothing is past it, the time the writer gives is the end.
+        let after = rig.end_of(1) + SignedDuration::from_nanos(1);
+        me.end(id, after, status).await.unwrap();
+        assert_eq!(rig.state(id).await, (status, Some(after)));
+    }
+
+    // The end that followed a segment goes back with it.
+    let id = rig.recording(camera, writer).await;
+    rig.write(camera, id, 0).await;
+    rig.write(camera, id, 1).await;
+    let failed = RecordingStatus::Failed;
+    me.end(id, rig.start, failed).await.unwrap();
+    let key = id.to_string();
+    let dropped = rig.segments.delete_for_chunk_from(&key, 10);
+    assert_eq!(dropped.await.unwrap(), 1);
+    assert_eq!(rig.state(id).await, failed_at(rig.end_of(0)));
+}
+
+/// The newest segment may end before an older one: it is the short tail of
+/// a burst, or the clock was set back before it.
+async fn an_end_is_past_every_segment_not_only_the_newest(pool: Pool) {
+    let rig = Rig::new(pool);
+    let camera = rig.camera().await;
+    let me = rig.server(Some(rig.running().await));
+    let tail = SignedDuration::from_millis(10);
+    for newest_start in [rig.start + tail, rig.start - SignedDuration::from_hours(1)] {
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let id = rig.recording(camera, Some(ReplicaId::new())).await;
+            rig.write(camera, id, 0).await;
+            let newest = Segment {
+                started_at: newest_start,
+                duration_seconds: 0.5,
+                ..rig.segment(camera, id, 1)
+            };
+            rig.segments.insert(&newest).await.unwrap();
+            ids.push(id);
+        }
+        let expected = failed_at(rig.end_of(0));
+        assert!(me.fail_abandoned(ids[0]).await.unwrap());
+        assert_eq!(rig.state(ids[0]).await, expected);
+        let failed = RecordingStatus::Failed;
+        me.end(ids[1], rig.start, failed).await.unwrap();
+        assert_eq!(rig.state(ids[1]).await, expected);
+
+        // Nor does dropping a lost one move the end before another.
+        rig.write(camera, ids[2], 2).await;
+        assert!(me.fail_abandoned(ids[2]).await.unwrap());
+        let key = ids[2].to_string();
+        rig.segments.delete_for_chunk_from(&key, 20).await.unwrap();
+        assert_eq!(rig.state(ids[2]).await, expected);
+    }
 }

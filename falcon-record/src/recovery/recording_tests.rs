@@ -348,6 +348,10 @@ async fn a_live_sessions_recordings_are_left_alone_at_every_step() {
     for recording in all {
         assert_eq!(recording.status, RecordingStatus::Completed);
         assert!(!media.is_recording(recording.id));
+        // The frames came in a burst, so the last of them plays after the
+        // recorder is done.
+        let last = machine.segment_ends(&recording).await.into_iter().max();
+        assert!(recording.ended_at >= last, "{recording:?} before {last:?}");
     }
 }
 
