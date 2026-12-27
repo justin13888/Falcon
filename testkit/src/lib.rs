@@ -13,6 +13,8 @@
 //!   bundle.
 //! - [`rtsp`] — [`RtspCamera`], an RTSP server over a loopback socket, and
 //!   [`SpeakerCamera`], one that is talked to.
+//! - [`server`] — [`ServerProcess`], a `falcon serve` child process, and
+//!   [`HeldPort`], a port no other test is given.
 //! - [`jwt`] — RSA keypair, JWKS document, signed-token builder, and a
 //!   `wiremock`-backed OIDC issuer for auth tests.
 
@@ -35,6 +37,7 @@ pub mod keys;
 #[cfg(unix)]
 pub mod postgres;
 pub mod rtsp;
+pub mod server;
 
 pub use camera::{
     access_units, camera_row, idr_access_unit, media_frame, non_idr_access_unit, pps, sps,
@@ -51,3 +54,4 @@ pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over}
 #[cfg(unix)]
 pub use postgres::PostgresDatabase;
 pub use rtsp::{AccessUnit, Backchannel, Heard, RtspCamera, SpeakerCamera, split_annex_b};
+pub use server::{HeldPort, ServerProcess};
