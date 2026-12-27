@@ -4,6 +4,7 @@
 import { type Readable, writable } from "svelte/store";
 
 import { ApiError, api, describeError, ok } from "./api";
+import { failureMessage } from "./auth";
 
 /** What the server takes: 16-bit mono PCM at this rate, for at most this long. */
 export const RATE = 8_000;
@@ -107,9 +108,12 @@ const ADVICE: Record<number, string> = {
 };
 
 function describeRefusal(e: unknown): string {
-  const advice = e instanceof ApiError ? ADVICE[e.status] : undefined;
   const why = describeError(e);
-  if (advice === undefined) return why;
+  if (!(e instanceof ApiError)) return why;
+  const advice = ADVICE[e.status];
+  // Without a reason it may be a proxy's answer, and nothing the camera did.
+  const unexplained = why === failureMessage(e.status, null, null);
+  if (advice === undefined || unexplained) return why;
   return `${why.charAt(0).toUpperCase()}${why.slice(1)}. ${advice}`;
 }
 
