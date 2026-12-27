@@ -11,7 +11,7 @@
 # importing, manage both through the API (/api/cameras, /api/settings).
 
 # RTSP ingest tuning (docs/reference/configuration.md). Defaults shown; each
-# RTSP setup phase gets connect_timeout, read_timeout bounds inter-frame silence,
+# RTSP setup phase gets connect_timeout, read_timeout bounds the time without video,
 # and up to max_consecutive_invalid_frames corrupt frames are skipped before
 # the session restarts.
 # [ingest]
