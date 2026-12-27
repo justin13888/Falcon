@@ -53,4 +53,12 @@ jobs:
           version: 2026.11.14
           install_args: actionlint aqua:koalaman/shellcheck bun github:convco/convco node pkl
           cache: false
+      # As ci.yml and master.yml: `embed-ui` embeds the web app's build
+      # (adr/0022), which `rust.powerset` and `repo.command.all-features` turn
+      # on. vibe-check runs its own build of it (`repo.freshness.ui-dist`) last.
+      # node_modules goes because js.install would delete it while `cargo doc`
+      # walks it, which fails the build (mise.toml, `ui:install`).
+      - name: build the web app
+        working-directory: falcon-server/ui
+        run: npm ci && npm run build && rm -rf node_modules
       - uses: getkono/vibe-check@40403e38b4d810c90c491ac21a7865d6d673ecba # v0.2.0-rc.3

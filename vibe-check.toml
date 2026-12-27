@@ -86,8 +86,9 @@ command = ["mise", "run", "site:build"]
 
 # ui job: the web app's production build succeeds. Its output, `dist/`, is not
 # committed (adr/0022), so no diff is expected of it. Freshness commands run
-# last, so this does not supply the bundle that the `embed-ui` builds in
-# `rust.powerset` and `repo.command.all-features` need.
+# last, so the bundle that the `embed-ui` builds in `rust.powerset` and
+# `repo.command.all-features` need comes from a workflow step that builds the
+# web app before vibe-check runs.
 [[repo.freshness]]
 name = "ui-dist"
 command = ["npm", "--prefix", "falcon-server/ui", "run", "build"]
