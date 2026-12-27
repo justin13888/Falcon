@@ -1,4 +1,4 @@
-# release-plz: release PRs and the release tag (adr/0027-release-model.pkl).
+# release-plz: release PRs and the release tag (adr/0093-a-github-app-opens-the-release-pr.pkl).
 #
 # On every push to master, .github/workflows/release-plz.yml runs
 # `release-plz release-pr`, which keeps one open PR that bumps the shared
