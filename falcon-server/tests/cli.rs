@@ -12,11 +12,13 @@
 )]
 
 use std::io::{Read as _, Write as _};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use falcon_core::{AuthConfig, FalconConfig, KeyVaultConfig, StorageBackendConfig};
+use futures::FutureExt as _;
 use serde_json::Value;
 use testkit::ConfigBuilder;
 
@@ -132,12 +134,18 @@ impl Drop for Site {
 
 impl Site {
     async fn start() -> Self {
+        let mut site = Self::at(&format!("127.0.0.1:{}", free_port()));
+        site.serve().await;
+        site
+    }
+
+    /// A server that will listen on `bind`, not started yet.
+    fn at(bind: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("master.key"), [42; 32]).unwrap();
-        let bind = format!("127.0.0.1:{}", free_port());
         let base = format!("http://{bind}");
         let mut config = ConfigBuilder::in_memory()
-            .bind(&bind)
+            .bind(bind)
             .ops_bind(format!("127.0.0.1:{}", free_port()))
             .public_origin(base.parse().unwrap())
             .storage_filesystem(dir.path().join("segments"))
@@ -153,7 +161,7 @@ impl Site {
         config.storage.replicas = vec![StorageBackendConfig::Filesystem {
             root: dir.path().join("replica"),
         }];
-        let mut site = Self {
+        let site = Self {
             config: dir.path().join("falcon.toml"),
             dir,
             settings: config,
@@ -165,7 +173,6 @@ impl Site {
             .local(&["admin", "create", "root", "--password-env", "ROOT_PASSWORD"])
             .output()
             .unwrap());
-        site.serve().await;
         site
     }
 
@@ -254,6 +261,24 @@ impl Site {
     fn home(&self, who: &str) -> PathBuf {
         self.dir.path().join("home").join(who)
     }
+}
+
+/// Issue #145: another server on the port, answering `/livez` as this one
+/// would, is not taken for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_a_server_is_not_satisfied_by_another() {
+    let foreign = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = foreign.local_addr().unwrap().to_string();
+    let live = axum::Router::new().route("/livez", axum::routing::get(async || "ok"));
+    tokio::spawn(async move { axum::serve(foreign, live).await });
+    let livez = reqwest::get(format!("http://{taken}/livez")).await.unwrap();
+    assert_eq!(livez.status(), 200);
+
+    let mut site = Site::at(&taken);
+    let waited = AssertUnwindSafe(site.serve()).catch_unwind().await;
+    let refused = waited.expect_err("the wait took the other server for its own");
+    let refused = refused.downcast_ref::<String>().unwrap();
+    assert!(refused.contains("the server exited"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
