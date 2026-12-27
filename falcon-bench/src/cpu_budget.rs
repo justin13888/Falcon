@@ -29,7 +29,7 @@ use super::Args;
 use super::cv::{YOLO_MODEL_ENV, resolve_yolo_model};
 use super::recovery::sqlite_connect;
 use super::scrape::{metric_sum, summary_quantile};
-use super::server::{Server, free_port};
+use super::server::Server;
 
 use fleet::{CLIP_FPS, Fleet, encode_clip, publish, require, start_mediamtx};
 
@@ -236,7 +236,9 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     encode_clip(&main_clip, 1920, 1080)?;
     encode_clip(&sub_clip, 640, 360)?;
 
-    let port = free_port();
+    // mediamtx has to be told a port; this one is given to nobody else.
+    let held = testkit::HeldPort::new();
+    let port = held.address().port();
     let mut fleet = Fleet(vec![start_mediamtx(&dir, port)?]);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let mut cameras = Vec::new();
