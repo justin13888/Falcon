@@ -243,6 +243,18 @@ describe("Talk", () => {
     expect(state().note).toContain(advice);
   });
 
+  it.each([422, 503])("does not blame the camera for a %i without a reason", async (status) => {
+    // A proxy's error page.
+    answer = async () => new Response("<h1>Sorry</h1>", { status });
+    await speak();
+    await talk.release();
+    expect(state()).toEqual({
+      phase: "idle",
+      note: `Request failed (HTTP ${status}).`,
+      failed: true,
+    });
+  });
+
   it("closes the request when stopped, and is ready again", async () => {
     answer = ({ signal }) =>
       new Promise((_, reject) => {

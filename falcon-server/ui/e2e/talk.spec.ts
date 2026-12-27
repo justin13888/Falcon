@@ -186,12 +186,10 @@ const hide = (page: Page) =>
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
+const blurWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("blur")));
 const interruptions: [string, (page: Page) => Promise<unknown>][] = [
   ["the tab is hidden", hide],
-  [
-    "the window loses the focus",
-    (page) => page.evaluate(() => window.dispatchEvent(new Event("blur"))),
-  ],
+  ["the window loses the focus", blurWindow],
   ["the button loses the focus", (page) => talkButton(page).blur()],
   ["Escape is pressed", (page) => page.keyboard.press("Escape")],
   [
@@ -216,6 +214,23 @@ for (const [when, interrupt] of interruptions) {
     expect(sent(api)).toEqual([]);
   });
 }
+
+test("without holding: nothing is kept to be sent when the window loses the focus", async ({
+  page,
+  api,
+}) => {
+  await page.clock.install();
+  await open(page, api);
+  await page.getByLabel(BY_PRESS).check();
+  await page.getByRole("button", { name: "Start talking" }).click();
+  await recording(page);
+  await page.clock.fastForward(30_000);
+  await expect(status(page)).toContainText("30 seconds is the most");
+  await blurWindow(page);
+  await expect(status(page)).toContainText("Nothing was sent");
+  await expect(page.getByRole("button", { name: "Start talking" })).toBeVisible();
+  expect(sent(api)).toEqual([]);
+});
 
 test("leaving the page switches the microphone off", async ({ page, api }) => {
   await open(page, api);
