@@ -6,21 +6,24 @@ use figment::providers::{Data, Format as _, Toml};
 
 use crate::error::ConfigError;
 
-/// The TOML at `path`.
+/// The TOML at `path`, which may be a pipe.
 ///
 /// # Errors
 ///
-/// Nothing is at `path`, or it cannot be read.
+/// Nothing is at `path`, or it cannot be read. figment takes both for an
+/// empty file, and any path but a regular file's too.
 pub(super) fn toml_at(path: &Path) -> Result<Data<Toml>, ConfigError> {
-    // Verify the file exists with a friendly error instead of relying on
-    // figment's generic "missing file" diagnostic.
-    if !path.exists() {
-        return Err(ConfigError::Read {
-            path: path.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::NotFound),
-        });
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    // Parse errors name a file by the provider's path; a pipe can be read
+    // only once.
+    if path.is_file() {
+        Ok(Toml::file(path))
+    } else {
+        Ok(Toml::string(&text))
     }
-    Ok(Toml::file(path))
 }
 
 #[cfg(test)]
