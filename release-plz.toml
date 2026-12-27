@@ -44,19 +44,20 @@ version_group = "falcon"
 changelog_update = true
 changelog_path = "./CHANGELOG.md"
 changelog_include = [
-  "falcon-core",
-  "falcon-media",
-  "falcon-ingest",
-  "falcon-storage",
-  "falcon-db",
-  "falcon-record",
-  "falcon-vision",
-  "falcon-alerts",
-  "falcon-live",
-  "falcon-api",
-  "falcon-cli",
-  "testkit",
-  "falcon-bench",
+    "falcon-core",
+    "falcon-media",
+    "falcon-ingest",
+    "falcon-storage",
+    "falcon-db",
+    "falcon-record",
+    "falcon-vision",
+    "falcon-alerts",
+    "falcon-live",
+    "falcon-api",
+    "falcon-client",
+    "falcon-cli",
+    "testkit",
+    "falcon-bench",
 ]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
@@ -99,6 +100,10 @@ version_group = "falcon"
 
 [[package]]
 name = "falcon-api"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-client"
 version_group = "falcon"
 
 [[package]]
