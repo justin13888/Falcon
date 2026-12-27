@@ -193,12 +193,19 @@ impl CameraSupervisor {
             };
             match started {
                 Ok((params, stream)) => {
-                    self.mark_state(CameraState::Healthy, None).await;
-                    health.recover(format!(
-                        "reconnected after {consecutive_failures} consecutive failures"
-                    ));
-                    consecutive_failures = 0;
-                    backoff.reset();
+                    // An open session proves nothing: a camera whose encoder
+                    // hung still answers PLAY. It is healthy from its first
+                    // video frame on.
+                    let (delivers, delivered) = tokio::sync::oneshot::channel();
+                    let mut delivers = Some(delivers);
+                    let stream: FrameStream = Box::pin(stream.inspect(move |frame| {
+                        if let Ok(frame) = frame
+                            && matches!(frame.kind, FrameKind::Video(_))
+                            && let Some(delivers) = delivers.take()
+                        {
+                            let _ = delivers.send(());
+                        }
+                    }));
                     let stream: FrameStream = match self.meter.clone() {
                         Some(meter) => {
                             meter.session_started();
@@ -252,12 +259,31 @@ impl CameraSupervisor {
                     // A panic in the recorder or the pull (a demuxer or
                     // muxer bug) fails this session alone: the camera
                     // reconnects and its neighbours never notice (adr/0054).
-                    let recorded =
-                        AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
-                            .catch_unwind()
-                            .await;
-                    pull_cancel.cancel();
-                    let pulled = pull.await;
+                    let recording = async {
+                        let recorded =
+                            AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
+                                .catch_unwind()
+                                .await;
+                        pull_cancel.cancel();
+                        // The pull owns the stream, so its end also answers
+                        // whether video ever came.
+                        (recorded, pull.await)
+                    };
+                    let delivery = async {
+                        if delivered.await.is_err() {
+                            return false;
+                        }
+                        self.mark_state(CameraState::Healthy, None).await;
+                        health.recover(format!(
+                            "video again after {consecutive_failures} consecutive failures"
+                        ));
+                        true
+                    };
+                    let ((recorded, pulled), delivered) = tokio::join!(recording, delivery);
+                    if delivered {
+                        consecutive_failures = 0;
+                        backoff.reset();
+                    }
                     if let Some(meter) = &self.meter {
                         meter.session_ended();
                     }
@@ -273,8 +299,14 @@ impl CameraSupervisor {
                         (Ok(recorded), _) => Ok(recorded),
                     };
                     match panicked {
-                        Ok(Ok(_recording_id)) => {
+                        Ok(Ok(_recording_id)) if delivered => {
                             info!("ingest ended cleanly; will reconnect");
+                        }
+                        // A shutdown ends a session early; it failed nothing.
+                        Ok(Ok(_recording_id)) if cancel.is_cancelled() => {}
+                        Ok(Ok(_recording_id)) => {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                            warn!(%consecutive_failures, "ingest ended without video; will retry");
                         }
                         Ok(Err(RecordError::Stream(StreamError::Shutdown))) => {
                             self.mark_state(CameraState::Disabled, Some("shutdown".into()))
