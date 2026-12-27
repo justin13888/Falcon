@@ -276,6 +276,17 @@ async fn run_windowed(
     (diagnose(plan).await, scratch)
 }
 
+/// A loopback port nobody else is given while the socket lives: bound and
+/// never listened on, so it refuses connections. `SO_REUSEADDR` shares it
+/// with a server that is told to use it, as mediamtx is.
+fn held_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
 fn check(obs: &Observations, id: CheckId) -> (Status, Vec<String>) {
     let check = assess(obs).checks.into_iter().find(|c| c.id == id).unwrap();
     (check.status, check.codes)
@@ -727,15 +738,15 @@ mod onvif {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unreachable_device_warns_and_skips_events() {
-        let server = MockServer::start().await;
-        let url = device_service(&server);
-        drop(server);
-        let obs = doctor(url).await;
+        // A dropped `MockServer` would not do: it goes back to a pool, where
+        // it keeps answering.
+        let (_held, port) = held_port();
+        let url = format!("http://127.0.0.1:{port}/onvif/device_service");
+        let obs = doctor(Url::parse(&url).unwrap()).await;
         assert_eq!(
             check(&obs, CheckId::OnvifDevice),
             (Status::Warn, vec!["onvif_unreachable".to_string()])
         );
-        // Nobody answered, rather than somebody without a device service.
         let Stage::Failed { detail, .. } = &obs.onvif else {
             panic!("{:?}", obs.onvif);
         };
@@ -820,17 +831,6 @@ mod mediamtx {
                 let _ = child.wait();
             }
         }
-    }
-
-    /// A loopback port nobody else is given while the socket lives: bound,
-    /// never listened on, and shared through `SO_REUSEADDR` with a server
-    /// that is told to use it, as mediamtx is.
-    fn held_port() -> (tokio::net::TcpSocket, u16) {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        (socket, port)
     }
 
     fn start_mediamtx(dir: &Path, port: u16) -> Child {

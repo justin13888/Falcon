@@ -535,11 +535,12 @@ async fn non_success_status_with_clean_body_maps_to_http() {
 
 #[tokio::test]
 async fn connection_refused_is_transport() {
-    // Bind-then-drop reserves a port nothing listens on.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/onvif/device_service")).unwrap();
+    // Bound but never listened on: it refuses connections, and no other test
+    // is given the port while this one runs.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = closed.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/onvif/device_service")).unwrap();
     let err = OnvifClient::new(url)
         .get_device_information()
         .await

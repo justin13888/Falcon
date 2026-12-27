@@ -170,12 +170,11 @@ async fn a_refusal_gives_the_servers_reason_and_what_to_do() {
 
 #[tokio::test]
 async fn an_unreachable_server_is_named_with_the_cause() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let client = Client::new(&format!("http://127.0.0.1:{port}"))
+    // Bound but never listened on: it refuses connections, and no other test
+    // is given the port while this one runs.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let client = Client::new(&format!("http://{}", closed.local_addr().unwrap()))
         .unwrap()
         .with_bearer_auth("falcon_s_x".into());
     let error = body(client.me().await).unwrap_err().to_string();

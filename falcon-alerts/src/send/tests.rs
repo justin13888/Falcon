@@ -161,14 +161,18 @@ async fn answers_classify_into_retry_or_reject() {
 /// Nobody listening is worth a retry.
 #[tokio::test]
 async fn an_unreachable_endpoint_is_retried() {
-    // A port that was just free and is closed again refuses connections.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/hook", listener.local_addr().unwrap());
-    drop(listener);
+    // Bound but never listened on: it refuses connections, and no other test
+    // is given the port while this one runs.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let url = format!("http://{}/hook", closed.local_addr().unwrap());
     let d = due(AlertChannelKind::Webhook, url);
     let got = HttpSender::new()
         .unwrap()
         .send(&d, Timestamp::UNIX_EPOCH)
         .await;
-    assert!(matches!(got, Outcome::Retry(_)), "{got:?}");
+    let Outcome::Retry(why) = got else {
+        panic!("{got:?}");
+    };
+    assert!(!why.starts_with("HTTP "), "somebody answered: {why}");
 }
