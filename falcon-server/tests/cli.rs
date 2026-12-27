@@ -12,25 +12,19 @@
 )]
 
 use std::io::{Read as _, Write as _};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use falcon_core::{AuthConfig, FalconConfig, KeyVaultConfig, StorageBackendConfig};
+use futures::FutureExt as _;
 use serde_json::Value;
-use testkit::ConfigBuilder;
+use testkit::{ConfigBuilder, HeldPort, ServerProcess};
 
 const EXE: &str = env!("CARGO_BIN_EXE_falcon");
 const WAIT: Duration = Duration::from_secs(60);
 const PASSWORD: &str = "correct horse battery";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Poll `done` until it holds.
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
@@ -120,26 +114,24 @@ struct Site {
     dir: tempfile::TempDir,
     settings: FalconConfig,
     config: PathBuf,
+    /// Where it serves, once it does.
     base: String,
-    child: Option<Child>,
-}
-
-impl Drop for Site {
-    fn drop(&mut self) {
-        self.stop();
-    }
+    server: Option<ServerProcess>,
 }
 
 impl Site {
     async fn start() -> Self {
+        let mut site = Self::at("127.0.0.1:0");
+        site.serve().await;
+        site
+    }
+
+    /// A server that will listen on `bind`, not started yet.
+    fn at(bind: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("master.key"), [42; 32]).unwrap();
-        let bind = format!("127.0.0.1:{}", free_port());
-        let base = format!("http://{bind}");
         let mut config = ConfigBuilder::in_memory()
-            .bind(&bind)
-            .ops_bind(format!("127.0.0.1:{}", free_port()))
-            .public_origin(base.parse().unwrap())
+            .bind(bind)
             .storage_filesystem(dir.path().join("segments"))
             .database_url(format!(
                 "sqlite://{}?mode=rwc",
@@ -153,45 +145,30 @@ impl Site {
         config.storage.replicas = vec![StorageBackendConfig::Filesystem {
             root: dir.path().join("replica"),
         }];
-        let mut site = Self {
+        let site = Self {
             config: dir.path().join("falcon.toml"),
             dir,
             settings: config,
-            base,
-            child: None,
+            base: String::new(),
+            server: None,
         };
         site.configure("master.key");
         ok(&site
             .local(&["admin", "create", "root", "--password-env", "ROOT_PASSWORD"])
             .output()
             .unwrap());
-        site.serve().await;
         site
     }
 
     async fn serve(&mut self) {
-        let child = self
-            .local(&["serve"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        self.child = Some(child);
-        let url = format!("{}/livez", self.base);
-        until("the server to serve", async || {
-            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
-                panic!("the server exited: {status}");
-            }
-            reqwest::get(&url).await.is_ok_and(|r| r.status() == 200)
-        })
-        .await;
+        let log = self.dir.path().join("falcon.log");
+        let server = ServerProcess::spawn(&self.local(&["serve"]), log);
+        let address = self.server.insert(server).listening().await;
+        self.base = format!("http://{address}");
     }
 
     fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.server = None;
     }
 
     /// Write the server's configuration, its master key in `key`.
@@ -254,6 +231,24 @@ impl Site {
     fn home(&self, who: &str) -> PathBuf {
         self.dir.path().join("home").join(who)
     }
+}
+
+/// Issue #145: another server on the port, answering `/livez` as this one
+/// would, is not taken for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_a_server_is_not_satisfied_by_another() {
+    let foreign = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = foreign.local_addr().unwrap().to_string();
+    let live = axum::Router::new().route("/livez", axum::routing::get(async || "ok"));
+    tokio::spawn(async move { axum::serve(foreign, live).await });
+    let livez = reqwest::get(format!("http://{taken}/livez")).await.unwrap();
+    assert_eq!(livez.status(), 200);
+
+    let mut site = Site::at(&taken);
+    let waited = AssertUnwindSafe(site.serve()).catch_unwind().await;
+    let refused = waited.expect_err("the wait took the other server for its own");
+    let refused = refused.downcast_ref::<String>().unwrap();
+    assert!(refused.contains("the server exited"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -542,7 +537,10 @@ fn is_mp4(file: &std::path::Path) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn footage_is_exported_and_outlives_a_key_rotated_beside_it() {
-    let mut site = Site::start().await;
+    // The session is with this address, which the restart below keeps.
+    let port = HeldPort::new();
+    let mut site = Site::at(&port.address().to_string());
+    site.serve().await;
     ok(&site.login("admin", "root", "ROOT_PASSWORD"));
     let url = "synthetic://front/stream?fps=10&keyframe_every=5";
     ok(&site.remote("admin", &["cameras", "add", "Front", url]));

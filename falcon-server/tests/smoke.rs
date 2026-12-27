@@ -3,8 +3,8 @@
 //! This exercises the wiring end-to-end the only way a binary crate's public
 //! surface allows: it spawns the compiled `falcon` executable
 //! (`CARGO_BIN_EXE_falcon`) with a generated TOML config, imports a camera
-//! into its database with `falcon config import` (adr/0046), waits for the
-//! HTTP server to answer `/livez`, changes cameras and settings through the
+//! into its database with `falcon config import` (adr/0046), waits for it
+//! to listen, probes `/livez`, changes cameras and settings through the
 //! API without a restart, then sends SIGTERM and asserts the process shuts
 //! down gracefully.
 //!
@@ -18,19 +18,10 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use testkit::{ConfigBuilder, MockIssuer};
-
-/// Grab a currently-free localhost TCP port by binding to `:0` and releasing it.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("local addr")
-        .port()
-}
+use testkit::{ConfigBuilder, HeldPort, MockIssuer, ServerProcess};
 
 /// Send SIGTERM to `pid` via `/bin/kill` (no libc dev-dep needed).
 fn sigterm(pid: u32) {
@@ -43,10 +34,8 @@ fn sigterm(pid: u32) {
 async fn server_boots_serves_livez_and_shuts_down() {
     // OIDC issuer the booting server resolves discovery against.
     let issuer = MockIssuer::start().await;
-    let port = free_port();
-    let bind = format!("127.0.0.1:{port}");
-    // A fixed ops port, so `falcon healthcheck` can derive it from the config.
-    let ops_bind = format!("127.0.0.1:{}", free_port());
+    // A port of its own, so `falcon healthcheck` can derive it from the config.
+    let ops_port = HeldPort::new();
 
     // Config: in-memory storage, auth on (→ MockIssuer), temp-file SQLite so the
     // pool's connections share one migrated schema.
@@ -56,9 +45,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     let issuer_url = url::Url::parse(&issuer.issuer_url()).expect("issuer url");
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
-        .bind(&bind)
-        .ops_bind(&ops_bind)
-        .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
+        .ops_bind(ops_port.address().to_string())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);
 
@@ -96,40 +83,22 @@ async fn server_boots_serves_livez_and_shuts_down() {
     );
 
     // Spawn the real binary: `falcon --config <path> serve`.
-    let mut child = Command::new(exe)
-        .args(["--config", cfg_path.to_str().unwrap(), "serve"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn falcon binary");
+    let mut serve = Command::new(exe);
+    serve.args(["--config", cfg_path.to_str().unwrap(), "serve"]);
+    let mut server = ServerProcess::spawn(&serve, tmp.path().join("falcon.log"));
 
-    // Poll the main bind's /livez until it answers 200 or we give up: the
-    // main listener binds last, so a 200 there means boot finished.
+    // The main listener binds last, so boot has finished once it listens.
+    let bind = server.listening().await;
+    let ops_bind = server.ops_listening().await;
+    assert_eq!(ops_bind, ops_port.address());
     let client = reqwest::Client::new();
-    let url = format!("http://{bind}/livez");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut live = false;
-    while Instant::now() < deadline {
-        // Bail out early if the process died during boot.
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("server exited during boot with status {status}");
-        }
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status() == reqwest::StatusCode::OK => {
-                let body = resp.text().await.unwrap_or_default();
-                assert_eq!(body, "ok", "livez body");
-                live = true;
-                break;
-            }
-            _ => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-
-    if !live {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("server never became live on {url}");
-    }
+    let live = client
+        .get(format!("http://{bind}/livez"))
+        .send()
+        .await
+        .expect("livez request");
+    assert_eq!(live.status(), reqwest::StatusCode::OK);
+    assert_eq!(live.text().await.expect("livez body"), "ok");
 
     // Boot finished, so every startup step is done, and the configured
     // camera's running chain makes this process ready (adr/0076).
@@ -197,8 +166,6 @@ async fn server_boots_serves_livez_and_shuts_down() {
             break; // the synthetic camera is genuinely recording
         }
         if Instant::now() >= api_deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("no recording started for the configured camera");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -227,8 +194,6 @@ async fn server_boots_serves_livez_and_shuts_down() {
             break; // the runtime-added camera is genuinely recording
         }
         if Instant::now() >= runtime_deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("runtime-added camera never started recording");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -298,14 +263,12 @@ async fn server_boots_serves_livez_and_shuts_down() {
             break; // the rebuilt chain is recording
         }
         if Instant::now() >= rebuilt_deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("the camera never recorded again after the settings change");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(
-        child.try_wait().expect("poll child").is_none(),
+        server.child.try_wait().expect("poll child").is_none(),
         "the settings change must not restart the process"
     );
 
@@ -379,15 +342,13 @@ async fn server_boots_serves_livez_and_shuts_down() {
 
     // Graceful shutdown: SIGTERM should trip the signal handler and unwind the
     // server cleanly (exit success), not require a SIGKILL.
-    sigterm(child.id());
+    sigterm(server.child.id());
     let shutdown_deadline = Instant::now() + Duration::from_secs(15);
     let status = loop {
-        if let Some(status) = child.try_wait().expect("wait on child") {
+        if let Some(status) = server.child.try_wait().expect("wait on child") {
             break status;
         }
         if Instant::now() >= shutdown_deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("server did not exit within 15s of SIGTERM");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -406,12 +367,12 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
     let exe = env!("CARGO_BIN_EXE_falcon");
 
     // Nothing listens on this port: connection refused ⇒ exit 2.
-    let dead = free_port();
+    let dead = HeldPort::new();
     let out = Command::new(exe)
         .args([
             "healthcheck",
             "--url",
-            &format!("http://127.0.0.1:{dead}/livez"),
+            &format!("http://{}/livez", dead.address()),
             "--timeout",
             "1",
         ])
@@ -439,8 +400,6 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_are_served_only_on_the_ops_bind() {
     let issuer = MockIssuer::start().await;
-    let bind = format!("127.0.0.1:{}", free_port());
-    let ops_bind = format!("127.0.0.1:{}", free_port());
 
     let tmp = tempfile::tempdir().expect("temp dir");
     let db_path = tmp.path().join("falcon.db");
@@ -448,41 +407,23 @@ async fn metrics_are_served_only_on_the_ops_bind() {
     let issuer_url = url::Url::parse(&issuer.issuer_url()).expect("issuer url");
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
-        .bind(&bind)
-        .ops_bind(&ops_bind)
         .enable_ui(false)
-        .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);
 
     let exe = env!("CARGO_BIN_EXE_falcon");
-    let mut child = Command::new(exe)
-        .args(["--config", cfg_path.to_str().unwrap(), "serve"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn falcon binary");
+    let mut serve = Command::new(exe);
+    serve.args(["--config", cfg_path.to_str().unwrap(), "serve"]);
+    let mut server = ServerProcess::spawn(&serve, tmp.path().join("falcon.log"));
+    let bind = server.listening().await;
+    let ops_bind = server.ops_listening().await;
 
-    // Wait for liveness on the main bind.
     let client = reqwest::Client::new();
-    let live_url = format!("http://{bind}/livez");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("server exited during boot with status {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("server never became live on {live_url}");
-        }
-        if let Ok(resp) = client.get(&live_url).send().await
-            && resp.status() == reqwest::StatusCode::OK
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let live = client.get(format!("http://{bind}/livez")).send().await;
+    assert_eq!(
+        live.expect("livez request").status(),
+        reqwest::StatusCode::OK
+    );
 
     // `/metrics`: 404 on the main bind, 200 with the Prometheus content type on
     // the ops bind.
@@ -506,7 +447,7 @@ async fn metrics_are_served_only_on_the_ops_bind() {
         Some("text/plain; version=0.0.4")
     );
     // The pinned always-on metric families render: the HTTP middleware saw the
-    // /livez poll above, and the db-pool sampler ticks immediately at boot.
+    // /livez request above, and the db-pool sampler ticks immediately at boot.
     // Camera-dependent gauges (HLS window, bus receivers) can't appear in a
     // zero-camera config.
     let exposition = ops_metrics.text().await.expect("metrics body");
@@ -536,15 +477,13 @@ async fn metrics_are_served_only_on_the_ops_bind() {
         assert_eq!(ready.status(), reqwest::StatusCode::OK, "ready on {base}");
     }
 
-    sigterm(child.id());
+    sigterm(server.child.id());
     let shutdown_deadline = Instant::now() + Duration::from_secs(15);
     let status = loop {
-        if let Some(status) = child.try_wait().expect("wait on child") {
+        if let Some(status) = server.child.try_wait().expect("wait on child") {
             break status;
         }
         if Instant::now() >= shutdown_deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("server did not exit within 15s of SIGTERM");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

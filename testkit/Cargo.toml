@@ -16,7 +16,7 @@ falcon-storage = { workspace = true }
 falcon-db = { workspace = true }
 falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 base64 = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }

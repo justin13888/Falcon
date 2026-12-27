@@ -6,21 +6,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use falcon_core::{CameraId, FalconConfig, KeyVaultConfig};
-use testkit::{ConfigBuilder, MockIssuer, synthetic_camera_config, write_import};
+use testkit::{
+    ConfigBuilder, HeldPort, MockIssuer, ServerProcess, synthetic_camera_config, write_import,
+};
 
 const WAIT: Duration = Duration::from_secs(60);
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Poll `done` until it holds; returns how long that took.
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) -> Duration {
@@ -41,39 +35,16 @@ fn falcon(config: &Path) -> Command {
     command
 }
 
-/// A server process, killed without warning when dropped.
-struct Server(Child);
-
-impl Server {
-    fn start(config: &Path) -> Self {
-        let log = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(config.with_extension("log"))
-            .unwrap();
-        Self(
-            falcon(config)
-                .arg("serve")
-                .stdout(log)
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        )
-    }
-
-    /// Ask it to stop, as an orchestrator does.
-    fn terminate(&self) {
-        let pid = self.0.id().to_string();
-        let asked = Command::new("kill").args(["-TERM", &pid]).status();
-        assert!(asked.unwrap().success());
-    }
+/// A server on `config`, its log beside it.
+fn start(config: &Path) -> ServerProcess {
+    ServerProcess::spawn(falcon(config).arg("serve"), config.with_extension("log"))
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+/// Ask a server to stop, as an orchestrator does.
+fn terminate(server: &ServerProcess) {
+    let pid = server.child.id().to_string();
+    let asked = Command::new("kill").args(["-TERM", &pid]).status();
+    assert!(asked.unwrap().success());
 }
 
 fn import(config: &Path, cameras: &[CameraId]) {
@@ -103,12 +74,8 @@ fn import(config: &Path, cameras: &[CameraId]) {
 fn configure(dir: &Path, name: &str, database: &str, issuer: &MockIssuer) -> FalconConfig {
     let key = dir.join("master.key");
     std::fs::write(&key, [42; 32]).unwrap();
-    let bind = format!("127.0.0.1:{}", free_port());
     let mut config = ConfigBuilder::in_memory()
         .with_auth(issuer.issuer_url().parse().unwrap(), "falcon")
-        .bind(&bind)
-        .ops_bind(format!("127.0.0.1:{}", free_port()))
-        .public_origin(format!("http://{bind}").parse().unwrap())
         .storage_filesystem(dir.join("segments"))
         .database_url(database)
         .build();
@@ -137,8 +104,6 @@ async fn a_second_server_on_sqlite_is_refused() {
     );
     let first = configure(dir.path(), "first", &database, &issuer);
     let second = configure(dir.path(), "second", &database, &issuer);
-    let livez = format!("http://{}/livez", first.server.bind);
-    let alive = async || reqwest::get(&livez).await.is_ok_and(|r| r.status() == 200);
     let (first, second) = (
         write(dir.path(), "first", &first),
         write(dir.path(), "second", &second),
@@ -153,8 +118,10 @@ async fn a_second_server_on_sqlite_is_refused() {
         String::from_utf8_lossy(&done.stderr).into_owned()
     };
 
-    let running = Server::start(&first);
-    until("the first server", &alive).await;
+    let mut running = start(&first);
+    let livez = format!("http://{}/livez", running.listening().await);
+    let alive = async || reqwest::get(&livez).await.is_ok_and(|r| r.status() == 200);
+    assert!(alive().await);
     let refused = serve(&second);
     assert!(refused.contains("another falcon serves"), "{refused}");
     assert!(alive().await);
@@ -268,14 +235,18 @@ mod postgres {
 
     /// The configurations of two servers sharing `database`, `lease` long
     /// leases and `chunk` long chunks, each with the address it is reached at.
+    /// They tell each other that address before they listen, and one that
+    /// comes back has the same, so each has a port held for it.
     fn pair(
         dir: &Path,
         database: &PostgresDatabase,
         issuer: &MockIssuer,
         (lease, chunk): (Duration, Duration),
-    ) -> [(PathBuf, String); 2] {
+    ) -> [(PathBuf, String, HeldPort); 2] {
         ["first", "second"].map(|name| {
+            let port = HeldPort::new();
             let mut config = configure(dir, name, &database.url(), issuer);
+            config.server.bind = port.address().to_string();
             config.cluster.replicas = 2;
             config.cluster.lease_ttl = lease;
             config.cluster.advertise_host = Some("127.0.0.1".into());
@@ -283,7 +254,7 @@ mod postgres {
             // The load balancer's, whichever server answers.
             config.server.public_origin = Some("http://falcon.test".parse().unwrap());
             let address = config.peer_origin().unwrap().to_string();
-            (write(dir, name, &config), address)
+            (write(dir, name, &config), address, port)
         })
     }
 
@@ -372,12 +343,12 @@ mod postgres {
         import(&first.0, &cameras);
         let cluster = Observer::new(database.url()).await;
 
-        let doomed = Server::start(&first.0);
+        let doomed = start(&first.0);
         until("the first server to record them all", async || {
             cluster.sizes().await == [4]
         })
         .await;
-        let _survivor = Server::start(&second.0);
+        let _survivor = start(&second.0);
         until("an even share each", async || {
             cluster.sizes().await == [2, 2]
         })
@@ -448,7 +419,7 @@ mod postgres {
 
         // It comes back, with the footage it had not stored, and gets its
         // share again.
-        let _back = Server::start(&first.0);
+        let _back = start(&first.0);
         until("an even share each again", async || {
             cluster.sizes().await == [2, 2]
         })
@@ -488,19 +459,19 @@ mod postgres {
         let cameras = [CameraId::new(), CameraId::new()];
         import(&first.0, &cameras);
         let cluster = Observer::new(database.url()).await;
-        let mut stopping = Server::start(&first.0);
+        let mut stopping = start(&first.0);
         until("the first server to record both", async || {
             cluster.sizes().await == [2]
         })
         .await;
-        let _peer = Server::start(&second.0);
+        let _peer = start(&second.0);
         until("one camera each", async || cluster.sizes().await == [1, 1]).await;
         cluster.records_past(&cameras, Timestamp::now()).await;
 
         let theirs = *cluster.shares().await[&first.1].first().unwrap();
         let to = cluster.footage(theirs).await.last().unwrap().started_at;
         let clip = format!("/api/cameras/{theirs}/clip?from={}&to={to}", cluster.since);
-        let [recorder, other] = [&first, &second].map(|(_, at)| Client::new(at, &issuer));
+        let [recorder, other] = [&first, &second].map(|(_, at, _)| Client::new(at, &issuer));
         let (whole, passed_on) = (recorder.get(&clip).await, other.get(&clip).await);
         assert_eq!(whole.status(), 200);
         assert_eq!(passed_on.status(), 200);
@@ -513,7 +484,7 @@ mod postgres {
         assert!(refused.contains("still being recorded"), "{refused}");
 
         let stopped_at = Timestamp::now();
-        stopping.terminate();
+        terminate(&stopping);
         let taken = until("the other server to have both", async || {
             cluster.shares().await.get(&second.1).map(BTreeSet::len) == Some(2)
         })
@@ -524,7 +495,7 @@ mod postgres {
             "taken over after {taken:?}, with leases of {LONG_LEASE:?}"
         );
         cluster.records_past(&cameras, stopped_at).await;
-        assert!(stopping.0.wait().unwrap().success());
+        assert!(stopping.child.wait().unwrap().success());
         let open = cluster.repos.chunks.list_open(1_000).await.unwrap();
         let left = open
             .iter()
@@ -575,10 +546,10 @@ mod postgres {
         let cameras = [CameraId::new(), CameraId::new()];
         import(&first.0, &cameras);
         let cluster = Observer::new(database.url()).await;
-        let doomed = Server::start(&first.0);
-        let _survivor = Server::start(&second.0);
+        let doomed = start(&first.0);
+        let _survivor = start(&second.0);
         until("one camera each", async || cluster.sizes().await == [1, 1]).await;
-        let [a, b] = [&first, &second].map(|(_, at)| Client::new(at, &issuer));
+        let [a, b] = [&first, &second].map(|(_, at, _)| Client::new(at, &issuer));
         for server in [&a, &b] {
             until("the server to serve", async || {
                 let setup = format!("{}/api/setup", server.base);

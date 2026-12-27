@@ -1,18 +1,16 @@
 //! The `falcon` child process under measurement.
 
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use testkit::ConfigBuilder;
+use testkit::{ConfigBuilder, ServerProcess};
 
 use super::Args;
 use super::cv::YOLO_MODEL_ENV;
 
 pub(super) struct Server {
-    child: Child,
-    base: String,
-    ops_base: String,
+    process: ServerProcess,
 }
 
 impl Server {
@@ -54,16 +52,8 @@ impl Server {
         detection_model: Option<&Path>,
         pinned: Option<&[String]>,
     ) -> Self {
-        let port = free_port();
-        let ops_port = free_port();
-        let bind = format!("127.0.0.1:{port}");
-        let ops_bind = format!("127.0.0.1:{ops_port}");
-
         let builder = ConfigBuilder::in_memory()
-            .bind(&bind)
-            .ops_bind(&ops_bind)
             .enable_ui(false)
-            .public_origin(url::Url::parse(&format!("http://{bind}")).expect("origin"))
             .database_url(format!(
                 "sqlite://{}?mode=rwc",
                 dir.join("falcon.sqlite").display()
@@ -90,7 +80,12 @@ impl Server {
             ])
             .env_remove(YOLO_MODEL_ENV)
             .output()
-            .unwrap_or_else(|e| panic!("run {} config import: {e}", args.falcon_bin.display()));
+            .unwrap_or_else(|e| {
+                panic!(
+                    "run {}: {e}. Build it with: cargo build --release -p falcon-server --features dev-noauth",
+                    args.falcon_bin.display()
+                )
+            });
         assert!(
             imported.status.success(),
             "config import failed: {}",
@@ -107,41 +102,31 @@ impl Server {
         };
         command
             .args(["--config", cfg_path.to_str().expect("utf8 path"), "serve"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             // The gating var is `FALCON_`-prefixed, so figment's env overlay
             // would otherwise reject it as an unknown config key (the config
             // denies unknown fields). Never leak it into the child.
             .env_remove(YOLO_MODEL_ENV);
-        let child = command.spawn().unwrap_or_else(|e| {
-            panic!(
-                "spawn {}: {e}. Build it with: cargo build --release -p falcon-server --features dev-noauth",
-                args.falcon_bin.display()
-            )
-        });
         Self {
-            child,
-            base: format!("http://{bind}"),
-            ops_base: format!("http://{ops_bind}"),
+            process: ServerProcess::spawn(&command, dir.join("falcon.log")),
         }
     }
 
     pub(super) async fn wait_ready(&mut self) -> Duration {
         let started = Instant::now();
+        let url = format!("http://{}/readyz", self.process.ops_listening().await);
         let client = reqwest::Client::new();
         let deadline = started + Duration::from_secs(60);
         loop {
-            if let Ok(Some(status)) = self.child.try_wait() {
+            if let Ok(Some(status)) = self.process.child.try_wait() {
                 panic!(
                     "falcon exited during boot ({status}). If it refused to start without auth, \
                      rebuild with --features dev-noauth"
                 );
             }
             if Instant::now() > deadline {
-                let _ = self.child.kill();
                 panic!("falcon never became ready");
             }
-            if let Ok(resp) = client.get(format!("{}/readyz", self.ops_base)).send().await
+            if let Ok(resp) = client.get(&url).send().await
                 && resp.status() == reqwest::StatusCode::OK
             {
                 return started.elapsed();
@@ -150,8 +135,9 @@ impl Server {
         }
     }
 
-    pub(super) async fn scrape_metrics(&self) -> String {
-        reqwest::get(format!("{}/metrics", self.ops_base))
+    pub(super) async fn scrape_metrics(&mut self) -> String {
+        let ops = self.process.ops_listening().await;
+        reqwest::get(format!("http://{ops}/metrics"))
             .await
             .expect("metrics scrape")
             .text()
@@ -161,9 +147,10 @@ impl Server {
 
     /// `GET /api{path}`. The bench runs `dev-noauth`, which accepts any
     /// bearer token but still requires one.
-    pub(super) async fn api_get(&self, path: &str) -> serde_json::Value {
+    pub(super) async fn api_get(&mut self, path: &str) -> serde_json::Value {
+        let main = self.process.listening().await;
         let resp = reqwest::Client::new()
-            .get(format!("{}/api{path}", self.base))
+            .get(format!("http://{main}/api{path}"))
             .bearer_auth("bench")
             .send()
             .await
@@ -174,8 +161,8 @@ impl Server {
 
     /// utime + stime in clock ticks from `/proc/<pid>/stat`.
     pub(super) fn cpu_ticks(&self) -> u64 {
-        let stat =
-            std::fs::read_to_string(format!("/proc/{}/stat", self.child.id())).unwrap_or_default();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.process.child.id()))
+            .unwrap_or_default();
         // utime/stime are fields 14+15 (1-indexed) — fields 12+13 of the
         // remainder after the parenthesized comm field.
         let after = stat.rsplit(") ").next().unwrap_or("");
@@ -188,7 +175,7 @@ impl Server {
     /// Peak RSS in bytes from `/proc/<pid>/status` VmHWM (kernel-tracked
     /// high-water mark — no sampling loop needed).
     pub(super) fn peak_rss_bytes(&self) -> u64 {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.process.child.id()))
             .unwrap_or_default();
         status
             .lines()
@@ -202,12 +189,12 @@ impl Server {
     /// The `crash-recovery` scenario exists to skip the graceful path that
     /// `boot-to-ready` already measures.
     pub(super) fn sigkill(&mut self) {
-        let _ = self.child.kill();
+        let _ = self.process.child.kill();
     }
 
     pub(super) fn sigterm(&self) {
         let _ = Command::new("kill")
-            .args(["-s", "TERM", &self.child.id().to_string()])
+            .args(["-s", "TERM", &self.process.child.id().to_string()])
             .status();
     }
 
@@ -215,23 +202,15 @@ impl Server {
         let started = Instant::now();
         let deadline = started + Duration::from_secs(40);
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Some(_)) = self.process.child.try_wait() {
                 return started.elapsed();
             }
             if Instant::now() > deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                let _ = self.process.child.kill();
+                let _ = self.process.child.wait();
                 return started.elapsed();
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-}
-
-pub(super) fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("local addr")
-        .port()
 }

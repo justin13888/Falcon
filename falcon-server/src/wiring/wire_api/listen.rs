@@ -50,7 +50,13 @@ pub(in crate::wiring) async fn spawn_ops_listener(
     let ops_listener = tokio::net::TcpListener::bind(ops_bind)
         .await
         .with_context(|| format!("bind {ops_bind} (server.ops_bind)"))?;
-    info!(bind = %ops_bind, "starting ops server (/metrics, /livez, /readyz, /startupz)");
+    // Logged once it listens, with the address it got: a port of 0 is any.
+    let address = ops_listener.local_addr()?;
+    info!(
+        bind = %ops_bind,
+        %address,
+        "starting ops server (/metrics, /livez, /readyz, /startupz)"
+    );
     let ops_shutdown = shutdown.clone();
     let mut bound = Some(ops_listener);
     let bind = ops_bind.clone();
@@ -116,10 +122,11 @@ pub(in crate::wiring) async fn serve(
     slot: &RouterSlot,
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<JoinHandle<()>> {
-    info!(bind = %config.server.bind, "starting axum server");
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
+    let address = listener.local_addr()?;
+    info!(bind = %config.server.bind, %address, "starting axum server");
     let router = slot.router();
     let drain = shutdown.clone();
     // `ConnectInfo<SocketAddr>` feeds the client-IP resolution; without it
