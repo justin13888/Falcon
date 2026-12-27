@@ -266,13 +266,12 @@ mod tests {
 
     #[tokio::test]
     async fn probe_fails_fast_against_a_closed_port() {
-        // Bind and drop to find a port with nothing listening.
-        let addr = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap()
-        };
-        let url = url::Url::parse(&format!("http://{addr}/livez")).unwrap();
-        let result = probe_live(url, Duration::from_secs(2)).await;
-        assert!(result.is_err(), "closed port must fail the probe");
+        let closed = testkit::HeldPort::new();
+        let url = url::Url::parse(&format!("http://{}/livez", closed.address())).unwrap();
+        let error = probe_live(url, Duration::from_secs(2)).await.unwrap_err();
+        assert!(
+            !error.starts_with("non-200"),
+            "somebody answered on the closed port: {error}"
+        );
     }
 }
