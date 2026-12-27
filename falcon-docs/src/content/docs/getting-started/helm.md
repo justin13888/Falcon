@@ -27,6 +27,20 @@ without it, and the chart never makes one for you.
 Set `ingress.hosts` to your own host, and size `persistence.size` (50 GiB by
 default) with [the sizing formula](../operations/sizing.md).
 
+Keep the database off the disk that footage fills, on an SSD if you have one:
+
+```yaml
+persistence:
+  size: 2Ti
+  database: { enabled: true, storageClass: my-ssd }
+  spool: { enabled: true, storageClass: my-ssd }
+```
+
+Choose this at installation. To change a server that has run, scale it to 0,
+copy `falcon.sqlite*` from the data volume to the root of the database volume,
+and `spool/` to `chunks/` on the spool volume, then upgrade. It would
+otherwise open an empty database.
+
 Create the first admin, then [add a camera](first-camera.md):
 
 ```bash
@@ -68,7 +82,8 @@ Every value is described in the chart's `values.yaml`.
 
 The chart sets `server.bind`, `server.ops_bind`, `server.public_origin`,
 `server.trusted_proxies`, `cluster.replicas`, `cluster.advertise_host`,
-`database.url` (from its Secret) and the master key as `FALCON_*` variables,
+`database.url` (from its Secret, or for a database volume),
+`storage.spool_dir` (for a spool volume) and the master key as `FALCON_*` variables,
 which override the file.
 
 It refuses to render more than one replica on SQLite or on a `ReadWriteOnce`

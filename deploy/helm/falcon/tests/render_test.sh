@@ -52,6 +52,13 @@ expect "single: image tag defaults to appVersion" 'image: "ghcr.io/justin13888/f
 expect "single: master key from the Secret" "name: falcon-key" "$single"
 refuse "single: no chart-made key Secret with an existing one" "kind: Secret" "$single"
 refuse "single: no database URL override" "FALCON_DATABASE__URL" "$single"
+refuse "single: no spool override" "FALCON_STORAGE__SPOOL_DIR" "$single"
+if [[ $(grep -cF "kind: PersistentVolumeClaim" <<<"$single") == 1 ]]; then
+  ok "single: one claim for everything"
+else
+  fail "single: one claim for everything"
+fi
+expect "single: the scheduler is told what it needs" "memory: 1Gi" "$single"
 refuse "single: no PDB" "kind: PodDisruptionBudget" "$single"
 refuse "single: no NetworkPolicy" "kind: NetworkPolicy" "$single"
 refuse "single: no ServiceMonitor" "kind: ServiceMonitor" "$single"
@@ -71,6 +78,26 @@ done
 expect "probes: a slow start is not killed" "failureThreshold: 120" "$probes"
 expect "pod: read-only root filesystem" "readOnlyRootFilesystem: true" "$probes"
 expect "pod: non-root" "runAsNonRoot: true" "$probes"
+
+# --- separate volumes ---------------------------------------------------------
+apart="$(render "${key[@]}" --set persistence.database.enabled=true \
+  --set persistence.database.storageClass=ssd --set persistence.spool.enabled=true \
+  --set persistence.spool.existingClaim=my-spool)"
+expect "apart: footage stays where it was" "claimName: t-falcon-data" "$apart"
+expect "apart: a claim for the database" "claimName: t-falcon-database" "$apart"
+expect "apart: on its own storage class" 'storageClassName: "ssd"' "$apart"
+expect "apart: the database is opened there" \
+  'value: "sqlite:///app/database/falcon.sqlite?mode=rwc"' "$apart"
+expect "apart: the volume is mounted there" "mountPath: /app/database" "$apart"
+expect "apart: an existing claim for the spool" "claimName: my-spool" "$apart"
+expect "apart: chunks are spooled there" "value: /app/spool/chunks" "$apart"
+expect "apart: the spool is mounted there" "mountPath: /app/spool" "$apart"
+refuse "apart: no claim beside an existing one" "name: t-falcon-spool" "$apart"
+if [[ $(grep -cF "helm.sh/resource-policy: keep" <<<"$apart") == 2 ]]; then
+  ok "apart: both made claims outlive the release"
+else
+  fail "apart: both made claims outlive the release"
+fi
 
 # --- HA -----------------------------------------------------------------------
 haout="$(render "${ha[@]}")"
@@ -149,6 +176,10 @@ done < <(grep -oE 'name: FALCON_[A-Z0-9_]+' <<<"$everything" | sed 's/^name: //'
 rejects "SQLite refuses a second replica" "adr/0075" "${key[@]}" --set replicaCount=2
 rejects "a ReadWriteOnce volume refuses a second replica" "ReadWriteOnce" \
   "${key[@]}" --set replicaCount=2 --set database.existingSecret=db
+rejects "a database volume is for SQLite" "set one" \
+  "${key[@]}" --set persistence.database.enabled=true --set database.existingSecret=db
+rejects "a spool volume serves one replica" "one replica" \
+  "${ha[@]}" --set persistence.spool.enabled=true
 rejects "a master key is required" "masterKey" --set replicaCount=1
 rejects "ingress and httpRoute are exclusive" "alternatives" \
   "${key[@]}" --set ingress.enabled=true --set httpRoute.enabled=true --set 'httpRoute.parentRefs[0].name=gw'

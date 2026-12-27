@@ -24,8 +24,9 @@ fullnameOverride: ""
 # deploy/falcon.example.toml). The chart sets these keys itself, through
 # FALCON_* variables that override the same keys here: server.bind,
 # server.ops_bind, server.public_origin, server.trusted_proxies,
-# cluster.replicas, cluster.advertise_host, and database.url when
-# `database.existingSecret` is set.
+# cluster.replicas, cluster.advertise_host, database.url when
+# `database.existingSecret` or `persistence.database` is set, and
+# storage.spool_dir when `persistence.spool` is.
 config: |
   [database]
   url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -87,6 +88,28 @@ persistence:
   accessModes: [ReadWriteOnce]
   size: 50Gi
   annotations: {}
+  # A claim of its own for the SQLite database, on an SSD: a full footage
+  # disk then cannot stop it (docs/operations/sizing.md). The chart sets
+  # database.url to it. Choose this at installation: on a server that has
+  # run, stop it and copy falcon.sqlite* over first
+  # (docs/getting-started/helm.md).
+  database:
+    enabled: false
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 10Gi
+    annotations: {}
+  # The same for the chunk spool, up to 300 MB for each camera; the chart
+  # sets storage.spool_dir to it. A server that has run may have left chunks
+  # in the old one.
+  spool:
+    enabled: false
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 10Gi
+    annotations: {}
 
 # Empty picks Recreate with a persistent volume (a ReadWriteOnce volume
 # cannot be attached to the old and new pod at once) and RollingUpdate
@@ -150,10 +173,14 @@ probes:
     timeoutSeconds: 3
     failureThreshold: 3
 
-resources: {}
-#  requests:
-#    cpu: "2"
-#    memory: 2Gi
+# Enough for a few cameras; raise it with their number
+# (docs/operations/sizing.md). No limits: over a memory limit the pod is
+# killed while it records, and under a CPU limit cameras are analysed less
+# often.
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
 
 serviceAccount:
   create: true
