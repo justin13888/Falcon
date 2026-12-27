@@ -41,7 +41,7 @@ pub trait SegmentRepo: Send + Sync + 'static {
     /// many went.
     ///
     /// A failed recording that ended with one of them then ends with the
-    /// last segment it has left, but not before the chunk began: what
+    /// last of the segments it has left, but not before the chunk began: what
     /// retention deleted before it was still recorded. With no segment left
     /// it keeps its end (adr/0092).
     async fn delete_for_chunk_from(

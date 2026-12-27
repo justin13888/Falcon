@@ -13,11 +13,14 @@ decision {
   "This record carries out what record 54 promises, and adds to records 36, 75 and 91. Their decisions stand."
   "A recording's row names the server writing it. Its recorder also claims it within the process, before the row can be seen, and until the row is ended."
   "At boot, and every minute, a server ends as `failed` each active recording nobody is writing: its own that no recorder claims, and those of a server that is not running. A server alone on its database takes every active recording for its own."
-  "The recording ends where its last segment by sequence does, or at its start when it has none. A server settles the open chunks it can before it ends recordings, and ends them even where a chunk or a store could not be reconciled."
+  "The recording ends where the last of its segments does, or at its start when it has none."
+  "The last segment is the one that ends last. That need not be the newest: a burst can close with a short segment, and a clock can be set back."
+  "A server settles the open chunks it can before it ends recordings, and ends them even where a chunk or a store could not be reconciled."
   "The statement that ends it judges its writer again, so a recording ended or taken up meanwhile is left as it is."
   "A segment indexed after that moves the end along, in the transaction that indexes it."
-  "Dropping the segments of a chunk whose bytes were lost moves back the end of a recording that ended with one of them, in the same transaction: to the end of the last segment left, but not before that chunk began, and not at all when none is left."
+  "Dropping the segments of a chunk whose bytes were lost moves back the end of a recording that ended with one of them, in the same transaction: to the end of the last of the segments left, but not before that chunk began, and not at all when none is left."
   "What a writer says of its own recording stands: one that was taken for gone and ends its recording itself replaces both the end and the status."
+  "But no recording ends before a segment it has, completed or failed. Frames may come faster than they play, or the clock may be set back, so a writer's end that is earlier becomes that of the last segment."
   "A row with no writer, on a database servers share, is of a version before this one. It is ended only by the server that holds the camera's lease, or by any while nobody holds it."
 }
 consequences {
@@ -27,6 +30,7 @@ consequences {
   "Servers of the version before may run beside this one during a rolling upgrade. Theirs hold the lease of every camera they record, so their recordings are left alone. One they left behind waits until a server of this version records the camera."
   "A recording whose ending could not be written, because the database was out of reach, ends as `failed` though its footage is whole."
   "Indexing a segment takes a transaction of two statements instead of one statement."
+  "Ending a recording reads the index rows of all its segments once."
   "A failed recording can end after the last segment it has, by what retention deleted or a crash lost of it: that was still recorded."
 }
 alternatives {

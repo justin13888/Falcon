@@ -35,7 +35,8 @@ pub trait RecordingRepo: Send + Sync + 'static {
         started_at: Timestamp,
     ) -> Result<Recording, DbError>;
     /// End a recording: its writer's own word, which replaces what another
-    /// server made of it meanwhile (adr/0092).
+    /// server made of it meanwhile. Where a segment of it ends after
+    /// `ended_at`, the recording ends with that segment (adr/0092).
     async fn end(
         &self,
         id: RecordingId,
@@ -56,8 +57,8 @@ pub trait RecordingRepo: Send + Sync + 'static {
     /// first: this one's own, whose recorders the caller must rule out, and
     /// those of servers that are gone (adr/0092).
     async fn list_abandoned(&self) -> Result<Vec<RecordingId>, DbError>;
-    /// End `id` as failed where its last segment does, or at its start when
-    /// it has none. Returns `false`, changing nothing, when
+    /// End `id` as failed where the last of its segments does, or at its
+    /// start when it has none. Returns `false`, changing nothing, when
     /// [`list_abandoned`](Self::list_abandoned) would not list it any more.
     async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError>;
 }
@@ -85,26 +86,30 @@ macro_rules! abandoned {
     };
 }
 
-/// When the last segment `$id` has ends, if it has one. Asked within `$tx`
-/// once that holds the recording's row, in a statement of its own, so it
-/// sees every segment that was committed before the lock was granted.
+/// When the last of the segments `$id` has ends, if it has any. That need
+/// not be the newest: a burst can close with a short one, and a clock can be
+/// set back. Asked within `$tx` once that holds the recording's row, in a
+/// statement of its own, so it sees every segment that was committed before
+/// the lock was granted.
 macro_rules! last_segment_end {
-    ($tx:expr, $id:expr) => {
-        match sqlx::query(
-            "SELECT started_at, duration_seconds FROM segments \
-             WHERE recording_id = $1 ORDER BY sequence DESC LIMIT 1",
+    ($tx:expr, $id:expr) => {{
+        // Of the segments that are equally long, the latest ends last.
+        let latest = sqlx::query(
+            "SELECT MAX(started_at) AS started_at, duration_seconds FROM segments \
+             WHERE recording_id = $1 GROUP BY duration_seconds",
         )
         .bind($id)
-        .fetch_optional(&mut *$tx)
-        .await?
-        {
-            Some(last) => Some($crate::repositories::recording::segment_end(
-                last.column::<SqlTimestamp>("started_at")?.0,
-                last.column("duration_seconds")?,
-            )),
-            None => None,
+        .fetch_all(&mut *$tx)
+        .await?;
+        let mut last = None;
+        for row in &latest {
+            last = last.max(Some($crate::repositories::recording::segment_end(
+                row.column::<SqlTimestamp>("started_at")?.0,
+                row.column("duration_seconds")?,
+            )));
         }
-    };
+        last
+    }};
 }
 pub(super) use last_segment_end;
 
@@ -190,15 +195,31 @@ impl RecordingRepo for SqlxRecordingRepo {
         ended_at: Timestamp,
         status: RecordingStatus,
     ) -> Result<(), DbError> {
-        let affected = on_pool!(self.pool, |p| sqlx::query(
-            "UPDATE recordings SET ended_at = $1, status = $2 WHERE id = $3"
-        )
-        .bind(SqlTimestamp(ended_at))
-        .bind(status.as_str())
-        .bind(id.to_string())
-        .execute(p)
-        .await?
-        .rows_affected());
+        let key = id.to_string();
+        let affected = on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            // First, so that it locks the recording before its segments are
+            // read.
+            let affected =
+                sqlx::query("UPDATE recordings SET ended_at = $1, status = $2 WHERE id = $3")
+                    .bind(SqlTimestamp(ended_at))
+                    .bind(status.as_str())
+                    .bind(&key)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            if let Some(last) = last_segment_end!(tx, &key)
+                && last > ended_at
+            {
+                sqlx::query(SET_END)
+                    .bind(&key)
+                    .bind(SqlTimestamp(last))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            affected
+        });
         if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "recording",

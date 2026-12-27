@@ -8,8 +8,8 @@ use crate::error::RecordError;
 
 /// End as failed every active recording nobody is writing: this process's
 /// own that no recorder claims ([`ChunkStore::claim_recording`]), and those
-/// of servers that are gone. Each ends where its last segment does, or at
-/// its start when it has none, so this runs after the chunks were
+/// of servers that are gone. Each ends where the last of its segments
+/// does, or at its start when it has none, so this runs after the chunks were
 /// reconciled, which drops the segments whose bytes were lost; dropping one
 /// later corrects the end itself ([`SegmentRepo::delete_for_chunk_from`]).
 /// Returns how many were ended.
