@@ -1011,6 +1011,7 @@ export class FakeApi {
     ],
     ["DELETE /api/alerts/rules/*", ({ ids }) => this.#remove(this.rules, ids[0])],
     ["GET /api/alerts/channels", () => this.channels],
+    ["GET /api/alerts/push-key", () => ({ public_key: "BP4z9KsN6nGRTbVYI" })],
     [
       "POST /api/alerts/channels",
       ({ body }) => {
@@ -1018,9 +1019,10 @@ export class FakeApi {
         if (input.kind === "webhook" && !this.me.permissions.includes("admin")) {
           throw new Refusal(403, "a webhook channel needs the admin permission");
         }
-        const channel = { id: randomUUID(), created_at: ago(0), ...input };
+        const { keys: _keys, ...shown } = input;
+        const channel = { id: randomUUID(), created_at: ago(0), ...shown };
         this.channels.push(channel);
-        return { channel, secret: "whsec_shown_once" };
+        return { channel, secret: input.kind === "webhook" ? "whsec_shown_once" : null };
       },
     ],
     ["DELETE /api/alerts/channels/*", ({ ids }) => this.#remove(this.channels, ids[0])],

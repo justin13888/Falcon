@@ -106,5 +106,5 @@
       <div><button onclick={() => (editing = "new")}>New rule</button></div>
     {/if}
   </section>
-  <ChannelsPanel />
+  <ChannelsPanel {rules} onrule={read} />
 </div>
