@@ -65,6 +65,28 @@ fn spelled(piece: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The corners of a `width` by `height` picture are the picture's and what is
+/// added is the mean colour, which the model sees as 0.
+fn assert_padded_and_never_cut(width: u32, height: u32) {
+    let input = image_input(&RgbImage::from_pixel(width, height, Rgb([255; 3])));
+    assert_eq!(input.shape(), [1, 3, 224, 224]);
+    let white = (1.0 - MEAN[0]) / STD[0];
+    assert!((input[[0, 0, 112, 112]] - white).abs() < 0.02);
+    // Clear of the edge, which scaling blurs.
+    let (long, short) = (width.max(height), width.min(height));
+    let border = (long - short) as f32 / 2.0 * 224.0 / long as f32;
+    if border > 8.0 {
+        let at = if width < height {
+            [0, 0, 112, 1]
+        } else {
+            [0, 0, 1, 112]
+        };
+        assert!(input[at].abs() < 0.02, "{}", input[at]);
+    } else if border < 0.5 {
+        assert!((input[[0, 0, 1, 1]] - white).abs() < 0.02);
+    }
+}
+
 proptest! {
     /// Whatever is typed, the tokens spell it: all of it but white space
     /// and case, in order, as far as the model reads.
@@ -82,24 +104,17 @@ proptest! {
         }
     }
 
-    /// A picture of any shape is shown whole: its corners are the picture's
-    /// and what is added is the mean colour, which the model sees as 0.
+    /// A picture of any shape is shown whole.
     #[test]
     fn a_picture_is_padded_and_never_cut(width in 32u32..400, height in 32u32..400) {
-        let input = image_input(&RgbImage::from_pixel(width, height, Rgb([255; 3])));
-        prop_assert_eq!(input.shape(), [1, 3, 224, 224]);
-        let white = (1.0 - MEAN[0]) / STD[0];
-        prop_assert!((input[[0, 0, 112, 112]] - white).abs() < 0.02);
-        // Clear of the edge, which scaling blurs.
-        let (long, short) = (width.max(height), width.min(height));
-        let border = (long - short) as f32 / 2.0 * 224.0 / long as f32;
-        if border > 8.0 {
-            let at = if width < height { [0, 0, 112, 1] } else { [0, 0, 1, 112] };
-            prop_assert!(input[at].abs() < 0.02, "{}", input[at]);
-        } else if border < 0.5 {
-            prop_assert!((input[[0, 0, 1, 1]] - white).abs() < 0.02);
-        }
+        assert_padded_and_never_cut(width, height);
     }
+}
+
+/// Its padding is an odd number of pixels, so one side has one more.
+#[test]
+fn a_picture_padded_unevenly_is_never_cut() {
+    assert_padded_and_never_cut(41, 38);
 }
 
 #[test]
