@@ -153,6 +153,18 @@ async fn a_refusal_is_final() {
 }
 
 /// Out of attempts, a delivery fails for good.
+/// A browser that unsubscribed is not tried again, now or for the next
+/// alert.
+#[tokio::test]
+async fn an_ended_subscription_takes_its_channel_along() {
+    let (store, _) = owing().await;
+    let sender = Arc::new(ScriptedSender::answering([Outcome::Gone]));
+    let worker = worker(&store, &sender, &Arc::new(TestClock::at(start())));
+    assert_eq!(worker.drain_once().await.unwrap(), 1);
+    assert!(store.channels.lock().unwrap().is_empty());
+    assert_eq!(worker.drain_once().await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn attempts_run_out() {
     let (store, id) = owing().await;

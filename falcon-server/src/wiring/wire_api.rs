@@ -87,6 +87,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) journal_feed: JournalFeed,
     pub(super) exports: Arc<dyn ClipExporter>,
     pub(super) alerts: Arc<dyn AlertNotifier>,
+    pub(super) push: Arc<dyn falcon_core::PushServer>,
     pub(super) camera_stats: CameraStats,
     pub(super) stills: Arc<dyn StillStore>,
     pub(super) snapshots: Arc<dyn SnapshotSource>,
@@ -157,6 +158,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         journal_feed,
         exports,
         alerts,
+        push,
         camera_stats,
         stills,
         snapshots,
@@ -199,6 +201,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         exports,
         // Test notifications go through the running engine (adr/0072).
         alerts,
+        push,
         camera_stats,
         stills,
         snapshots,

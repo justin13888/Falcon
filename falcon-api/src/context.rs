@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     AlertNotifier, CameraId, CameraStats, ClipExporter, EventDescriptions, FaceMemory, PortError,
-    RuntimeSettings, StillRow, StillStore,
+    PushServer, RuntimeSettings, StillRow, StillStore,
 };
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CredentialSealer, DiskMonitor};
@@ -237,6 +237,8 @@ pub struct ApiContext {
     pub exports: Arc<dyn ClipExporter>,
     /// Sends test notifications through the alert engine (adr/0072).
     pub alerts: Arc<dyn AlertNotifier>,
+    /// The key browsers subscribe to alerts with (adr/0094).
+    pub push: Arc<dyn PushServer>,
     /// What each running camera is doing (adr/0067).
     pub camera_stats: CameraStats,
     /// Reads the still frames analysis stored (adr/0065).

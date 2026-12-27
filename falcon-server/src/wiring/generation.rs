@@ -45,6 +45,7 @@ pub(super) struct Lasting<'a> {
     pub(super) journal_feed: &'a JournalFeed,
     pub(super) exports: &'a Arc<dyn ClipExporter>,
     pub(super) alerts: &'a Arc<dyn AlertNotifier>,
+    pub(super) push: &'a Arc<crate::push_identity::PushIdentity>,
     pub(super) disk_monitor: &'a Option<Arc<DiskMonitor>>,
     /// Lasting, as the fault monitor that reads them is (adr/0072).
     pub(super) camera_stats: &'a CameraStats,
@@ -145,6 +146,7 @@ impl Generation {
             journal_feed,
             exports,
             alerts,
+            push,
             disk_monitor,
             camera_stats,
             storage_writes,
@@ -320,6 +322,7 @@ impl Generation {
             journal_feed: journal_feed.clone(),
             exports: exports.clone(),
             alerts: alerts.clone(),
+            push: push.clone(),
             camera_stats: camera_stats.clone(),
             stills,
             snapshots,

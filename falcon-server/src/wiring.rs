@@ -159,6 +159,10 @@ pub(crate) async fn run_server(
     // nor hides one (adr/0072).
     let camera_stats = CameraStats::new();
     let storage_writes = Arc::new(HealthSignal::new("storage:writes", event_bus.clone()));
+    let push = Arc::new(crate::push_identity::PushIdentity::new(
+        repos.push_identity.clone(),
+        crate::keys::envelope(&config, &repos),
+    ));
     // The alert workers subscribe before any camera or sweeper starts, so
     // they hear every review item and storage fault (adr/0072).
     let wire_alerts::Alerts {
@@ -169,6 +173,8 @@ pub(crate) async fn run_server(
         &repos,
         &clock,
         Arc::new(camera_stats.clone()),
+        push.clone(),
+        wire_api::resolve_public_origin(&config.server)?,
         &shutdown,
     )?;
     let hls_registry = HlsRegistry::new(FRAGMENT_CACHE_BYTES);
@@ -236,6 +242,7 @@ pub(crate) async fn run_server(
         journal_feed: &journal_feed,
         exports: &exports,
         alerts: &alert_engine,
+        push: &push,
         disk_monitor: &disk_monitor,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{AlertChannelId, AlertChannelKind as CoreKind};
+use falcon_core::{AlertChannelId, AlertChannelKind as CoreKind, PushKeys};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use url::Url;
@@ -15,7 +15,7 @@ use crate::error::ApiError;
 use crate::routes::me::account;
 use crate::routes::{PREFIX, record_audit};
 use crate::security::{Caller, View, principal};
-use crate::types::{AlertChannel, CreateAlertChannel, CreatedAlertChannel};
+use crate::types::{AlertChannel, CreateAlertChannel, CreatedAlertChannel, PushKey};
 
 /// The most channels one account holds.
 pub(crate) const MAX_CHANNELS: usize = 16;
@@ -55,9 +55,25 @@ pub(crate) async fn list_alert_channels(
     Ok(Json(channels.into_iter().map(AlertChannel::from).collect()))
 }
 
-/// Adds a channel for the caller's notifications: a UnifiedPush endpoint,
-/// or, with the `admin` permission, a webhook. A webhook's signing secret
-/// is generated here and answered once.
+/// The key a browser subscribes with (`applicationServerKey`), before it is
+/// added as a `web_push` channel.
+#[kynos::get("/alerts/push-key")]
+pub(crate) async fn get_push_key(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+) -> Result<Json<PushKey>, ApiError> {
+    account(&principal(caller.into_inner()))?;
+    let public_key = api.push.public_key().await.map_err(|e| {
+        tracing::warn!(error = %e, "the Web Push key cannot be read or made");
+        ApiError::Unavailable("the server's push key cannot be read; see its log".into())
+    })?;
+    Ok(Json(PushKey { public_key }))
+}
+
+/// Adds a channel for the caller's notifications: a browser's push
+/// subscription, a UnifiedPush endpoint, or, with the `admin` permission, a
+/// webhook. A webhook's signing secret is generated here and answered once.
+/// A browser belongs to whoever added it last.
 #[kynos::post("/alerts/channels")]
 pub(crate) async fn create_alert_channel(
     caller: Scoped<Caller, View>,
@@ -75,13 +91,36 @@ pub(crate) async fn create_alert_channel(
             "a webhook channel needs the admin permission".into(),
         ));
     }
+    let url: String = endpoint(&body.url)?.into();
+    let secret = match (kind, body.keys) {
+        (CoreKind::WebPush, Some(keys)) => {
+            let keys = PushKeys {
+                p256dh: keys.p256dh,
+                auth: keys.auth,
+            };
+            // Nor may a viewer aim the server at an address of their own by
+            // calling it a browser's.
+            if let Some(why) = api.push.refusal(&url, &keys) {
+                return Err(ApiError::BadRequest(why));
+            }
+            Some(keys.to_secret())
+        }
+        (CoreKind::WebPush, None) => {
+            return Err(ApiError::BadRequest("web_push needs keys".into()));
+        }
+        (_, Some(_)) => {
+            return Err(ApiError::BadRequest("keys are for web_push alone".into()));
+        }
+        (CoreKind::Webhook, None) => Some(hex::encode(rand::random::<[u8; 32]>())),
+        (CoreKind::UnifiedPush, None) => None,
+    };
     let channel = falcon_core::AlertChannel {
         id: AlertChannelId::new(),
         user_id: user,
         name: name("name", &body.name)?,
         kind,
-        url: endpoint(&body.url)?.into(),
-        secret: (kind == CoreKind::Webhook).then(|| hex::encode(rand::random::<[u8; 32]>())),
+        url,
+        secret,
         created_at: Timestamp::now(),
     };
     let held = api
@@ -89,11 +128,19 @@ pub(crate) async fn create_alert_channel(
         .alert_channels
         .list_for_user(user)
         .await?
-        .len();
+        .iter()
+        .filter(|held| held.kind != kind || kind != CoreKind::WebPush || held.url != channel.url)
+        .count();
     if held >= MAX_CHANNELS {
         return Err(ApiError::Conflict(format!(
             "an account holds at most {MAX_CHANNELS} alert channels"
         )));
+    }
+    if kind == CoreKind::WebPush {
+        api.repositories
+            .alert_channels
+            .release(kind, &channel.url)
+            .await?;
     }
     api.repositories.alert_channels.create(&channel).await?;
     record_audit(
@@ -112,7 +159,7 @@ pub(crate) async fn create_alert_channel(
     )
     .parse::<http::Uri>()
     .map_err(|e| ApiError::internal("alert channel location", &e))?;
-    let secret = channel.secret.clone();
+    let secret = channel.secret.clone().filter(|_| kind == CoreKind::Webhook);
     Ok(Created::at(
         location,
         Json(CreatedAlertChannel {

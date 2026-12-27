@@ -22976,7 +22976,7 @@
         ]
       },
       "post": {
-        "summary": "Adds a channel for the caller's notifications: a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once.",
+        "summary": "Adds a channel for the caller's notifications: a browser's push subscription, a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once. A browser belongs to whoever added it last.",
         "operationId": "create_alert_channel",
         "requestBody": {
           "content": {
@@ -34748,6 +34748,246 @@
         ]
       }
     },
+    "/api/alerts/push-key": {
+      "get": {
+        "summary": "The key a browser subscribes with (`applicationServerKey`), before it is added as a `web_push` channel.",
+        "operationId": "get_push_key",
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/bad-request"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "view"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "view"
+            ]
+          }
+        ]
+      }
+    },
     "/version": {
       "get": {
         "summary": "The running build, its licence, and where to get its source.",
@@ -38366,7 +38606,8 @@
         "type": "string",
         "enum": [
           "webhook",
-          "unified_push"
+          "unified_push",
+          "web_push"
         ],
         "description": "How a channel delivers."
       },
@@ -38400,6 +38641,22 @@
         ],
         "description": "Where a user's notifications are delivered. Its secret is never shown\nagain after creation."
       },
+      "PushSubscriptionKeys": {
+        "properties": {
+          "p256dh": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "description": "The `keys` of a browser's `PushSubscription`, base64url."
+      },
       "CreateAlertChannel": {
         "properties": {
           "name": {
@@ -38412,7 +38669,18 @@
           },
           "url": {
             "type": "string",
-            "description": "An absolute `http` or `https` URL, at most 2048 characters."
+            "description": "An absolute `http` or `https` URL, at most 2048 characters. For\n`web_push`, the subscription's `endpoint`."
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PushSubscriptionKeys"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `web_push`, and only for it."
           }
         },
         "type": "object",
@@ -38439,7 +38707,7 @@
         "required": [
           "channel"
         ],
-        "description": "A channel just created. A webhook's `secret` signs its deliveries and is\nshown here once; a UnifiedPush channel has none."
+        "description": "A channel just created. A webhook's `secret` signs its deliveries and is\nshown here once; other channels have none to show."
       },
       "DeliveryState": {
         "type": "string",
@@ -39691,6 +39959,19 @@
           "still"
         ],
         "description": "A thumbnail, and how well it matches what was searched for."
+      },
+      "PushKey": {
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "description": "The `applicationServerKey`, base64url. It never changes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "public_key"
+        ],
+        "description": "What a browser subscribes to this server's alerts with."
       },
       "BuildIdentity": {
         "properties": {

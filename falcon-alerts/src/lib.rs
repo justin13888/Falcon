@@ -1,6 +1,7 @@
 //! Falcon alerts (adr/0004, adr/0072): per-user rules over review items and
-//! faults of the system, and delivery of the notifications they raise with
-//! no public relay in the path.
+//! faults of the system, and delivery of the notifications they raise. Only
+//! a browser's own push service is ever in the path, and it cannot read
+//! what it passes on (adr/0094).
 //!
 //! - [`PublishingReviewSink`] puts every review item analysis writes on the
 //!   bus.
@@ -12,8 +13,8 @@
 //! - [`FaultMonitor`] watches the cameras, the stores and the off-site
 //!   copies, and has the engine raise what goes wrong the same way, whether
 //!   or not anything is armed.
-//! - [`OutboxWorker`] sends each delivery, an HMAC-signed webhook or a
-//!   UnifiedPush message, retrying with backoff.
+//! - [`OutboxWorker`] sends each delivery, an HMAC-signed webhook, a
+//!   UnifiedPush message or an encrypted one to a browser, retrying with backoff.
 //!
 //! It consumes only `falcon-core` ports and events, never another
 //! subsystem (adr/0077).
@@ -44,4 +45,4 @@ pub use send::{
     WEBHOOK_EVENT, WebhookPayload,
 };
 pub use signature::{SIGNATURE_HEADER, SignatureError, sign, verify};
-pub use web_push::{ServerKey, Subscription, SubscriptionError};
+pub use web_push::{ServerKey, ServerKeySource, Subscription, SubscriptionError};

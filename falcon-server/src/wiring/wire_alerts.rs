@@ -10,6 +10,9 @@ use falcon_core::{CameraWatch, Clock, EventBus, GracefulShutdown, spawn_supervis
 use falcon_db::Repositories;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use url::Url;
+
+use crate::push_identity::PushIdentity;
 
 /// The running alert workers.
 pub(super) struct Alerts {
@@ -19,7 +22,8 @@ pub(super) struct Alerts {
 }
 
 /// Start the rule engine, the fault monitor over `cameras` and the outbox
-/// worker, each supervised and stopped by `shutdown`. The first two
+/// worker, each supervised and stopped by `shutdown`. Browsers are sent to as
+/// `push`, with notifications that lead to the web app at `app`. The first two
 /// subscribe here, before anything that publishes to them starts.
 ///
 /// # Errors
@@ -30,6 +34,8 @@ pub(super) fn spawn_alerts(
     repos: &Repositories,
     clock: &Arc<dyn Clock>,
     cameras: Arc<dyn CameraWatch>,
+    push: Arc<PushIdentity>,
+    app: Url,
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<Alerts> {
     let store = Arc::new(repos.clone());
@@ -41,7 +47,8 @@ pub(super) fn spawn_alerts(
         wake.clone(),
     ));
     let sender = HttpSender::new()
-        .map_err(|e| eyre::eyre!("alert delivery HTTP client could not be built: {e}"))?;
+        .map_err(|e| eyre::eyre!("alert delivery HTTP client could not be built: {e}"))?
+        .with_browsers(push, app);
     let outbox = OutboxWorker::new(store, Arc::new(sender), clock.clone(), wake);
     let engine_handle = spawn_supervised("alert-engine", shutdown.clone(), {
         let (engine, bus, cancel) = (engine.clone(), event_bus.clone(), shutdown.child_token());
@@ -157,6 +164,14 @@ mod tests {
             &repos,
             &WallClock::shared(),
             Arc::new(CameraStats::new()),
+            Arc::new(PushIdentity::new(
+                repos.push_identity.clone(),
+                testkit::envelope_over(
+                    Some([7; 32]),
+                    Arc::new(falcon_storage::MemoryDekStore::default()),
+                ),
+            )),
+            Url::parse("https://nvr.example").unwrap(),
             &shutdown,
         )
         .unwrap();

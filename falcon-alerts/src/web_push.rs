@@ -5,6 +5,9 @@
 //! and each request is signed by this server's own key (RFC 8292), the only
 //! one the browser's subscription accepts.
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::agreement::{ECDH_P256, PrivateKey, UnparsedPublicKey, agree};
 use aws_lc_rs::error::Unspecified;
@@ -13,8 +16,9 @@ use aws_lc_rs::rand::{SystemRandom, fill};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use falcon_core::PortError;
 use jiff::{SignedDuration, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use url::{Host, Url};
 
 /// The push services of the browsers that have one, by the domain their
@@ -47,7 +51,7 @@ pub enum SubscriptionError {
 }
 
 /// Where one browser takes messages, and the keys it reads them with.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Subscription {
     /// Whoever has it can address the browser, though not write to it
     /// without the server's key.
@@ -173,6 +177,13 @@ impl ServerKey {
             self.public()
         ))
     }
+}
+
+/// Where the server's key is kept.
+#[async_trait]
+pub trait ServerKeySource: Send + Sync + 'static {
+    /// The installation's key, made on first use.
+    async fn server_key(&self) -> Result<Arc<ServerKey>, PortError>;
 }
 
 /// `message` as only the browser that made `subscription` can read it: the
