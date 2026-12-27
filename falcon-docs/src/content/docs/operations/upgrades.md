@@ -49,6 +49,8 @@ old version. Footage recorded since is not in it.
 ## What an upgrade interrupts
 
 - **One server**: recording stops while it restarts.
+- A stopping server stores its last footage first, for up to 40 s. Compose and
+  the chart allow 60. With plain Docker, use `docker stop -t 60`.
 - **[High availability](../concepts/high-availability.md)**: each server hands
   its cameras over as it stops, and a camera misses what it takes to
   reconnect.

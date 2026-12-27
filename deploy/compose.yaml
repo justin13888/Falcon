@@ -38,6 +38,9 @@ services:
   falcon:
     image: ${FALCON_IMAGE:-ghcr.io/justin13888/falcon:latest}
     restart: unless-stopped
+    # A stopping server takes up to 40 s to store its last footage; Docker
+    # would kill it after 10.
+    stop_grace_period: 60s
     environment:
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set FALCON_MASTER_KEY}"
       # HLS playlists carry absolute URLs built from public_origin, so it is
