@@ -19,8 +19,10 @@
 //!
 //! Replicas sharing a database each spool their own chunks (adr/0075), so
 //! neither touches one whose writer is running elsewhere. One whose writer
-//! is gone is reconciled with what this process can read, and is deleted for
-//! having nothing left only once its writer is not expected back
+//! is gone is reconciled with what this process can read. Where its spool
+//! entry is, that settles it, even when it is empty: a chunk has its entry
+//! before its row (adr/0091). Elsewhere nothing found says nothing, and the
+//! chunk is deleted only once its writer is not expected back
 //! ([`WRITER_GRACE`]).
 
 use falcon_db::{ChunkRepo, ChunkWriter, OpenChunk, SegmentRepo};
@@ -191,7 +193,8 @@ async fn reconcile_unowned(
 enum Settled {
     /// It is sealed or deleted.
     Done,
-    /// Its bytes are at a replica that may come back; left as it is.
+    /// Its spool entry is at a replica that may come back, or that lost its
+    /// lease and still writes; left as it is.
     Awaited,
 }
 
@@ -956,6 +959,38 @@ mod tests {
             assert_eq!(left, [], "row committed: {committed}");
             assert_eq!(f.media.spooled().await.unwrap(), []);
         }
+    }
+
+    /// A writer whose chunk's row is refused leaves no spool entry behind,
+    /// and one that opens a chunk still in the spool leaves its bytes alone.
+    #[tokio::test]
+    async fn a_chunk_that_cannot_be_opened_leaves_the_spool_as_it_was() {
+        let f = Fixture::new().await;
+        let write = async |recording| {
+            let writer = crate::chunking::ChunkWriter::new(
+                f.camera_id,
+                "c".into(),
+                std::time::Duration::from_secs(60),
+                Arc::new(f.media.clone()),
+                Arc::new(f.chunks.clone()),
+            );
+            let second = std::time::Duration::from_secs(1);
+            let body = Bytes::from_static(b"fragment");
+            writer
+                .append(recording, 0, Timestamp::now(), second, body, false)
+                .await
+        };
+        // The database refuses a chunk of a recording it does not have.
+        write(RecordingId::new()).await.unwrap_err();
+        assert_eq!(f.media.spooled().await.unwrap(), []);
+        assert_eq!(f.chunks.list_open(10).await.unwrap(), []);
+
+        let first = write(f.recording_id).await.unwrap();
+        let key = StorageKey::new(first.key).unwrap();
+        f.index(&key, 0, first.range).await;
+        write(f.recording_id).await.unwrap_err();
+        assert_eq!(f.recover().await.sealed, 1);
+        assert_eq!(f.indexed(&key).await, [0]);
     }
 
     /// A server that lost its lease counts as gone and may still run: the

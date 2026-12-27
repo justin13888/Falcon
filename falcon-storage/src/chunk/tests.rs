@@ -529,6 +529,20 @@ async fn memory_spool_round_trip() {
     assert_eq!(&backend.get(&key()).await.unwrap()[..], b"abcde");
 }
 
+/// Beginning a chunk that is open is refused, and costs it no byte.
+#[tokio::test]
+async fn an_open_chunk_is_not_begun_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = ChunkStore::new(Arc::new(OpendalStorage::memory().unwrap()), Spool::memory());
+    for store in [store(dir.path(), false).0, memory] {
+        write_chunk(&store, &[b"footage".to_vec()]).await;
+        let refused = store.begin(&key()).await.unwrap_err().to_string();
+        assert!(refused.contains("exists"), "{refused}");
+        assert_eq!(store.seal(&key()).await.unwrap(), 7);
+        store.begin(&key()).await.unwrap();
+    }
+}
+
 /// Appending to a chunk that was never begun is refused.
 #[tokio::test]
 async fn append_without_begin_is_not_found() {

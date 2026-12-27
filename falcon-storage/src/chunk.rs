@@ -180,7 +180,8 @@ impl ChunkStore {
         }
     }
 
-    /// Open a chunk: an empty spool entry that fragments are appended to.
+    /// Open a chunk: an empty spool entry that fragments are appended to. A
+    /// chunk that is already open is refused and left as it is.
     #[instrument(skip(self), fields(key = %key))]
     pub async fn begin(&self, key: &StorageKey) -> Result<(), StorageError> {
         self.spool.create(key).await.map_err(spool_error)

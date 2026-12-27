@@ -2,6 +2,7 @@
 //! fragment appended to the camera's open chunk, and the chunk is sealed
 //! (uploaded whole) once it holds `chunk_duration` of media.
 //!
+//! A chunk is opened by its empty spool entry, then its row (adr/0091).
 //! Order per fragment: bytes into the spool, then the fragment's index row,
 //! then (when the chunk is full) the chunk's own index (adr/0087), the
 //! upload and the `sealed` mark. Every
@@ -18,7 +19,7 @@ use falcon_storage::{ChunkClaim, ChunkStore, FragmentRange, StorageKey};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, histogram};
 use tokio::sync::Mutex;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::chunk_index::seal_indexed;
 use crate::error::RecordError;
@@ -161,9 +162,13 @@ impl ChunkWriter {
         // Claimed before the row exists, so the sweep never takes a chunk
         // whose writer is starting; a failure below drops the claim.
         let claim = self.media.claim(&storage_key);
-        // Row first: a spool entry always has a row naming it, so recovery
-        // can attribute every spooled byte.
-        self.chunks
+        // Entry first, still empty: a crash before the row leaves a file
+        // boot recovery drops, and one after it a chunk that the machine it
+        // was written on can tell is empty. A row alone would wait a day for
+        // bytes that never were, since no other server can know that.
+        self.media.begin(&storage_key).await?;
+        let opened = self
+            .chunks
             .open(&Chunk {
                 storage_key: key,
                 recording_id,
@@ -175,8 +180,14 @@ impl ChunkWriter {
                 motion: false,
                 tier: falcon_db::ChunkTier::Pending,
             })
-            .await?;
-        self.media.begin(&storage_key).await?;
+            .await;
+        if let Err(error) = opened {
+            if let Err(e) = self.media.discard_spooled(&storage_key).await {
+                warn!(key = %storage_key, error = %e,
+                    "an empty spool entry is left until the next boot");
+            }
+            return Err(error.into());
+        }
         debug!(key = %storage_key, "chunk opened");
         Ok(OpenChunk {
             key: storage_key,

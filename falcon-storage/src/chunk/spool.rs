@@ -7,6 +7,7 @@
 //! next boot ([`ChunkStore::recover`](super::ChunkStore::recover)).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,7 +90,8 @@ impl Spool {
         root.join(key.as_str())
     }
 
-    /// Create an empty entry for `key`, replacing any previous one.
+    /// Create an empty entry for `key`. One that exists is left as it is and
+    /// refused with `AlreadyExists`: its bytes may be all there is of a chunk.
     pub(crate) async fn create(&self, key: &StorageKey) -> io::Result<()> {
         match &self.inner {
             SpoolInner::Dir(root) => {
@@ -98,14 +100,17 @@ impl Spool {
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    std::fs::File::create(&path).map(drop)
+                    std::fs::File::create_new(&path).map(drop)
                 })
                 .await
             }
-            SpoolInner::Memory(map) => {
-                lock(map).insert(key.as_str().to_string(), Vec::new());
-                Ok(())
-            }
+            SpoolInner::Memory(map) => match lock(map).entry(key.as_str().to_string()) {
+                Entry::Occupied(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Entry::Vacant(free) => {
+                    free.insert(Vec::new());
+                    Ok(())
+                }
+            },
         }
     }
 
