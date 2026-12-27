@@ -129,6 +129,32 @@ fn a_postgresql_scheme_may_have_a_suffix() {
     }
 }
 
+/// The URL of a server Falcon does not support, but an operator may try, shows
+/// all but its password and query, so the error names what was configured.
+#[test]
+fn a_mysql_or_mariadb_url_is_shown_without_its_password_and_query() {
+    for (url, shown) in [
+        (
+            "mysql://falcon:s3cret@db/falcon",
+            "mysql://falcon@db/falcon",
+        ),
+        (
+            "mysql://falcon@db:3306/falcon?password=s3cret",
+            "mysql://falcon@db:3306/falcon",
+        ),
+        (
+            "mariadb://falcon:s3cret@db/falcon",
+            "mariadb://falcon@db/falcon",
+        ),
+        (
+            "mariadb://falcon@db:3306/falcon?password=s3cret",
+            "mariadb://falcon@db:3306/falcon",
+        ),
+    ] {
+        assert_eq!(sanitize_url(url), shown, "{url}");
+    }
+}
+
 /// Only a database server's scheme is trusted to start a URL: the text before
 /// any other `://` may be a user, and what follows it a password.
 #[test]
