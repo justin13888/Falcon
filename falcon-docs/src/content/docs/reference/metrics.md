@@ -102,16 +102,11 @@ is in [Monitoring](../operations/monitoring.md).
 | `falcon_vision_stills_dropped_total` | counter | `kind` | still frames lost |
 | `falcon_vision_activity_write_failures_total` | counter | | failed writes of motion activity, retried |
 | `falcon_vision_activity_dropped_total` | counter | | motion activity lost |
-| `falcon_cv_decode_seconds` | histogram | `backend` | decoding a keyframe |
-| `falcon_cv_decode_failures_total` | counter | `camera` | keyframes that did not decode |
-| `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | keyframes in a codec Falcon cannot analyse |
+| `falcon_cv_decode_seconds` | histogram | `backend` | decoding a keyframe to judge motion for recording |
+| `falcon_cv_decode_failures_total` | counter | `camera` | frames that did not decode, for analysis or to judge motion for recording |
+| `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | keyframes whose motion could not be judged for recording, for their codec |
 | `falcon_cv_deferred_depth` | gauge | | results waiting for the database |
 | `falcon_cv_deferred_dropped_total` | counter | `kind`, `reason` | results lost: `overflow` or `expired` |
-
-These four count keyframe analysis, which cameras without a substream use:
-`falcon_cv_keyframes_processed_total`, `falcon_cv_keyframe_errors_total`
-(counters), `falcon_cv_keyframe_total_seconds` and
-`falcon_cv_detect_seconds{detector}` (histograms).
 
 ## Recognition and sound
 

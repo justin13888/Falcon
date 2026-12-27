@@ -53,7 +53,7 @@ pub use coco::{COCO_CLASSES, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use describe::{Describer, OrtSmolVlm};
-pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
+pub use detector::{BoundingBox, Detection, ObjectDetector};
 pub use enroll::{EnrollError, FaceEnroller};
 pub use error::CvError;
 pub use face::{
@@ -86,14 +86,14 @@ pub use pcm::{
     AacPcmDecoder, AnalysisAccumulator, G711Law, MonoResampler, PcmChunk, decode_g711,
     downmix_mono,
 };
-pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
+pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
-pub use analysis::{MockBatchDetector, MockPlateReader};
+pub use analysis::{MockBatchDetector, MockPlateReader, moving_square_stream};
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]
-pub use decoder::{ConstantDecoder, MockKeyframeDecoder};
+pub use decoder::MockKeyframeDecoder;
 #[cfg(any(test, feature = "mocks"))]
 pub use detector::MockObjectDetector;
 #[cfg(any(test, feature = "mocks"))]

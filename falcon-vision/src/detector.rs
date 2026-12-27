@@ -62,38 +62,7 @@ pub trait ObjectDetector: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 }
 
-// ---------------------------------------------------------------------------
-// Stub detector for tests.
-// ---------------------------------------------------------------------------
-
-/// Returns a fixed list of detections. The `image` argument is ignored.
-#[derive(Debug, Clone)]
-pub struct StubObjectDetector {
-    pub detections: Vec<Detection>,
-}
-
-impl StubObjectDetector {
-    #[must_use]
-    pub fn new(detections: Vec<Detection>) -> Self {
-        Self { detections }
-    }
-}
-
-#[async_trait]
-impl ObjectDetector for StubObjectDetector {
-    async fn detect(&self, _image: DynamicImage) -> Result<Vec<Detection>, CvError> {
-        Ok(self.detections.clone())
-    }
-    fn labels(&self) -> &[&'static str] {
-        &["person", "car", "dog"]
-    }
-    fn name(&self) -> &'static str {
-        "stub"
-    }
-}
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -130,23 +99,5 @@ mod tests {
             ymax: 3.0,
         };
         assert_eq!(a.iou(&b), 0.0);
-    }
-
-    #[tokio::test]
-    async fn stub_detector_returns_canned_detections() {
-        let d = StubObjectDetector::new(vec![Detection {
-            label: "person".into(),
-            confidence: 0.9,
-            bbox: BoundingBox {
-                xmin: 0.0,
-                ymin: 0.0,
-                xmax: 1.0,
-                ymax: 1.0,
-            },
-        }]);
-        let img = image::DynamicImage::new_rgb8(8, 8);
-        let result = d.detect(img).await.unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].label, "person");
     }
 }

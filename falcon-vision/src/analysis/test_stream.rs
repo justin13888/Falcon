@@ -8,8 +8,9 @@ use openh264::encoder::{Encoder, EncoderConfig};
 use openh264::formats::YUVBuffer;
 
 /// A grey background with a bright `side` x `side` square whose top-left
-/// corner is `square(i)` in frame `i`; `None` draws no square.
-pub(crate) fn moving_square_stream(
+/// corner is `square(i)` in frame `i`; `None` draws no square. The first
+/// access unit is a keyframe with its parameter sets in-band.
+pub fn moving_square_stream(
     width: usize,
     height: usize,
     frames: usize,

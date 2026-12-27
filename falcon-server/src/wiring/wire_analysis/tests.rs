@@ -296,10 +296,9 @@ async fn the_analyzer_follows_the_cameras_motion_source() {
 }
 
 /// The analysis queue degrades `cv:persistence` under its own cause, never
-/// the motion-gate pump's, so neither queue's drain recovers the other.
+/// the audio analyzer's, so neither queue's drain recovers the other.
 #[test]
 fn the_analysis_queue_has_its_own_health_cause() {
-    use crate::wiring::wire_vision::{AUDIO_WRITES_CAUSE, PUMP_WRITES_CAUSE};
-    assert_ne!(ANALYSIS_WRITES_CAUSE, PUMP_WRITES_CAUSE);
+    use crate::wiring::wire_vision::AUDIO_WRITES_CAUSE;
     assert_ne!(ANALYSIS_WRITES_CAUSE, AUDIO_WRITES_CAUSE);
 }

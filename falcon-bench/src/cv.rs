@@ -1,4 +1,8 @@
 //! Detection throughput and latency, with a real model.
+//!
+//! It measures neither yet (#153): the synthetic cameras' frames are not
+//! H.264, so none decodes, `frames_analysed` stays 0 and both latencies are
+//! `null`. `cpu-budget` measures analysis on real video.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -7,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::Args;
-use super::scrape::{histogram_percentiles, metric_sum};
+use super::scrape::{metric_sum, summary_quantile};
 use super::server::Server;
 
 /// Environment variable that gates the model-dependent `cv` scenario: it must
@@ -16,11 +20,11 @@ pub(super) const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
 
 /// Model-gated CV throughput scenario. Drives the release binary with
 /// detection enabled against the ONNX model in `FALCON_BENCH_YOLO_MODEL`, then
-/// reads Falcon's own `falcon_cv_*` counters over the recording window. If the
+/// reads the camera analyzers' own metrics over the recording window. If the
 /// env var is unset or does not point at a file the scenario is **skipped**
 /// and reported as such — no server is spawned and the harness still exits 0.
 /// The harness stays a thin driver: throughput/latency numbers come
-/// straight from Falcon's Prometheus histograms.
+/// straight from Falcon's Prometheus summaries.
 pub(super) async fn cv(args: &Args, data_dir: &Path) -> serde_json::Value {
     let model = match resolve_yolo_model(std::env::var_os(YOLO_MODEL_ENV)) {
         Ok(path) => path,
@@ -54,38 +58,45 @@ pub(super) async fn cv(args: &Args, data_dir: &Path) -> serde_json::Value {
     server.sigterm();
     server.wait_exit();
 
-    let keyframes = metric_sum(&metrics, "falcon_cv_keyframes_processed_total");
+    let frames = metric_sum(&metrics, "falcon_vision_frames_analysed_total");
     let detections = metric_sum(&metrics, "falcon_cv_detection_events_total");
-    let keyframe_errors = metric_sum(&metrics, "falcon_cv_keyframe_errors_total");
-    let kf_sum = metric_sum(&metrics, "falcon_cv_keyframe_total_seconds_sum");
-    let kf_count = metric_sum(&metrics, "falcon_cv_keyframe_total_seconds_count");
-    let detect_sum = metric_sum(&metrics, "falcon_cv_detect_seconds_sum");
-    let detect_count = metric_sum(&metrics, "falcon_cv_detect_seconds_count");
-
     let avg_cpu_percent = (cpu_ticks as f64 / 100.0) / elapsed * 100.0; // Linux USER_HZ
     let report = json!({
         "skipped": false,
         "model_path": model.display().to_string(),
         "elapsed_seconds": elapsed,
-        "keyframes_processed": keyframes,
-        "keyframes_per_second": keyframes / elapsed,
-        "keyframe_errors": keyframe_errors,
+        "frames_analysed": frames,
+        "frames_analysed_per_second": frames / elapsed,
+        "decode_failures": metric_sum(&metrics, "falcon_cv_decode_failures_total"),
         "detection_events": detections,
-        // Whole-keyframe pipeline latency (falcon_cv_keyframe_total_seconds).
-        "mean_keyframe_seconds": if kf_count > 0.0 { kf_sum / kf_count } else { 0.0 },
-        "keyframe_seconds": histogram_percentiles(&metrics, "falcon_cv_keyframe_total_seconds"),
-        // Per-detector inference latency (falcon_cv_detect_seconds).
-        "mean_detect_seconds": if detect_count > 0.0 { detect_sum / detect_count } else { 0.0 },
-        "detect_seconds": histogram_percentiles(&metrics, "falcon_cv_detect_seconds"),
+        // From a frame's arrival to its result.
+        "analysis_lag_seconds": latency(&metrics, "falcon_vision_analysis_lag_seconds"),
+        // One detector run, over a batch of regions.
+        "inference_seconds": latency(&metrics, "falcon_vision_inference_seconds"),
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": peak_rss,
     });
     eprintln!(
-        "cv: {keyframes:.0} keyframes ({:.2}/s), {detections:.0} detections, cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
-        keyframes / elapsed,
+        "cv: {frames:.0} frames analysed ({:.2}/s), {detections:.0} detections, cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
+        frames / elapsed,
         peak_rss / (1024 * 1024)
     );
     report
+}
+
+/// The mean, p50, p95 and p99 of a summary `family` in seconds, or JSON
+/// `null` when it has no observations.
+pub(super) fn latency(exposition: &str, family: &str) -> serde_json::Value {
+    let count = metric_sum(exposition, &format!("{family}_count"));
+    if count <= 0.0 {
+        return serde_json::Value::Null;
+    }
+    json!({
+        "mean_seconds": metric_sum(exposition, &format!("{family}_sum")) / count,
+        "p50_seconds": summary_quantile(exposition, family, "0.5"),
+        "p95_seconds": summary_quantile(exposition, family, "0.95"),
+        "p99_seconds": summary_quantile(exposition, family, "0.99"),
+    })
 }
 
 /// Resolve `FALCON_BENCH_YOLO_MODEL` (raw value) to a real ONNX file, or

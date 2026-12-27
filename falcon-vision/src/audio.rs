@@ -51,7 +51,7 @@ pub use config::{AnalyzerAudioFrame, AudioAnalyzerConfig, AudioStreamSpec};
 use state::{CameraSlot, PcmDecoder, build_camera_state};
 
 /// How often the deferred-write queue retries failed audio rows — the same
-/// cadence as the CV scheduler's flush tick.
+/// cadence as the camera analyzers' shared queue.
 const DEFERRED_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// One-way, non-blocking, infallible signal into the recording path: a
@@ -79,8 +79,7 @@ pub struct AudioAnalyzer {
     sink: Arc<dyn DetectionSink>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
-    /// Per-(camera, class) debounce: monotonic `Instant`, the same key shape
-    /// as the detection scheduler's `(CameraId, label)`.
+    /// Per-(camera, class) debounce: monotonic `Instant`.
     last_emit: Mutex<HashMap<(CameraId, AudioClass), Instant>>,
     cameras: Mutex<HashMap<CameraId, CameraSlot>>,
     /// The one-way gate-open signal; `None` when `audio.trigger_recording`

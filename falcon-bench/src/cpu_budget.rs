@@ -28,7 +28,7 @@ use serde_json::json;
 use super::Args;
 use super::cv::{YOLO_MODEL_ENV, resolve_yolo_model};
 use super::recovery::sqlite_connect;
-use super::scrape::metric_sum;
+use super::scrape::{metric_sum, summary_quantile};
 use super::server::{Server, free_port};
 
 use fleet::{CLIP_FPS, Fleet, encode_clip, publish, require, start_mediamtx};
@@ -110,18 +110,6 @@ pub(crate) fn pinned_command(cpus: &str, quota_percent: Option<u32>) -> Vec<Stri
     }
     argv.extend(["taskset".to_string(), "-c".to_string(), cpus.to_string()]);
     argv
-}
-
-/// The `quantile` of a summary `family`, taking the largest across label
-/// sets. `None` before any observation.
-pub(crate) fn summary_quantile(exposition: &str, family: &str, quantile: &str) -> Option<f64> {
-    let needle = format!("quantile=\"{quantile}\"");
-    exposition
-        .lines()
-        .filter(|l| l.starts_with(&format!("{family}{{")) && l.contains(&needle))
-        .filter_map(|l| l.rsplit(' ').next()?.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .reduce(f64::max)
 }
 
 /// The largest value of a gauge `family` across label sets. `None` when no

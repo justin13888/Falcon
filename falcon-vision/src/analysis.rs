@@ -30,7 +30,7 @@ mod regions;
 mod review;
 mod shedding;
 mod stills;
-#[cfg(test)]
+#[cfg(any(test, feature = "mocks"))]
 mod test_stream;
 mod tracker;
 mod zones;
@@ -56,5 +56,7 @@ pub use regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets};
 pub use review::{ReviewFootage, ReviewGrouper, SeenObject};
 pub use shedding::SheddingConfig;
 pub use stills::keyframe_jpeg;
+#[cfg(any(test, feature = "mocks"))]
+pub use test_stream::moving_square_stream;
 pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 pub use zones::ZoneEvaluator;

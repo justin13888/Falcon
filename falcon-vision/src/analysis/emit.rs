@@ -246,3 +246,7 @@ pub(crate) async fn face_matched(
     ));
     counter!("falcon_cv_face_matches_total").increment(1);
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests;

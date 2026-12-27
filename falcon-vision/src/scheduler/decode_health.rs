@@ -11,7 +11,7 @@ impl DetectionScheduler {
     /// Codec gate: a keyframe whose codec the active backend cannot decode at
     /// all. NOT a decode failure — it never reaches the decoder, never counts
     /// toward `detection.decode_failure_threshold`, and never increments
-    /// `falcon_cv_keyframe_errors_total`. The first such keyframe excludes the
+    /// `falcon_cv_decode_failures_total`. The first such keyframe excludes the
     /// camera loudly: one `WARN` naming the camera, the codec, the backend,
     /// and the remedy, plus a single `cv:camera:{id}` degradation. Every
     /// subsequent keyframe is skipped silently and only counted
@@ -31,25 +31,24 @@ impl DetectionScheduler {
             camera_id = %camera_id,
             codec = codec.as_str(),
             backend,
-            "camera excluded from CV analysis: the active decode backend cannot decode this \
-             codec. The camera still records and streams (passthrough is codec-agnostic), but \
-             it will produce no detections or face matches; a motion-mode camera's gate, \
-             starved of analysis, fails open and marks every chunk as motion rather than none. \
-             Remedy: configure the camera's stream as H.264, the only codec analysis decodes \
-             (adr/0013)"
+            "motion cannot be judged for this camera's recording: the active decode backend \
+             cannot decode its codec. The camera still records and streams (passthrough is \
+             codec-agnostic), but its motion gate fails open and marks every chunk as motion \
+             rather than none. Remedy: configure the camera's main stream as H.264, the only \
+             codec Falcon decodes (adr/0013)"
         );
         self.camera_health(camera_id).degrade_cause(
             CAUSE_CODEC,
             format!(
-                "keyframe codec {codec} is unsupported by decode backend `{backend}`; camera \
-                 excluded from CV analysis — analysis needs an H.264 stream (adr/0013)"
+                "keyframe codec {codec} is unsupported by decode backend `{backend}`; every \
+                 chunk counts as motion — judging it needs an H.264 main stream (adr/0013)"
             ),
         );
     }
 
     /// A supported-codec keyframe arrived for `camera_id`: if the camera was
     /// excluded by the codec gate (e.g. it was since reconfigured from H.265
-    /// to H.264), recover its `cv:camera:{id}` component and resume analysis.
+    /// to H.264), recover its `cv:camera:{id}` component and resume decoding.
     /// The active backend never changes in-process, so this is the only
     /// in-process path out of an exclusion.
     pub(super) fn note_codec_supported(&self, camera_id: CameraId) {
@@ -59,7 +58,7 @@ impl DetectionScheduler {
             self.camera_health(camera_id).recover_cause(
                 CAUSE_CODEC,
                 "camera now delivers a codec the active decode backend supports; \
-                 CV analysis resumed",
+                 motion is judged again",
             );
         }
     }
@@ -72,7 +71,7 @@ impl DetectionScheduler {
         counter!("falcon_cv_decode_failures_total",
             "camera" => camera_id.to_string())
         .increment(1);
-        let threshold = self.config.decode_failure_threshold;
+        let threshold = self.decode_failure_threshold;
         if threshold == 0 {
             return;
         }

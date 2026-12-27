@@ -9,8 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
-# Trait mocks and `ConstantDecoder`; falcon-api's end-to-end tests consume
-# the decoder.
+# Trait mocks and `moving_square_stream`; falcon-api's tests consume them.
 mocks = ["dep:mockall"]
 
 [dependencies]

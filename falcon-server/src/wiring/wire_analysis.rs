@@ -29,9 +29,8 @@ const ANALYSIS_FEED_CAPACITY: usize = 64;
 const DEFERRED_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The analysis queue's cause on the shared `cv:persistence` signal,
-/// distinct from the motion-gate pump's `detection-writes` and the audio
-/// analyzer's `audio-writes`, so one queue draining never recovers
-/// another's episode.
+/// distinct from the audio analyzer's `audio-writes`, so one queue draining
+/// never recovers the other's episode.
 pub(crate) const ANALYSIS_WRITES_CAUSE: &str = "analysis-writes";
 
 /// The process-wide analysis state every camera's analyzer shares.

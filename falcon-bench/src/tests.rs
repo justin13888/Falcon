@@ -1,8 +1,7 @@
-use super::cv::{cv_skipped, resolve_yolo_model};
+use super::cv::{cv_skipped, latency, resolve_yolo_model};
 use super::recovery::{
     divergence, media_object_keys, quick_check_ok, sample_percentiles, sealed_chunk_keys,
 };
-use super::scrape::{histogram_percentiles, histogram_quantile};
 use super::*;
 use std::ffi::OsString;
 
@@ -38,45 +37,47 @@ fn cv_skipped_report_shape() {
     assert_eq!(value["skipped"], serde_json::Value::Bool(true));
     assert_eq!(value["reason"], "FALCON_BENCH_YOLO_MODEL is unset");
     // The skip stub carries no measurement fields.
-    assert!(value.get("keyframes_processed").is_none());
+    assert!(value.get("frames_analysed").is_none());
 }
 
 #[test]
-fn histogram_percentiles_null_without_observations() {
-    assert!(histogram_percentiles("", "falcon_cv_detect_seconds").is_null());
-    // Buckets present but empty (count 0) still means nothing to report.
-    let empty = "falcon_cv_detect_seconds_bucket{detector=\"yolo\",le=\"+Inf\"} 0\n";
-    assert!(histogram_percentiles(empty, "falcon_cv_detect_seconds").is_null());
-}
-
-#[test]
-fn histogram_percentiles_interpolate_across_detectors() {
-    // Two detector label sets; buckets aggregate to 10 observations, all in
-    // (0.05, 0.1]. p50 interpolates inside that bucket, p99 stays ≤ 0.1.
-    let expo = "\
-falcon_cv_detect_seconds_bucket{detector=\"a\",le=\"0.01\"} 0
-falcon_cv_detect_seconds_bucket{detector=\"a\",le=\"0.05\"} 0
-falcon_cv_detect_seconds_bucket{detector=\"a\",le=\"0.1\"} 4
-falcon_cv_detect_seconds_bucket{detector=\"a\",le=\"+Inf\"} 4
-falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"0.01\"} 0
-falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"0.05\"} 0
-falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"0.1\"} 6
-falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
+fn latency_is_null_without_observations() {
+    let family = "falcon_vision_inference_seconds";
+    assert!(latency("", family).is_null());
+    let empty = "\
+falcon_vision_inference_seconds{detector=\"yolo\",quantile=\"0.5\"} 0
+falcon_vision_inference_seconds_sum{detector=\"yolo\"} 0
+falcon_vision_inference_seconds_count{detector=\"yolo\"} 0
 ";
-    let value = histogram_percentiles(expo, "falcon_cv_detect_seconds");
-    let p50 = value["p50_seconds"].as_f64().expect("p50");
-    let p99 = value["p99_seconds"].as_f64().expect("p99");
-    assert!(p50 > 0.05 && p50 <= 0.1, "p50 = {p50}");
-    assert!(p99 > 0.05 && p99 <= 0.1, "p99 = {p99}");
-    assert!(p99 >= p50, "p99 {p99} < p50 {p50}");
+    assert!(latency(empty, family).is_null());
 }
 
+/// Quantiles are read from the summaries Falcon exposes, the slowest
+/// detector's of each, and the mean is over every detector.
 #[test]
-fn histogram_quantile_uses_finite_bound_in_inf_bucket() {
-    // Half the mass lands beyond the last finite bound; the quantile there
-    // pins to that bound rather than +Inf.
-    let buckets = vec![(0.1, 5.0), (f64::INFINITY, 10.0)];
-    assert_eq!(histogram_quantile(&buckets, 0.9), Some(0.1));
+fn latency_reads_a_summary_across_detectors() {
+    let exposition = "\
+# TYPE falcon_vision_inference_seconds summary
+falcon_vision_inference_seconds{detector=\"a\",quantile=\"0.5\"} 0.02
+falcon_vision_inference_seconds{detector=\"a\",quantile=\"0.95\"} 0.03
+falcon_vision_inference_seconds{detector=\"a\",quantile=\"0.99\"} 0.08
+falcon_vision_inference_seconds_sum{detector=\"a\"} 1
+falcon_vision_inference_seconds_count{detector=\"a\"} 6
+falcon_vision_inference_seconds{detector=\"b\",quantile=\"0.5\"} 0.04
+falcon_vision_inference_seconds{detector=\"b\",quantile=\"0.95\"} 0.05
+falcon_vision_inference_seconds{detector=\"b\",quantile=\"0.99\"} 0.06
+falcon_vision_inference_seconds_sum{detector=\"b\"} 1
+falcon_vision_inference_seconds_count{detector=\"b\"} 2
+";
+    assert_eq!(
+        latency(exposition, "falcon_vision_inference_seconds"),
+        json!({
+            "mean_seconds": 0.25,
+            "p50_seconds": 0.04,
+            "p95_seconds": 0.05,
+            "p99_seconds": 0.08,
+        })
+    );
 }
 
 /// Seed a SQLite file with a `chunks`-shaped table holding `keys`, each
