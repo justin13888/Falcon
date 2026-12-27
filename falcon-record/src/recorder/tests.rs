@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use bytes::Bytes;
 use falcon_core::{CameraId, EventPayload};
-use falcon_db::Segment;
+use falcon_db::{Recording, Segment};
 use falcon_ingest::{CameraIngest, SyntheticCameraIngest};
 use falcon_media::AlwaysRecord;
 use falcon_media::ConcatSegmentMuxer;
@@ -620,23 +620,25 @@ async fn rollover_start_failure_preserves_completed_status() {
     let mut recordings = falcon_db::MockRecordingRepo::new();
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let starts_clone = starts.clone();
-    recordings.expect_start().returning(move |camera_id, at| {
-        if starts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            Ok(falcon_db::Recording {
-                id: first_recording,
-                camera_id,
-                started_at: at,
-                ended_at: None,
-                status: falcon_db::RecordingStatus::Active,
-                init_storage_key: None,
-            })
-        } else {
-            Err(falcon_db::DbError::InvalidRow {
-                entity: "recording",
-                source: "synthetic outage at rollover start".into(),
-            })
-        }
-    });
+    recordings
+        .expect_start_as()
+        .returning(move |_, camera_id, at| {
+            if starts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(falcon_db::Recording {
+                    id: first_recording,
+                    camera_id,
+                    started_at: at,
+                    ended_at: None,
+                    status: falcon_db::RecordingStatus::Active,
+                    init_storage_key: None,
+                })
+            } else {
+                Err(falcon_db::DbError::InvalidRow {
+                    entity: "recording",
+                    source: "synthetic outage at rollover start".into(),
+                })
+            }
+        });
     recordings.expect_set_init_key().returning(|_, _| Ok(()));
     let ends: Arc<parking_lot::Mutex<Vec<(RecordingId, falcon_db::RecordingStatus)>>> =
         Arc::new(parking_lot::Mutex::new(Vec::new()));

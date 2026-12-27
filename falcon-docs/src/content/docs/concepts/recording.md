@@ -16,6 +16,9 @@ Falcon writes the camera's own video, unchanged, from its first keyframe on;
 
 After a crash or power cut, the next start keeps what reached the disk of each
 open chunk. See [what a failure costs](../operations/backup.md#what-a-failure-costs).
+A recording cut short this way ends as `failed`, at the end of its last segment:
+when its server is back or, beside other servers, within about a minute of its
+lease ending.
 
 A new recording starts at each reconnect, and when the camera changes its
 format. Falcon usually connects between two keyframes, and video from before

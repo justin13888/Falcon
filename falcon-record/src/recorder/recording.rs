@@ -6,7 +6,7 @@ use bytes::Bytes;
 use falcon_core::RecordingId;
 use falcon_db::RecordingStatus;
 use falcon_media::{MediaFrame, ParameterSets, SegmentCutter, StreamParameters};
-use falcon_storage::{ContentType, StorageKey};
+use falcon_storage::{ContentType, RecordingClaim, StorageKey};
 use jiff::Timestamp;
 use metrics::counter;
 use tracing::{debug, info, warn};
@@ -24,7 +24,36 @@ pub(super) fn adopt(params: &mut StreamParameters, sets: ParameterSets) {
     params.height = None;
 }
 
+/// The recording being made.
+pub(super) struct Current {
+    pub(super) id: RecordingId,
+    /// Whether its row has already been ended: only between a rollover
+    /// completing the old recording and starting its successor. Ending it
+    /// again would overwrite its honest `Completed` with `Failed`.
+    pub(super) ended: bool,
+    /// Tells this process's sweep it is alive. Dropped after the row was
+    /// ended or, by a panic, instead: the sweep then ends it.
+    _claim: RecordingClaim,
+}
+
 impl Recorder {
+    /// Start a recording, claimed before its row can be seen (adr/0092),
+    /// and announce it.
+    pub(super) async fn start_recording(&self) -> Result<Current, RecordError> {
+        let id = RecordingId::new();
+        let claim = self.media.claim_recording(id);
+        let recording = self
+            .recordings
+            .start_as(id, self.config.camera_id, Timestamp::now())
+            .await?;
+        self.open_cursor(recording.id);
+        Ok(Current {
+            id: recording.id,
+            ended: false,
+            _claim: claim,
+        })
+    }
+
     /// Finalize the current recording and start a fresh one with the new codec
     /// configuration: drain + emit the buffered segment (audio partitioned at
     /// the changed keyframe's PTS, exactly like a normal cut — audio at or
@@ -36,16 +65,12 @@ impl Recorder {
     /// segment sequence. The RTSP session is never touched — only the
     /// recording rolls.
     ///
-    /// `recording_ended` tracks the window between ending the old recording
-    /// and starting its successor: a failure inside it must not let
-    /// [`Recorder::run`]'s finalization re-end the old row (its `Completed`
-    /// would be overwritten `Failed`).
-    #[allow(clippy::too_many_arguments)]
+    /// A failure to start the successor leaves `current` the old recording,
+    /// ended.
     pub(super) async fn rollover_recording(
         &self,
-        recording_id: &mut RecordingId,
+        current: &mut Current,
         sequence: &mut u64,
-        recording_ended: &mut bool,
         params: &mut StreamParameters,
         buffer: &mut SegmentCutter,
         sets: ParameterSets,
@@ -54,37 +79,31 @@ impl Recorder {
         if let Some(cut) = buffer.drain_before(boundary_pts)
             && !cut.frames.is_empty()
         {
-            self.write_segment(*recording_id, *sequence, params, cut)
+            self.write_segment(current.id, *sequence, params, cut)
                 .await?;
         }
         // A chunk never spans recordings: the old one's tail is uploaded
         // before the recording is ended.
         self.storage_took(self.chunk.seal().await?);
         self.recordings
-            .end(*recording_id, Timestamp::now(), RecordingStatus::Completed)
+            .end(current.id, Timestamp::now(), RecordingStatus::Completed)
             .await?;
-        *recording_ended = true;
+        current.ended = true;
 
         adopt(params, sets);
 
-        let recording = self
-            .recordings
-            .start(self.config.camera_id, Timestamp::now())
-            .await?;
-        let previous = *recording_id;
-        *recording_id = recording.id;
-        // Rollover starts a new recording: republish so events analyzed
-        // after the boundary name the successor, not the completed row.
-        self.open_cursor(*recording_id);
-        *recording_ended = false;
+        let previous = current.id;
+        // Announces the successor too, so events analyzed after the boundary
+        // name it, not the completed row.
+        *current = self.start_recording().await?;
         *sequence = 0;
-        self.store_init_segment(*recording_id, params).await?;
+        self.store_init_segment(current.id, params).await?;
         counter!("falcon_recorder_param_rollovers_total",
             "camera" => self.config.camera_id.to_string())
         .increment(1);
         info!(
             previous_recording = %previous,
-            new_recording = %recording_id,
+            new_recording = %current.id,
             "stream parameters changed mid-stream; rolled over to a new recording"
         );
         Ok(())

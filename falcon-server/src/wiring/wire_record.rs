@@ -1,5 +1,6 @@
-//! Recording wiring: the retention, orphan and chunk sweepers. Cameras are
-//! started by the reconciler (`crate::reconciler`).
+//! Recording wiring: what a crash left unfinished, and the retention, orphan
+//! and chunk sweepers. Cameras are started by the reconciler
+//! (`crate::reconciler`).
 
 use std::sync::Arc;
 
@@ -10,9 +11,39 @@ use falcon_record::{
 };
 use falcon_storage::{ChunkStore, DiskMonitor, Storage, StoreIdentities};
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::cluster::Cluster;
+
+/// Settle what a crash left open, before any camera starts. A failure is
+/// logged, not fatal: recording new footage outranks tidying old. The chunk
+/// sweeper retries the chunks and recordings, the next boot the rest.
+pub(super) async fn recover(media: &ChunkStore, repos: &Repositories) {
+    // Chunks first (adr/0036): a recording ends where the last segment left
+    // of it does (adr/0092).
+    let chunks = falcon_record::recover_open_chunks(
+        media,
+        repos.chunks.as_ref(),
+        repos.segments.as_ref(),
+        repos.recordings.as_ref(),
+    );
+    if let Err(e) = chunks.await {
+        error!(error = %e, "chunk recovery failed; the chunk sweep retries it");
+    }
+    match falcon_record::fail_abandoned_recordings(media, repos.recordings.as_ref()).await {
+        Ok(0) => {}
+        Ok(ended) => warn!(ended, "ended recordings that were cut short"),
+        Err(e) => error!(error = %e, "recording recovery failed; the chunk sweep retries it"),
+    }
+    // Review items of every camera no other server records, including ones
+    // since removed, are closed before analysis starts (adr/0047, adr/0075).
+    // Each analyzer also sweeps its own camera as it starts.
+    match repos.reviews.close_unowned().await {
+        Ok(0) => {}
+        Ok(closed) => warn!(closed, "closed review items left open at shutdown"),
+        Err(e) => error!(error = %e, "review item recovery failed; retrying at next boot"),
+    }
+}
 
 /// Start the `retention-sweeper` task, with eviction for the primary disk
 /// (`storage.disk_evict_enabled`) and for `storage.store_quota_bytes`.
@@ -152,22 +183,17 @@ pub(super) fn orphan_sweeper(
 /// failed waits about one chunk before it is retried.
 const CHUNK_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Start the `chunk-sweeper` task: every [`CHUNK_SWEEP_INTERVAL`] it seals
-/// the open chunks no recorder claims, such as one whose seal failed during
-/// a backend outage (adr/0036), so they leave the spool and reach retention
-/// without waiting for a restart. A failed pass is logged and retried.
+/// Start the `chunk-sweeper` task: every [`CHUNK_SWEEP_INTERVAL`] it does
+/// one [`sweep_unowned`].
 pub(super) fn spawn_chunk_sweeper(
     media: &Arc<ChunkStore>,
     repos: &Repositories,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
-    let media = media.clone();
-    let chunks = repos.chunks.clone();
-    let segments = repos.segments.clone();
+    let (media, repos) = (media.clone(), repos.clone());
     let cancel = shutdown.child_token();
     spawn_supervised("chunk-sweeper", shutdown.clone(), move || {
-        let (media, chunks, segments) = (media.clone(), chunks.clone(), segments.clone());
-        let cancel = cancel.clone();
+        let (media, repos, cancel) = (media.clone(), repos.clone(), cancel.clone());
         async move {
             let mut interval = tokio::time::interval(CHUNK_SWEEP_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -176,21 +202,27 @@ pub(super) fn spawn_chunk_sweeper(
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
-                    _ = interval.tick() => {
-                        if let Err(e) = falcon_record::retry_unowned_chunks(
-                            &media,
-                            chunks.as_ref(),
-                            segments.as_ref(),
-                        )
-                        .await
-                        {
-                            warn!(error = %e, "chunk sweep failed; retrying next interval");
-                        }
-                    }
+                    _ = interval.tick() => sweep_unowned(&media, &repos).await,
                 }
             }
         }
     })
+}
+
+/// Seal the open chunks no recorder claims, such as one whose seal failed
+/// during a backend outage (adr/0036), so they leave the spool and reach
+/// retention without waiting for a restart, then end the recordings no
+/// recorder is making (adr/0092). What fails is logged and retried by the
+/// next pass.
+async fn sweep_unowned(media: &ChunkStore, repos: &Repositories) {
+    let recordings = repos.recordings.as_ref();
+    let (chunks, segments) = (repos.chunks.as_ref(), repos.segments.as_ref());
+    if let Err(e) = falcon_record::retry_unowned_chunks(media, chunks, segments, recordings).await {
+        warn!(error = %e, "chunk sweep failed; retrying next interval");
+    }
+    if let Err(e) = falcon_record::fail_abandoned_recordings(media, recordings).await {
+        warn!(error = %e, "recording sweep failed; retrying next interval");
+    }
 }
 
 #[cfg(test)]
@@ -199,12 +231,39 @@ mod tests {
     use std::time::Duration;
 
     use falcon_core::ReplicaId;
-    use falcon_db::{Chunk, ChunkState, ChunkTier};
-    use falcon_storage::{ContentType, StorageKey};
+    use falcon_db::{Chunk, ChunkState, ChunkTier, RecordingStatus};
+    use falcon_storage::{ContentType, Spool, StorageKey};
     use jiff::{SignedDuration, Timestamp};
     use testkit::{ConfigBuilder, TestInfra};
 
     use super::*;
+
+    /// Issue #152: a recording nobody is making is ended as the server boots
+    /// and by its sweep, and one being made by neither.
+    #[tokio::test]
+    async fn a_recording_nobody_makes_is_ended_at_boot_and_by_the_sweep() {
+        let infra = TestInfra::new().await.unwrap();
+        let recordings = &infra.repos.recordings;
+        let media = ChunkStore::new(infra.storage.clone(), Spool::memory());
+        let camera = infra.insert_camera("porch").await.unwrap();
+        let start = async || {
+            let started = recordings.start(camera, Timestamp::now()).await;
+            started.unwrap()
+        };
+        let live = start().await;
+        let _claim = media.claim_recording(live.id);
+
+        let left = start().await;
+        recover(&media, &infra.repos).await;
+        let panicked = start().await;
+        sweep_unowned(&media, &infra.repos).await;
+        for cut_short in [left, panicked] {
+            let ended = recordings.get(cut_short.id).await.unwrap().unwrap();
+            assert_eq!(ended.status, RecordingStatus::Failed);
+            assert_eq!(ended.ended_at, Some(cut_short.started_at));
+        }
+        assert_eq!(recordings.get(live.id).await.unwrap(), Some(live));
+    }
 
     /// Issue #46: of two servers on one database only the one that leads
     /// sweeps, and the other does once it leads.

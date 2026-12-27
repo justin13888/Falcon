@@ -1,14 +1,15 @@
 //! Recordings a crash cut short (#152): a recorder that dies at one exact
 //! frame, and what recovery then makes of the recording's row.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use falcon_core::{BroadcastEventBus, CameraId};
+use falcon_core::{BroadcastEventBus, CameraId, RecordingId, ReplicaId};
 use falcon_db::{
-    Pool, Recording, RecordingRepo, RecordingStatus, SqlxCameraRepo, SqlxChunkRepo,
-    SqlxRecordingRepo, SqlxSegmentRepo,
+    CameraLeaseRepo as _, DbError, Pool, Recording, RecordingRepo, RecordingStatus,
+    SqlxCameraLeaseRepo, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
 };
 use falcon_ingest::FrameStream;
 use falcon_media::{
@@ -16,7 +17,6 @@ use falcon_media::{
     StreamParameters, VideoCodec,
 };
 use falcon_storage::{OpendalStorage, SPOOL_SUBDIR, Spool, Storage};
-use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -43,6 +43,13 @@ fn frames(count: u64) -> Vec<MediaFrame> {
         }
     };
     (0..count).map(frame).collect()
+}
+
+fn params() -> StreamParameters {
+    StreamParameters {
+        video_codec: Some(VideoCodec::H264),
+        ..StreamParameters::default()
+    }
 }
 
 /// Kills the recorder at its frame `at`, counted over every session.
@@ -99,7 +106,42 @@ impl Machine {
         Arc::new(ChunkStore::new(self.backend.clone(), spool))
     }
 
+    /// The same machine after a restart, beside others: a server of a new
+    /// run, which is not known to be running until it says so.
+    fn restarted(self) -> (Self, ReplicaId) {
+        let me = ReplicaId::new();
+        let machine = Self {
+            chunks: self.chunks.with_writer(Some(me)),
+            recordings: self.recordings.with_writer(Some(me)),
+            ..self
+        };
+        (machine, me)
+    }
+
+    /// Another server on the same database, with a spool of its own.
+    fn peer(&self) -> (Self, ReplicaId) {
+        let peer = Self {
+            pool: self.pool.clone(),
+            camera: self.camera,
+            backend: self.backend.clone(),
+            spool: tempfile::tempdir().unwrap(),
+            chunks: self.chunks.clone(),
+            segments: self.segments.clone(),
+            recordings: self.recordings.clone(),
+        };
+        peer.restarted()
+    }
+
     fn recorder(&self, media: &Arc<ChunkStore>, dies_at: u64) -> Recorder {
+        self.recorder_on(media, dies_at, Arc::new(self.recordings.clone()))
+    }
+
+    fn recorder_on(
+        &self,
+        media: &Arc<ChunkStore>,
+        dies_at: u64,
+        recordings: Arc<dyn RecordingRepo>,
+    ) -> Recorder {
         let gate = DiesAt {
             at: dies_at,
             seen: AtomicU64::new(0),
@@ -114,7 +156,7 @@ impl Machine {
             Arc::new(gate),
             Arc::new(self.segments.clone()),
             Arc::new(self.chunks.clone()),
-            Arc::new(self.recordings.clone()),
+            recordings,
             Arc::new(BroadcastEventBus::new(64)),
         )
     }
@@ -125,11 +167,9 @@ impl Machine {
         let recorder = self.recorder(media, at);
         let stream: FrameStream = Box::pin(futures::stream::iter(frames(100).into_iter().map(Ok)));
         let run = tokio::spawn(async move {
-            let params = StreamParameters {
-                video_codec: Some(VideoCodec::H264),
-                ..StreamParameters::default()
-            };
-            recorder.run(params, stream, CancellationToken::new()).await
+            recorder
+                .run(params(), stream, CancellationToken::new())
+                .await
         });
         assert!(run.await.unwrap_err().is_panic());
         let recording = self.latest().await;
@@ -151,14 +191,20 @@ impl Machine {
 
     /// What a server does as it boots.
     async fn boot(&self, media: &ChunkStore) {
-        recover_open_chunks(media, &self.chunks, &self.segments)
+        recover_open_chunks(media, &self.chunks, &self.segments, &self.recordings)
+            .await
+            .unwrap();
+        fail_abandoned_recordings(media, &self.recordings)
             .await
             .unwrap();
     }
 
     /// What a running server does every minute.
     async fn sweep(&self, media: &ChunkStore) {
-        retry_unowned_chunks(media, &self.chunks, &self.segments)
+        retry_unowned_chunks(media, &self.chunks, &self.segments, &self.recordings)
+            .await
+            .unwrap();
+        fail_abandoned_recordings(media, &self.recordings)
             .await
             .unwrap();
     }
@@ -219,4 +265,233 @@ async fn a_recording_whose_session_panicked_ends_failed_at_the_next_sweep() {
         let expected = ends.last().copied().unwrap_or(recording.started_at);
         machine.assert_failed_at(&recording, expected).await;
     }
+}
+
+/// Sweeps as a running server does, the moment a recording's row is
+/// committed and before its recorder is told, and before a row is ended.
+struct SweptAtOnce {
+    inner: SqlxRecordingRepo,
+    media: Arc<ChunkStore>,
+}
+
+#[async_trait::async_trait]
+impl RecordingRepo for SweptAtOnce {
+    async fn start_as(
+        &self,
+        id: RecordingId,
+        camera_id: CameraId,
+        started_at: Timestamp,
+    ) -> Result<Recording, DbError> {
+        let started = self.inner.start_as(id, camera_id, started_at).await?;
+        let ended = fail_abandoned_recordings(&self.media, &self.inner).await;
+        assert_eq!(ended.unwrap(), 0, "a recording that had just begun");
+        Ok(started)
+    }
+    async fn end(
+        &self,
+        id: RecordingId,
+        ended_at: Timestamp,
+        status: RecordingStatus,
+    ) -> Result<(), DbError> {
+        let ended = fail_abandoned_recordings(&self.media, &self.inner).await;
+        assert_eq!(ended.unwrap(), 0, "a recording that was about to end");
+        self.inner.end(id, ended_at, status).await
+    }
+    async fn set_init_key(&self, id: RecordingId, key: &str) -> Result<(), DbError> {
+        self.inner.set_init_key(id, key).await
+    }
+    async fn get(&self, id: RecordingId) -> Result<Option<Recording>, DbError> {
+        self.inner.get(id).await
+    }
+    async fn list_for_camera(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<Recording>, DbError> {
+        self.inner.list_for_camera(camera_id, limit, offset).await
+    }
+    async fn list_abandoned(&self) -> Result<Vec<RecordingId>, DbError> {
+        self.inner.list_abandoned().await
+    }
+    async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError> {
+        self.inner.fail_abandoned(id).await
+    }
+    async fn settle_end(&self, id: RecordingId) -> Result<(), DbError> {
+        self.inner.settle_end(id).await
+    }
+}
+
+/// A live session's recordings are never ended by its own server: not as
+/// one begins, not at a rollover, and not as one is about to end.
+#[tokio::test]
+async fn a_live_sessions_recordings_are_left_alone_at_every_step() {
+    let machine = Machine::new().await;
+    let media = machine.process();
+    let recordings = SweptAtOnce {
+        inner: machine.recordings.clone(),
+        media: media.clone(),
+    };
+    let recorder = machine.recorder_on(&media, u64::MAX, Arc::new(recordings));
+    // The parameter sets change at the third keyframe.
+    let mut frames = frames(20);
+    for (n, sps) in [(0, 0x1e), (10, 0x1f)] {
+        let sets = [0, 0, 0, 1, 0x67, 0x42, 0, sps, 0, 0, 0, 1, 0x68, 0xce];
+        let mut payload = sets.to_vec();
+        payload.extend_from_slice(&frames[n].payload);
+        frames[n].payload = payload.into();
+    }
+    let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+    let last = recorder.run(params(), stream, CancellationToken::new());
+    let last = last.await.unwrap();
+
+    let all = machine.recordings.list_for_camera(machine.camera, 10, 0);
+    let all = all.await.unwrap();
+    assert_eq!((all.len(), all[0].id), (2, last), "it rolled over once");
+    for recording in all {
+        assert_eq!(recording.status, RecordingStatus::Completed);
+        assert!(!media.is_recording(recording.id));
+    }
+}
+
+/// A camera whose session panicked records again at once: the sweep ends
+/// the first recording and leaves the second, whose session is waiting for
+/// its next frame.
+#[tokio::test]
+async fn the_next_session_goes_on_while_the_one_that_panicked_is_ended() {
+    use futures::StreamExt as _;
+
+    let machine = Machine::new().await;
+    let media = machine.process();
+    let died = machine.dies_recording(&media, 12).await;
+    let ends = machine.segment_ends(&died).await;
+
+    let recorder = machine.recorder(&media, u64::MAX);
+    let (reached, waiting) = tokio::sync::oneshot::channel();
+    let mut reached = Some(reached);
+    // Pulled again once every frame was recorded.
+    let quiet = futures::stream::poll_fn(move |_| {
+        if let Some(reached) = reached.take() {
+            reached.send(()).unwrap();
+        }
+        std::task::Poll::Pending
+    });
+    let stream = futures::stream::iter(frames(12).into_iter().map(Ok)).chain(quiet);
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let session = tokio::spawn(async move { recorder.run(params(), Box::pin(stream), stop).await });
+    waiting.await.unwrap();
+
+    machine.sweep(&media).await;
+    machine.assert_failed_at(&died, ends[1]).await;
+    let going = machine.latest().await;
+    assert_ne!(going.id, died.id);
+    assert_eq!(going.status, RecordingStatus::Active);
+
+    cancel.cancel();
+    session.await.unwrap().unwrap();
+    let ended = machine.latest().await;
+    assert_eq!(ended.status, RecordingStatus::Completed);
+}
+
+/// Beside others, a server that dies has its recording ended by any of
+/// them once it counts as gone, though the chunk in its spool waits for it.
+/// When its machine is back with less than was indexed, the end follows.
+#[tokio::test]
+async fn a_lost_servers_recording_is_ended_by_another_and_corrected_by_its_machine() {
+    let (dead, writer) = Machine::new().await.restarted();
+    let leases = SqlxCameraLeaseRepo::new(dead.pool.clone());
+    let ttl = Duration::from_secs(60);
+    leases.heartbeat(writer, None, ttl).await.unwrap();
+    let recording = dead.dies_recording(&dead.process(), 12).await;
+    let ends = dead.segment_ends(&recording).await;
+
+    let (peer, _) = dead.peer();
+    let media = peer.process();
+    peer.boot(&media).await;
+    peer.sweep(&media).await;
+    let alive = peer.recordings.get(recording.id).await.unwrap();
+    assert_eq!(alive.as_ref(), Some(&recording), "its lease has not ended");
+
+    leases.leave(writer).await.unwrap();
+    peer.sweep(&media).await;
+    peer.assert_failed_at(&recording, ends[1]).await;
+    let open = peer.chunks.list_open(1).await.unwrap().remove(0);
+
+    let path = dead.spool.path().join(SPOOL_SUBDIR);
+    let path = path.join(open.chunk.storage_key);
+    let spooled = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &spooled[..spooled.len() - 1]).unwrap();
+    let (back, _) = dead.restarted();
+    back.boot(&back.process()).await;
+    assert_eq!(back.segment_ends(&recording).await, ends[..1]);
+    back.assert_failed_at(&recording, ends[0]).await;
+}
+
+/// A server that hung past its lease goes on writing: its recording is
+/// never `failed` with a segment past its end, and ends as it says.
+#[tokio::test]
+async fn a_writer_taken_for_gone_has_the_last_word() {
+    use futures::StreamExt as _;
+
+    let (hung, _) = Machine::new().await.restarted();
+    let (peer, _) = hung.peer();
+    let media = hung.process();
+    let recorder = hung.recorder(&media, u64::MAX);
+    let (more, late) = futures::channel::mpsc::unbounded();
+    let mut all = frames(22);
+    let rest = all.split_off(12);
+    let stream = futures::stream::iter(all).chain(late).map(Ok);
+    let session = tokio::spawn(async move {
+        recorder
+            .run(params(), Box::pin(stream), CancellationToken::new())
+            .await
+    });
+    let until_segments = async |count: usize| {
+        loop {
+            let recording = hung.recordings.list_for_camera(hung.camera, 1, 0).await;
+            if let Some(recording) = recording.unwrap().pop() {
+                let ends = hung.segment_ends(&recording).await;
+                if ends.len() >= count {
+                    break (recording, ends);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (recording, ends) = until_segments(2).await;
+    peer.sweep(&peer.process()).await;
+    peer.assert_failed_at(&recording, ends[1]).await;
+
+    for frame in rest {
+        more.unbounded_send(frame).unwrap();
+    }
+    let (_, ends) = until_segments(4).await;
+    peer.sweep(&peer.process()).await;
+    peer.assert_failed_at(&recording, ends[3]).await;
+
+    drop(more);
+    session.await.unwrap().unwrap();
+    let ended = hung.latest().await;
+    assert_eq!(ended.id, recording.id);
+    assert_eq!(ended.status, RecordingStatus::Completed);
+}
+
+/// A store that is not the database's keeps its chunks waiting, not the
+/// recording: its row is the database's own.
+#[tokio::test]
+async fn a_recording_is_ended_though_its_store_is_not_verified() {
+    let machine = Machine::new().await;
+    let recording = machine.dies_recording(&machine.process(), 12).await;
+    let ends = machine.segment_ends(&recording).await;
+    let store = crate::test_helpers::foreign_store(&machine.backend).await;
+    let identities = falcon_storage::StoreIdentities::new(vec![store]);
+    let media = ChunkStore::clone(&machine.process()).with_identities(identities);
+    let (chunks, segments) = (&machine.chunks, &machine.segments);
+    recover_open_chunks(&media, chunks, segments, &machine.recordings)
+        .await
+        .unwrap_err();
+    let ended = fail_abandoned_recordings(&media, &machine.recordings).await;
+    assert_eq!(ended.unwrap(), 1);
+    machine.assert_failed_at(&recording, ends[1]).await;
 }

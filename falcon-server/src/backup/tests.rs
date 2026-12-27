@@ -185,7 +185,8 @@ impl Server {
     /// Seal every open chunk as the server does.
     async fn seal(&self, chunk: &str) {
         let (chunks, segments) = (self.repos.chunks.as_ref(), self.repos.segments.as_ref());
-        falcon_record::retry_unowned_chunks(&self.media, chunks, segments)
+        let recordings = self.repos.recordings.as_ref();
+        falcon_record::retry_unowned_chunks(&self.media, chunks, segments, recordings)
             .await
             .unwrap();
         let sealed = chunks.get(chunk).await.unwrap().unwrap();
