@@ -9,43 +9,26 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use falcon_core::{KeyVaultConfig, StorageBackendConfig};
-use testkit::{ConfigBuilder, MockIssuer};
+use testkit::{ConfigBuilder, MockIssuer, ServerProcess};
 
 const EXE: &str = env!("CARGO_BIN_EXE_falcon");
 const WAIT: Duration = Duration::from_secs(60);
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// A server that is killed when the test ends, however it ends.
+/// A server and where it serves, which is elsewhere each time. Dropping it
+/// is SIGKILL: what a fire or a thief leaves time for.
 struct Server {
-    child: Child,
+    _process: ServerProcess,
     base: String,
     ops: String,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        // SIGKILL: what a fire or a thief leaves time for.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 struct Site {
     dir: tempfile::TempDir,
     config: PathBuf,
-    base: String,
-    ops: String,
 }
 
 impl Site {
@@ -63,28 +46,16 @@ impl Site {
     }
 
     async fn serve(&self) -> Server {
-        let child = Command::new(EXE)
-            .arg("--config")
-            .arg(&self.config)
-            .arg("serve")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut server = Server {
-            child,
-            base: self.base.clone(),
-            ops: self.ops.clone(),
-        };
-        let url = format!("{}/livez", server.base);
-        until("the server to serve", async || {
-            if let Some(status) = server.child.try_wait().unwrap() {
-                panic!("the server exited: {status}");
-            }
-            reqwest::get(&url).await.is_ok_and(|r| r.status() == 200)
-        })
-        .await;
-        server
+        let mut command = Command::new(EXE);
+        command.arg("--config").arg(&self.config).arg("serve");
+        let mut process = ServerProcess::spawn(&command, self.path("falcon.log"));
+        let base = format!("http://{}", process.listening().await);
+        let ops = format!("http://{}", process.ops_listening().await);
+        Server {
+            _process: process,
+            base,
+            ops,
+        }
     }
 }
 
@@ -121,13 +92,8 @@ async fn site(issuer: &MockIssuer) -> Site {
     std::fs::create_dir(&server).unwrap();
     let key = dir.path().join("master.key");
     std::fs::write(&key, [42; 32]).unwrap();
-    let bind = format!("127.0.0.1:{}", free_port());
-    let ops = format!("127.0.0.1:{}", free_port());
     let mut config = ConfigBuilder::in_memory()
         .with_auth(url::Url::parse(&issuer.issuer_url()).unwrap(), "falcon")
-        .bind(&bind)
-        .ops_bind(&ops)
-        .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .storage_filesystem(server.join("segments"))
         .database_url(format!(
             "sqlite://{}?mode=rwc",
@@ -142,12 +108,7 @@ async fn site(issuer: &MockIssuer) -> Site {
     }];
     let path = dir.path().join("falcon.toml");
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
-    Site {
-        dir,
-        config: path,
-        base: format!("http://{bind}"),
-        ops: format!("http://{ops}"),
-    }
+    Site { dir, config: path }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,7 +17,7 @@
     clippy::indexing_slicing
 )]
 
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +26,10 @@ use openh264::OpenH264API;
 use openh264::encoder::{Encoder, EncoderConfig, FrameRate};
 use openh264::formats::YUVBuffer;
 use serde::Deserialize;
-use testkit::{AccessUnit, ConfigBuilder, RtspCamera, split_annex_b, synthetic_camera_config};
+use testkit::{
+    AccessUnit, ConfigBuilder, HeldPort, RtspCamera, ServerProcess, split_annex_b,
+    synthetic_camera_config,
+};
 use tokio::sync::broadcast;
 
 /// What the browser may lag the camera by, at the 95th percentile, for
@@ -95,15 +98,6 @@ async fn clock_camera() -> RtspCamera {
     RtspCamera::start(nal(7), nal(8), frames).await
 }
 
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// What the page reports, as `e2e/live-latency.mjs` names it.
 #[derive(Debug, Deserialize)]
 struct Measured {
@@ -122,13 +116,12 @@ async fn live_view_lags_the_camera_by_at_most_two_seconds() {
     let (main, sub) = (clock_camera().await, clock_camera().await);
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("falcon.toml");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .unwrap()
-        .port();
-    let origin = format!("http://127.0.0.1:{port}");
+    // The origin the server gives the player media URLs on, so it is known
+    // before the server runs.
+    let port = HeldPort::new();
+    let origin = format!("http://{}", port.address());
     let mut built = ConfigBuilder::in_memory()
-        .bind(format!("127.0.0.1:{port}"))
+        .bind(port.address().to_string())
         .public_origin(origin.parse().unwrap())
         .storage_filesystem(tmp.path().join("footage"))
         .database_url(format!(
@@ -174,19 +167,8 @@ async fn live_view_lags_the_camera_by_at_most_two_seconds() {
         let stderr = String::from_utf8_lossy(&done.stderr);
         assert!(done.status.success(), "falcon {args:?}: {stderr}");
     }
-    let log = std::fs::File::create(tmp.path().join("falcon.log")).unwrap();
-    let _server = Server(
-        falcon(&["serve"])
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while reqwest::get(format!("{origin}/livez")).await.is_err() {
-        assert!(Instant::now() < deadline, "the server did not start");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let mut server = ServerProcess::spawn(&falcon(&["serve"]), tmp.path().join("falcon.log"));
+    server.listening().await;
 
     for stream in ["sub", "main"] {
         let played = tokio::process::Command::new("node")
