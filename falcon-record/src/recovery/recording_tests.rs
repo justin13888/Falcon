@@ -495,3 +495,68 @@ async fn a_recording_is_ended_though_its_store_is_not_verified() {
     assert_eq!(ended.unwrap(), 1);
     machine.assert_failed_at(&recording, ends[1]).await;
 }
+
+/// Retention may have deleted what was recorded between a chunk it kept and
+/// the one a crash lost. The recording still went on until that one began.
+#[tokio::test]
+async fn a_lost_chunk_moves_the_end_back_to_its_own_start_at_most() {
+    let machine = Machine::new().await;
+    let recording = machine.dies_recording(&machine.process(), 12).await;
+    let ends = machine.segment_ends(&recording).await;
+    let kept = machine.chunks.list_open(1).await.unwrap().remove(0).chunk;
+    let hours_later = ends[1] + SignedDuration::from_hours(3);
+    let lost = falcon_db::Chunk {
+        storage_key: kept.storage_key.replace("chunk-00000000", "chunk-00000180"),
+        started_at: hours_later,
+        ended_at: hours_later,
+        ..kept
+    };
+    machine.chunks.open(&lost).await.unwrap();
+    let segments = machine
+        .segments
+        .list_for_recording(recording.id, 1, 0)
+        .await;
+    let segment = falcon_db::Segment {
+        id: falcon_core::SegmentId::new(),
+        sequence: 9_000,
+        started_at: hours_later,
+        storage_key: lost.storage_key.clone(),
+        byte_offset: 0,
+        ..segments.unwrap().remove(0)
+    };
+    machine.segments.insert(&segment).await.unwrap();
+    let media = machine.process();
+    let ended = fail_abandoned_recordings(&media, &machine.recordings).await;
+    assert_eq!(ended.unwrap(), 1);
+    let end = fragment_end(segment.started_at, segment.duration_seconds);
+    machine.assert_failed_at(&recording, end).await;
+
+    machine.boot(&media).await;
+    assert_eq!(machine.chunks.get(&lost.storage_key).await.unwrap(), None);
+    assert_eq!(machine.segment_ends(&recording).await, ends);
+    machine.assert_failed_at(&recording, hours_later).await;
+}
+
+/// One recording that cannot be ended is left for the next pass, and the
+/// others are ended.
+#[tokio::test]
+async fn a_recording_that_cannot_be_ended_does_not_keep_the_others() {
+    let (stuck, next, ended_since) = (RecordingId::new(), RecordingId::new(), RecordingId::new());
+    let mut recordings = falcon_db::MockRecordingRepo::new();
+    recordings
+        .expect_list_abandoned()
+        .returning(move || Ok(vec![stuck, next, ended_since]));
+    recordings
+        .expect_fail_abandoned()
+        .times(3)
+        .returning(move |id| match id {
+            id if id == stuck => Err(DbError::NotFound {
+                entity: "recording",
+                id: id.to_string(),
+            }),
+            id => Ok(id == next),
+        });
+    let machine = Machine::new().await;
+    let ended = fail_abandoned_recordings(&machine.process(), &recordings).await;
+    assert_eq!(ended.unwrap(), 1);
+}
