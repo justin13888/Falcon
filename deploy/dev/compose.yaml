@@ -1,4 +1,4 @@
-# Local development stack (adr/0018), not a deployment: the deployment is
+# Local development stack (adr/0041), not a deployment: the deployment is
 # ../compose.yaml or the Helm chart. Run from the repository root with
 # `docker compose -f deploy/dev/compose.yaml up --build`.
 #   - falcon: the surveillance server, built from this checkout, served

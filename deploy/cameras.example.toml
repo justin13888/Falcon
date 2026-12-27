@@ -183,7 +183,7 @@ trigger_cooldown = "30s"
 # min_area = 0.01       # optional; smallest box counted, fraction of the frame
 # loitering_seconds = 5 # optional; time in the zone before an object counts
 #
-# Privacy masks (adr/0038): blanked in every analysis frame before motion
+# Privacy masks (adr/0047): blanked in every analysis frame before motion
 # and inference; recorded footage is not masked.
 # [[cameras.front_door.masks]]
 # name = "neighbour"

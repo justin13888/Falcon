@@ -69,10 +69,10 @@ toml = "none"
 typos = false
 deps = "none"
 
-# The next two generate nothing committed. They are here, not under
-# `repo.command`, because their tasks reinstall node_modules: a freshness
-# command runs alone, while a `repo.command` would race js.install and
-# js.test over the same directory.
+# The next three generate nothing committed. They are here, not under
+# `repo.command`, because the first two reinstall node_modules and the third
+# reads it: a freshness command runs alone, while a `repo.command` would race
+# js.install and js.test over the same directory.
 
 # ui job: svelte-check.
 [[repo.freshness]]
@@ -84,7 +84,10 @@ command = ["mise", "run", "ui:check"]
 name = "site-build"
 command = ["mise", "run", "site:build"]
 
-# ui job: the committed production bundle must match a rebuild.
+# ui job: the web app's production build succeeds. Its output, `dist/`, is not
+# committed (adr/0022), so no diff is expected of it. Freshness commands run
+# last, so this does not supply the bundle that the `embed-ui` builds in
+# `rust.powerset` and `repo.command.all-features` need.
 [[repo.freshness]]
 name = "ui-dist"
 command = ["npm", "--prefix", "falcon-server/ui", "run", "build"]
