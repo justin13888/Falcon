@@ -894,6 +894,97 @@ mod tests {
         assert_eq!(index.len(), 1, "its fragments wait with it");
     }
 
+    /// Issue #148: a server beside others is killed as it opens a chunk,
+    /// just before the chunk's row is committed or just after. Its machine
+    /// settles the chunk as soon as it is back, and no other server does.
+    #[tokio::test]
+    #[allow(clippy::panic, reason = "the writer dies at this exact step")]
+    async fn a_writer_killed_opening_a_chunk_leaves_nothing_once_its_server_is_back() {
+        use falcon_core::ReplicaId;
+        use falcon_db::MockChunkRepo;
+
+        for committed in [false, true] {
+            let spool = tempfile::tempdir().unwrap();
+            let mut f = Fixture::with_spool(Spool::dir(spool.path())).await;
+            let replica = |f: &Fixture| f.chunks.clone().with_writer(Some(ReplicaId::new()));
+
+            // It dies in the call that commits the row; whether the row was
+            // committed by then is up to the test.
+            let row = Arc::new(std::sync::Mutex::new(None));
+            let mut dies = MockChunkRepo::new();
+            let asked = row.clone();
+            dies.expect_open().returning(move |chunk| {
+                *asked.lock().unwrap() = Some(chunk.clone());
+                panic!("killed");
+            });
+            let writer = crate::chunking::ChunkWriter::new(
+                f.camera_id,
+                "c".into(),
+                std::time::Duration::from_secs(60),
+                Arc::new(f.media.clone()),
+                Arc::new(dies),
+            );
+            let (recording, second) = (f.recording_id, std::time::Duration::from_secs(1));
+            let killed = tokio::spawn(async move {
+                let body = Bytes::from_static(b"fragment");
+                writer
+                    .append(recording, 0, Timestamp::now(), second, body, false)
+                    .await
+            });
+            assert!(killed.await.unwrap_err().is_panic());
+            let row = row.lock().unwrap().take().unwrap();
+            if committed {
+                replica(&f).open(&row).await.unwrap();
+            }
+
+            // Another server cannot know that nothing was written.
+            let elsewhere = ChunkStore::new(f.backend.clone(), Spool::memory());
+            let survivor = replica(&f);
+            recover_open_chunks(&elsewhere, &survivor, &f.segments)
+                .await
+                .unwrap();
+            retry_unowned_chunks(&elsewhere, &survivor, &f.segments)
+                .await
+                .unwrap();
+            let open = survivor.list_open(10).await.unwrap();
+            assert_eq!(open.len(), usize::from(committed));
+
+            // Its machine is back, as a new replica over the same spool.
+            f.chunks = replica(&f);
+            f.recover().await;
+            let left = f.chunks.list_open(10).await.unwrap();
+            assert_eq!(left, [], "row committed: {committed}");
+            assert_eq!(f.media.spooled().await.unwrap(), []);
+        }
+    }
+
+    /// A server that lost its lease counts as gone and may still run: the
+    /// fragment it indexes after others looked at its empty chunk is kept.
+    #[tokio::test]
+    async fn a_gone_writers_empty_chunk_waits_for_a_late_fragment() {
+        use falcon_core::ReplicaId;
+
+        let mut f = Fixture::new().await;
+        let writes_as_new = |f: &Fixture| f.chunks.clone().with_writer(Some(ReplicaId::new()));
+        f.chunks = writes_as_new(&f);
+        let key = f.open("late").await;
+
+        let elsewhere = ChunkStore::new(f.backend.clone(), Spool::memory());
+        let survivor = writes_as_new(&f);
+        let nothing = RecoveryReport::default();
+        for report in [
+            recover_open_chunks(&elsewhere, &survivor, &f.segments).await,
+            retry_unowned_chunks(&elsewhere, &survivor, &f.segments).await,
+        ] {
+            assert_eq!(report.unwrap(), nothing);
+        }
+
+        f.write(&key, 0, 1, 64).await;
+        f.chunks = writes_as_new(&f);
+        assert_eq!(f.recover().await.sealed, 1);
+        assert_eq!(f.indexed(&key).await, [0]);
+    }
+
     /// The chunk of a replica that never came back goes in the end.
     #[tokio::test]
     async fn a_gone_writers_chunk_is_given_up_after_a_day() {
