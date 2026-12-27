@@ -31,7 +31,7 @@ consequences {
   "Motorcycles, two-line plates and other scripts are not read. `O` and `0` look alike on many plates and are the most common mistake, so whoever searches should treat them as one."
   "The models' publisher does not say what they were trained on. It may include the test photos, so a new camera may see worse numbers."
   "A plate can outlast its footage by up to a sweep interval, and stays in database backups for as long as those are kept. The column is not sealed: whoever can read the database can read it."
-  "With many cameras and constant traffic a quarter of a core does not reach every vehicle, and some pass unread. A look took 13 ms on a Ryzen 9 7900X."
+  "With many cameras and constant traffic a quarter of a core does not reach every vehicle, and some pass unread. A look took 13 ms on a 12-core desktop CPU."
   "The CPU budget benchmark (ADR 0011) runs with plates off, the default. The limit on their share is held by a property test."
 }
 alternatives {
