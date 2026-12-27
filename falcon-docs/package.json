@@ -29,5 +29,9 @@
     "@pkl-community/pkl": "0.30.2",
     "mdast-util-from-markdown": "2.1.0",
     "vitest": "5.1.1"
+  },
+  "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0"
   }
 }
