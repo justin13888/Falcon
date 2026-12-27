@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::pool::{Pool, on_pool};
 use crate::repositories::camera_lease::on_clock;
+use crate::repositories::recording::{EXTEND_FAILED, segment_end};
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::Segment;
@@ -27,7 +28,8 @@ pub struct SegmentWindow {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait SegmentRepo: Send + Sync + 'static {
-    /// Index a fragment. Its chunk's row must exist.
+    /// Index a fragment. Its chunk's row must exist. A recording that was
+    /// ended as failed meanwhile then ends no earlier than it (adr/0092).
     async fn insert(&self, segment: &Segment) -> Result<(), DbError>;
     async fn delete(&self, id: SegmentId) -> Result<(), DbError>;
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError>;
@@ -103,22 +105,31 @@ impl SqlxSegmentRepo {
 impl SegmentRepo for SqlxSegmentRepo {
     #[instrument(skip(self), fields(segment_id = %segment.id))]
     async fn insert(&self, segment: &Segment) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(INSERT)
-            .bind(segment.id.to_string())
-            .bind(segment.recording_id.to_string())
-            .bind(segment.camera_id.to_string())
-            .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
-            .bind(SqlTimestamp(segment.started_at))
-            .bind(segment.duration_seconds)
-            .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
-            .bind(&segment.storage_key)
-            .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
-            .bind(&segment.content_type)
-            .bind(segment.is_keyframe_aligned)
-            .execute(p)
-            .await
-            .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?
-            .rows_affected());
+        let ended_at = segment_end(segment.started_at, segment.duration_seconds);
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            sqlx::query(INSERT)
+                .bind(segment.id.to_string())
+                .bind(segment.recording_id.to_string())
+                .bind(segment.camera_id.to_string())
+                .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
+                .bind(SqlTimestamp(segment.started_at))
+                .bind(segment.duration_seconds)
+                .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
+                .bind(&segment.storage_key)
+                .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
+                .bind(&segment.content_type)
+                .bind(segment.is_keyframe_aligned)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?;
+            sqlx::query(EXTEND_FAILED)
+                .bind(segment.recording_id.to_string())
+                .bind(SqlTimestamp(ended_at))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        });
         Ok(())
     }
 
