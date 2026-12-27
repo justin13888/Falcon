@@ -122,7 +122,7 @@
   }}
   onblur={() => {
     // The browser's own question about the microphone takes the focus too.
-    if (!byPress || phase === "recording") interrupt();
+    if (!byPress || live) interrupt();
   }}
   onpagehide={() => talk.stop()}
 />
@@ -149,6 +149,7 @@
       onkeyup={keyup}
       onclick={click}
       onblur={() => {
+        // Without holding, the focus may go on to Discard.
         if (!byPress) interrupt();
       }}
       oncontextmenu={(event) => event.preventDefault()}
