@@ -15,7 +15,8 @@ decision {
   "At boot, and every minute, a server ends as `failed` each active recording nobody is writing: its own that no recorder claims, and those of a server that is not running. A server alone on its database takes every active recording for its own."
   "The recording ends where its last segment by sequence does, or at its start when it has none. A server settles the open chunks it can before it ends recordings, and ends them even where a chunk or a store could not be reconciled."
   "The statement that ends it judges its writer again, so a recording ended or taken up meanwhile is left as it is."
-  "A segment indexed after that moves the end along, in the transaction that indexes it. Settling a chunk later sets the end of its failed recording to that of the last segment left, and leaves it when none is."
+  "A segment indexed after that moves the end along, in the transaction that indexes it."
+  "Dropping the segments of a chunk whose bytes were lost moves back the end of a recording that ended with one of them, in the same transaction: to the end of the last segment left, but not before that chunk began, and not at all when none is left."
   "What a writer says of its own recording stands: one that was taken for gone and ends its recording itself replaces both the end and the status."
   "A row with no writer, on a database servers share, is of a version before this one. It is ended only by the server that holds the camera's lease, or by any while nobody holds it."
 }
@@ -26,12 +27,23 @@ consequences {
   "Servers of the version before may run beside this one during a rolling upgrade. Theirs hold the lease of every camera they record, so their recordings are left alone. One they left behind waits until a server of this version records the camera."
   "A recording whose ending could not be written, because the database was out of reach, ends as `failed` though its footage is whole."
   "Indexing a segment takes a transaction of two statements instead of one statement."
+  "A failed recording can end after the last segment it has, by what retention deleted or a crash lost of it: that was still recorded."
 }
 alternatives {
   new {
     option = "Wait for the chunk of a gone writer to be settled before ending its recording"
     rejectedBecause =
       "That chunk may wait a day for its spool (record 75), and the recording would read `active` all that time."
+  }
+  new {
+    option = "Correct the end once the chunk is sealed or deleted"
+    rejectedBecause =
+      "No later pass visits a settled chunk, so a crash or a database error in between would leave the end wrong for good."
+  }
+  new {
+    option = "Always end with the last segment left"
+    rejectedBecause =
+      "Retention may have deleted hours of later footage by the time a lost chunk is given up, and the end would move back over all of it."
   }
   new {
     option = "Judge a recording by the age of its last segment"

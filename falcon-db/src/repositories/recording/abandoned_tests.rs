@@ -22,7 +22,6 @@ contract_tests!(
     a_late_segment_moves_the_end_and_the_writers_word_stands,
     a_segment_being_added_is_waited_for,
     a_segment_added_during_the_ending_moves_the_end,
-    the_end_is_settled_by_what_recovery_kept,
     dropping_lost_segments_moves_the_end_with_them,
     footage_deleted_since_was_still_recorded,
     lost_segments_stay_until_the_end_can_follow,
@@ -365,40 +364,6 @@ async fn a_segment_added_during_the_ending_moves_the_end(pool: Pool) {
         adding.await.unwrap();
     });
     assert_eq!(rig.state(recording).await, failed_at(rig.end_of(0)));
-}
-
-async fn the_end_is_settled_by_what_recovery_kept(pool: Pool) {
-    let rig = Rig::new(pool);
-    let camera = rig.camera().await;
-    let gone = Some(ReplicaId::new());
-    let recording = rig.recording(camera, gone).await;
-    let going = rig.recording(camera, gone).await;
-    for sequence in 0..3 {
-        rig.write(camera, recording, sequence).await;
-        rig.write(camera, going, sequence).await;
-    }
-    let me = rig.server(Some(rig.running().await));
-    assert!(me.fail_abandoned(recording).await.unwrap());
-    let key = recording.to_string();
-
-    rig.segments.delete_for_chunk_from(&key, 10).await.unwrap();
-    me.settle_end(recording).await.unwrap();
-    assert_eq!(rig.state(recording).await, failed_at(rig.end_of(0)));
-    // The rest is gone too, though it was recorded.
-    rig.segments.delete_for_chunk_from(&key, 0).await.unwrap();
-    me.settle_end(recording).await.unwrap();
-    assert_eq!(rig.state(recording).await, failed_at(rig.end_of(0)));
-
-    // Neither an active recording nor one its writer ended is touched.
-    me.settle_end(going).await.unwrap();
-    assert_eq!(rig.state(going).await, ACTIVE);
-    let end = rig.end_of(9);
-    me.end(going, end, RecordingStatus::Completed)
-        .await
-        .unwrap();
-    me.settle_end(going).await.unwrap();
-    let completed = (RecordingStatus::Completed, Some(end));
-    assert_eq!(rig.state(going).await, completed);
 }
 
 /// The end is right the moment the lost segments are gone: nothing is left

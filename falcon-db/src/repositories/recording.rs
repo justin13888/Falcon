@@ -60,10 +60,6 @@ pub trait RecordingRepo: Send + Sync + 'static {
     /// it has none. Returns `false`, changing nothing, when
     /// [`list_abandoned`](Self::list_abandoned) would not list it any more.
     async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError>;
-    /// Set the end of `id`, if it failed, to that of the last segment it has
-    /// left, once recovery settled a chunk of it. One with no segment left
-    /// keeps its end: footage that is gone was still recorded.
-    async fn settle_end(&self, id: RecordingId) -> Result<(), DbError>;
 }
 
 /// The condition an active recording meets when no other running server may
@@ -89,32 +85,33 @@ macro_rules! abandoned {
     };
 }
 
-/// Within `$tx`, which holds the row's lock, move `$id`'s end to that of its
-/// last segment, if it has one. Its own statement, so it sees every segment
-/// that was committed before the lock was granted.
-macro_rules! end_at_last_segment {
+/// When the last segment `$id` has ends, if it has one. Asked within `$tx`
+/// once that holds the recording's row, in a statement of its own, so it
+/// sees every segment that was committed before the lock was granted.
+macro_rules! last_segment_end {
     ($tx:expr, $id:expr) => {
-        let last = sqlx::query(
+        match sqlx::query(
             "SELECT started_at, duration_seconds FROM segments \
              WHERE recording_id = $1 ORDER BY sequence DESC LIMIT 1",
         )
         .bind($id)
         .fetch_optional(&mut *$tx)
-        .await?;
-        if let Some(last) = last {
-            let started_at = last.column::<SqlTimestamp>("started_at")?.0;
-            let ended_at = segment_end(started_at, last.column("duration_seconds")?);
-            sqlx::query(
-                "UPDATE recordings SET ended_at = \
-                 CASE WHEN started_at < $1 THEN $1 ELSE started_at END WHERE id = $2",
-            )
-            .bind(SqlTimestamp(ended_at))
-            .bind($id)
-            .execute(&mut *$tx)
-            .await?;
+        .await?
+        {
+            Some(last) => Some($crate::repositories::recording::segment_end(
+                last.column::<SqlTimestamp>("started_at")?.0,
+                last.column("duration_seconds")?,
+            )),
+            None => None,
         }
     };
 }
+pub(super) use last_segment_end;
+
+/// Set the end of recording `$1` to `$2`, or to its start where that is
+/// later.
+pub(super) const SET_END: &str = "UPDATE recordings SET ended_at = \
+     CASE WHEN started_at < $2 THEN $2 ELSE started_at END WHERE id = $1";
 
 /// Move the end of a recording that failed to `$2` where it is earlier: a
 /// segment of it was indexed after another server took its writer for gone
@@ -301,38 +298,19 @@ impl RecordingRepo for SqlxRecordingRepo {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-            if ended > 0 {
-                end_at_last_segment!(tx, &id);
+            if ended > 0
+                && let Some(ended_at) = last_segment_end!(tx, &id)
+            {
+                sqlx::query(SET_END)
+                    .bind(&id)
+                    .bind(SqlTimestamp(ended_at))
+                    .execute(&mut *tx)
+                    .await?;
             }
             tx.commit().await?;
             ended
         });
         Ok(ended > 0)
-    }
-
-    #[instrument(skip(self), fields(recording_id = %id))]
-    async fn settle_end(&self, id: RecordingId) -> Result<(), DbError> {
-        let id = id.to_string();
-        on_clock!(self.pool, |p| {
-            let mut tx = p.begin().await?;
-            // Changes nothing, but takes the locks of `fail_abandoned`.
-            let failed = sqlx::query(concat!(
-                "WITH mine AS MATERIALIZED (SELECT id FROM recordings \
-                 WHERE id = $1 AND status = 'failed'",
-                for_update!(),
-                ") UPDATE recordings SET ended_at = ended_at \
-                 WHERE id IN (SELECT id FROM mine) AND status = 'failed'"
-            ))
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if failed > 0 {
-                end_at_last_segment!(tx, &id);
-            }
-            tx.commit().await?;
-        });
-        Ok(())
     }
 }
 

@@ -30,7 +30,7 @@
 
 mod recordings;
 
-use falcon_db::{ChunkRepo, ChunkWriter, OpenChunk, RecordingRepo, SegmentRepo};
+use falcon_db::{ChunkRepo, ChunkWriter, OpenChunk, SegmentRepo};
 use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
@@ -80,12 +80,11 @@ pub async fn recover_open_chunks(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
-    recordings: &dyn RecordingRepo,
 ) -> Result<RecoveryReport, RecordError> {
     // Checked here too, for the spool entries: a database restored from a
     // backup does not name the chunks opened since.
     media.identities().verify_for_recovery().await?;
-    let mut report = reconcile_unowned(media, chunks, segments, recordings).await?;
+    let mut report = reconcile_unowned(media, chunks, segments).await?;
 
     let open: std::collections::HashSet<String> = chunks
         .list_open(u32::MAX)
@@ -132,9 +131,8 @@ pub async fn retry_unowned_chunks(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
-    recordings: &dyn RecordingRepo,
 ) -> Result<RecoveryReport, RecordError> {
-    let report = reconcile_unowned(media, chunks, segments, recordings).await?;
+    let report = reconcile_unowned(media, chunks, segments).await?;
     if report != RecoveryReport::default() {
         info!(
             sealed = report.sealed,
@@ -153,7 +151,6 @@ async fn reconcile_unowned(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
-    recordings: &dyn RecordingRepo,
 ) -> Result<RecoveryReport, RecordError> {
     let mut report = RecoveryReport::default();
     let mut skipped = std::collections::HashSet::new();
@@ -180,15 +177,7 @@ async fn reconcile_unowned(
                 verified = true;
             }
             match recover_one(media, chunks, segments, &open, &mut report).await {
-                Ok(Settled::Done) => {
-                    // One already ended as failed may have lost segments
-                    // since; one still active is ended after this pass.
-                    let recording = open.chunk.recording_id;
-                    if let Err(e) = recordings.settle_end(recording).await {
-                        warn!(recording_id = %recording, error = %e,
-                            "could not correct the end of a recording that failed");
-                    }
-                }
+                Ok(Settled::Done) => {}
                 Ok(Settled::Awaited) => {
                     skipped.insert(key);
                 }
@@ -314,7 +303,6 @@ mod tests {
         backend: Arc<dyn Storage>,
         chunks: SqlxChunkRepo,
         segments: SqlxSegmentRepo,
-        recordings: SqlxRecordingRepo,
         camera_id: CameraId,
         recording_id: RecordingId,
     }
@@ -339,7 +327,6 @@ mod tests {
                 backend,
                 chunks: SqlxChunkRepo::new(pool.clone()),
                 segments: SqlxSegmentRepo::new(pool.clone()),
-                recordings: SqlxRecordingRepo::new(pool.clone()),
                 pool,
                 camera_id,
                 recording_id,
@@ -360,7 +347,7 @@ mod tests {
         }
 
         async fn recover(&self) -> RecoveryReport {
-            recover_open_chunks(&self.media, &self.chunks, &self.segments, &self.recordings)
+            recover_open_chunks(&self.media, &self.chunks, &self.segments)
                 .await
                 .unwrap()
         }
@@ -841,7 +828,7 @@ mod tests {
         outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
         writer.seal().await.unwrap_err();
         assert!(!media.is_claimed(key.as_str()), "a failed seal releases");
-        let still_down = retry_unowned_chunks(&f.media, &f.chunks, &f.segments, &f.recordings)
+        let still_down = retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
             .await
             .unwrap();
         assert_eq!(still_down, RecoveryReport::default());
@@ -854,7 +841,7 @@ mod tests {
         outage
             .down
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let report = retry_unowned_chunks(&f.media, &f.chunks, &f.segments, &f.recordings)
+        let report = retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
             .await
             .unwrap();
         assert_eq!(
@@ -905,7 +892,7 @@ mod tests {
         f.chunks = as_me;
 
         assert_eq!(f.recover().await, RecoveryReport::default());
-        let retried = retry_unowned_chunks(&f.media, &f.chunks, &f.segments, &f.recordings).await;
+        let retried = retry_unowned_chunks(&f.media, &f.chunks, &f.segments).await;
         assert_eq!(retried.unwrap(), RecoveryReport::default());
 
         leases.leave(peer).await.unwrap();
@@ -967,10 +954,10 @@ mod tests {
             // Another server cannot know that nothing was written.
             let elsewhere = ChunkStore::new(f.backend.clone(), Spool::memory());
             let survivor = replica(&f);
-            recover_open_chunks(&elsewhere, &survivor, &f.segments, &f.recordings)
+            recover_open_chunks(&elsewhere, &survivor, &f.segments)
                 .await
                 .unwrap();
-            retry_unowned_chunks(&elsewhere, &survivor, &f.segments, &f.recordings)
+            retry_unowned_chunks(&elsewhere, &survivor, &f.segments)
                 .await
                 .unwrap();
             let open = survivor.list_open(10).await.unwrap();
@@ -1032,8 +1019,8 @@ mod tests {
         let survivor = writes_as_new(&f);
         let nothing = RecoveryReport::default();
         for report in [
-            recover_open_chunks(&elsewhere, &survivor, &f.segments, &f.recordings).await,
-            retry_unowned_chunks(&elsewhere, &survivor, &f.segments, &f.recordings).await,
+            recover_open_chunks(&elsewhere, &survivor, &f.segments).await,
+            retry_unowned_chunks(&elsewhere, &survivor, &f.segments).await,
         ] {
             assert_eq!(report.unwrap(), nothing);
         }
@@ -1082,10 +1069,10 @@ mod tests {
         let identities = falcon_storage::StoreIdentities::new(vec![store.clone()]);
         f.media = f.media.clone().with_identities(identities);
 
-        recover_open_chunks(&f.media, &f.chunks, &f.segments, &f.recordings)
+        recover_open_chunks(&f.media, &f.chunks, &f.segments)
             .await
             .unwrap_err();
-        retry_unowned_chunks(&f.media, &f.chunks, &f.segments, &f.recordings)
+        retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
             .await
             .unwrap_err();
         let index = f.segments.list_for_chunk(lost.as_str()).await.unwrap();

@@ -10,14 +10,17 @@ use crate::error::RecordError;
 /// own that no recorder claims ([`ChunkStore::claim_recording`]), and those
 /// of servers that are gone. Each ends where its last segment does, or at
 /// its start when it has none, so this runs after the chunks were
-/// reconciled, which drops the segments whose bytes were lost; one settled
-/// later corrects the end itself. Returns how many were ended.
+/// reconciled, which drops the segments whose bytes were lost; dropping one
+/// later corrects the end itself ([`SegmentRepo::delete_for_chunk_from`]).
+/// Returns how many were ended.
 ///
 /// A recording that cannot be ended is logged and left for the next pass.
 ///
 /// # Errors
 ///
 /// When the database cannot list them.
+///
+/// [`SegmentRepo::delete_for_chunk_from`]: falcon_db::SegmentRepo::delete_for_chunk_from
 #[instrument(skip_all)]
 pub async fn fail_abandoned_recordings(
     media: &ChunkStore,

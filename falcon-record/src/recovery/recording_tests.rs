@@ -191,7 +191,7 @@ impl Machine {
 
     /// What a server does as it boots.
     async fn boot(&self, media: &ChunkStore) {
-        recover_open_chunks(media, &self.chunks, &self.segments, &self.recordings)
+        recover_open_chunks(media, &self.chunks, &self.segments)
             .await
             .unwrap();
         fail_abandoned_recordings(media, &self.recordings)
@@ -201,7 +201,7 @@ impl Machine {
 
     /// What a running server does every minute.
     async fn sweep(&self, media: &ChunkStore) {
-        retry_unowned_chunks(media, &self.chunks, &self.segments, &self.recordings)
+        retry_unowned_chunks(media, &self.chunks, &self.segments)
             .await
             .unwrap();
         fail_abandoned_recordings(media, &self.recordings)
@@ -316,9 +316,6 @@ impl RecordingRepo for SweptAtOnce {
     }
     async fn fail_abandoned(&self, id: RecordingId) -> Result<bool, DbError> {
         self.inner.fail_abandoned(id).await
-    }
-    async fn settle_end(&self, id: RecordingId) -> Result<(), DbError> {
-        self.inner.settle_end(id).await
     }
 }
 
@@ -488,7 +485,7 @@ async fn a_recording_is_ended_though_its_store_is_not_verified() {
     let identities = falcon_storage::StoreIdentities::new(vec![store]);
     let media = ChunkStore::clone(&machine.process()).with_identities(identities);
     let (chunks, segments) = (&machine.chunks, &machine.segments);
-    recover_open_chunks(&media, chunks, segments, &machine.recordings)
+    recover_open_chunks(&media, chunks, segments)
         .await
         .unwrap_err();
     let ended = fail_abandoned_recordings(&media, &machine.recordings).await;

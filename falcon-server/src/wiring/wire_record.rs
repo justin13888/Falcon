@@ -21,12 +21,8 @@ use crate::cluster::Cluster;
 pub(super) async fn recover(media: &ChunkStore, repos: &Repositories) {
     // Chunks first (adr/0036): a recording ends where the last segment left
     // of it does (adr/0092).
-    let chunks = falcon_record::recover_open_chunks(
-        media,
-        repos.chunks.as_ref(),
-        repos.segments.as_ref(),
-        repos.recordings.as_ref(),
-    );
+    let chunks =
+        falcon_record::recover_open_chunks(media, repos.chunks.as_ref(), repos.segments.as_ref());
     if let Err(e) = chunks.await {
         error!(error = %e, "chunk recovery failed; the chunk sweep retries it");
     }
@@ -215,12 +211,12 @@ pub(super) fn spawn_chunk_sweeper(
 /// recorder is making (adr/0092). What fails is logged and retried by the
 /// next pass.
 async fn sweep_unowned(media: &ChunkStore, repos: &Repositories) {
-    let recordings = repos.recordings.as_ref();
     let (chunks, segments) = (repos.chunks.as_ref(), repos.segments.as_ref());
-    if let Err(e) = falcon_record::retry_unowned_chunks(media, chunks, segments, recordings).await {
+    if let Err(e) = falcon_record::retry_unowned_chunks(media, chunks, segments).await {
         warn!(error = %e, "chunk sweep failed; retrying next interval");
     }
-    if let Err(e) = falcon_record::fail_abandoned_recordings(media, recordings).await {
+    if let Err(e) = falcon_record::fail_abandoned_recordings(media, repos.recordings.as_ref()).await
+    {
         warn!(error = %e, "recording sweep failed; retrying next interval");
     }
 }
