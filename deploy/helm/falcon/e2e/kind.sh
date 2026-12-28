@@ -110,17 +110,18 @@ jsonpath_is() { [[ $(k -n "$1" get "$2" -o jsonpath="{$3}") == "$4" ]]; }
 
 # --- single node ---------------------------------------------------------------
 ns=falcon-single
-svc=http://single-falcon
+svc=http://falcon
 step "single node: install"
+# Named as the docs name it: Kubernetes then has FALCON_* variables of its own.
 k create namespace "$ns"
 k -n "$ns" create secret generic falcon-key --from-literal=master-key="$(openssl rand -base64 32)"
-helm --kube-context "$ctx" install single "$chart" -n "$ns" \
+helm --kube-context "$ctx" install falcon "$chart" -n "$ns" \
   -f "$here/single.yaml" --set masterKey.existingSecret=falcon-key "${image_args[@]}"
 curl_pod "$ns"
 
 step "single node: Recreate on a bound volume"
-jsonpath_is "$ns" deploy/single-falcon .spec.strategy.type Recreate || die "strategy is not Recreate"
-jsonpath_is "$ns" pvc/single-falcon-data .status.phase Bound || die "the data claim is not bound"
+jsonpath_is "$ns" deploy/falcon .spec.strategy.type Recreate || die "strategy is not Recreate"
+jsonpath_is "$ns" pvc/falcon-data .status.phase Bound || die "the data claim is not bound"
 
 step "single node: probes on the ops port, /metrics only there"
 for probe in livez startupz readyz; do
@@ -129,7 +130,7 @@ done
 [[ $(code "$ns" "$svc:3000/metrics") == 404 ]] || die "/metrics answers on the main port"
 
 step "single node: a camera imported into the running pod records"
-k -n "$ns" exec -i deploy/single-falcon -- falcon config import /dev/stdin <<'TOML'
+k -n "$ns" exec -i deploy/falcon -- falcon config import /dev/stdin <<'TOML'
 [cameras.e2e]
 id = "0192f7b8-7c80-7000-8000-0000000000e2"
 name = "e2e"
@@ -142,11 +143,11 @@ eventually "no frames recorded" recording "$ns" "$svc:9464/metrics"
 get "$ns" "$svc:9464/readyz" | grep -q '"cameras":"ok"' || die "/readyz does not report the camera ok"
 
 step "single node: an account, then the pod is replaced"
-printf 'e2e-password-1\n' | k -n "$ns" exec -i deploy/single-falcon -- falcon admin create e2e --role admin
+printf 'e2e-password-1\n' | k -n "$ns" exec -i deploy/falcon -- falcon admin create e2e --role admin
 get "$ns" "$svc:3000/api/setup" | grep -q '"required":false' || die "setup still required after admin create"
-old="$(k -n "$ns" get pod -l app.kubernetes.io/instance=single -o jsonpath='{.items[0].metadata.name}')"
+old="$(k -n "$ns" get pod -l app.kubernetes.io/instance=falcon -o jsonpath='{.items[0].metadata.name}')"
 k -n "$ns" delete pod "$old" --wait=true
-k -n "$ns" rollout status deploy/single-falcon --timeout=5m
+k -n "$ns" rollout status deploy/falcon --timeout=5m
 eventually "the replacement is not ready" get "$ns" "$svc:9464/readyz"
 get "$ns" "$svc:3000/api/setup" | grep -q '"required":false' ||
   die "the account did not survive the pod: the database is not on the volume"
