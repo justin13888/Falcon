@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 93
+id = 99
 title = "The admin CLI presents a client certificate and trusts a private CA"
 status = "accepted"
 date = "2026-12-27"

@@ -1,5 +1,5 @@
 //! The certificates a command uses to reach a server behind an edge that
-//! asks for one, or that has a certificate of a private CA (adr/0093).
+//! asks for one, or that has a certificate of a private CA (adr/0099).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
