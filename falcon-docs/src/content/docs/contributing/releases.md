@@ -18,3 +18,16 @@ status: draft
 The server, web app, command line and chart share one version. Falcon stays
 at 0.x until 1.0, and a breaking change raises the minor version. Release
 candidates (`vX.Y.Z-rc.N`) do not move `latest`.
+
+## Release candidates
+
+A version with a suffix, such as `0.1.0-rc.1`, stays a candidate: each release
+pull request then raises the last number. To publish the release itself, set
+`version` in the root `Cargo.toml` to `0.1.0` in a pull request of its own, then
+merge the release pull request that follows.
+
+Helm passes over candidates unless one is named:
+
+```bash
+helm install falcon oci://ghcr.io/justin13888/charts/falcon --version 0.1.0-rc.1
+```
