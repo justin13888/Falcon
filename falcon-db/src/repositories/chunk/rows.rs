@@ -7,7 +7,7 @@ use super::{CameraWrites, TierUsage};
 use crate::error::DbError;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
-use crate::types::{Chunk, ChunkState, ChunkTier};
+use crate::types::{Chunk, ChunkState, ChunkTier, DeletionReason, FootageDeletion};
 
 fn parse_uuid(row: &impl DbRow, column: &str) -> Result<Uuid, DbError> {
     let text: String = row.column(column)?;
@@ -53,6 +53,26 @@ pub(super) fn row_to_writes(row: &impl DbRow) -> Result<CameraWrites, DbError> {
         bytes: count("bytes")?,
         started_at: row.column::<SqlTimestamp>("started_at")?.0,
         ended_at: row.column::<SqlTimestamp>("ended_at")?.0,
+    })
+}
+
+pub(super) fn row_to_deletion(row: &impl DbRow) -> Result<FootageDeletion, DbError> {
+    let reason: String = row.column("reason")?;
+    let count = |column| -> Result<u64, DbError> {
+        let value: i64 = row.column(column)?;
+        Ok(u64::try_from(value).unwrap_or(0))
+    };
+    Ok(FootageDeletion {
+        camera_id: CameraId::from_uuid(parse_uuid(row, "camera_id")?),
+        reason: DeletionReason::parse(&reason).ok_or_else(|| DbError::InvalidRow {
+            entity: "footage deletion",
+            source: format!("invalid reason {reason:?}").into(),
+        })?,
+        started_at: row.column::<SqlTimestamp>("started_at")?.0,
+        ended_at: row.column::<SqlTimestamp>("ended_at")?.0,
+        chunks: count("chunks")?,
+        size_bytes: count("size_bytes")?,
+        deleted_at: row.column::<SqlTimestamp>("deleted_at")?.0,
     })
 }
 

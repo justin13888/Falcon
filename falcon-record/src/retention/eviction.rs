@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use falcon_core::{CameraId, Event, EventBus, EventPayload, RecordingSettings};
-use falcon_db::{Chunk, ChunkTier};
+use falcon_db::{Chunk, ChunkTier, DeletionReason};
 use falcon_storage::DiskPressure;
 use jiff::Timestamp;
 use metrics::gauge;
@@ -248,7 +248,7 @@ impl RetentionSweeper {
                     promoted = true;
                     continue;
                 }
-                match self.delete_logged(&chunk).await {
+                match self.delete_logged(&chunk, DeletionReason::Evicted).await {
                     Deletion::Deleted => gone.add(kind, &chunk),
                     // Held since it was listed, and not listed again.
                     Deletion::Held => {}

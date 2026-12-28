@@ -200,6 +200,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         // Test notifications go through the running engine (adr/0072).
         alerts,
         camera_stats,
+        copies: falcon_api::Copies::default(),
         stills,
         snapshots,
         descriptions,

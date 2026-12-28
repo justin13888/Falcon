@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use falcon_core::{CameraId, RecordingSettings};
-use falcon_db::{Chunk, ChunkTier};
+use falcon_db::{Chunk, ChunkTier, DeletionReason};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 
@@ -88,7 +88,9 @@ impl RetentionSweeper {
             self.chunks.set_tier(&chunk.storage_key, tier).await?;
             report.tiered += 1;
             counter!("falcon_retention_tiered_total", "tier" => tier.as_str()).increment(1);
-            if tier == ChunkTier::Discard && self.delete_logged(&chunk).await == Deletion::Deleted {
+            if tier == ChunkTier::Discard
+                && self.delete_logged(&chunk, DeletionReason::Discarded).await == Deletion::Deleted
+            {
                 counter!("falcon_retention_deleted_total").increment(1);
                 report.deleted += 1;
             }
@@ -107,6 +109,10 @@ impl RetentionSweeper {
                 .list_sealed_in_tier(camera_id, tier, before(now, age), *budget)
                 .await?;
             spend(budget, expired.len());
+            let reason = match tier {
+                ChunkTier::Discard => DeletionReason::Discarded,
+                _ => DeletionReason::Expired,
+            };
             for chunk in expired {
                 // An event reported since the chunk was tiered keeps it as
                 // event footage instead (adr/0066).
@@ -117,7 +123,7 @@ impl RetentionSweeper {
                     report.promoted += 1;
                     continue;
                 }
-                if self.delete_logged(&chunk).await == Deletion::Deleted {
+                if self.delete_logged(&chunk, reason).await == Deletion::Deleted {
                     counter!("falcon_retention_deleted_total").increment(1);
                     report.deleted += 1;
                 }

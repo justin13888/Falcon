@@ -24,6 +24,7 @@ use url::Url;
 
 use crate::auth::Authn;
 use crate::camera_check::CameraChecker;
+use crate::copies::Copies;
 use crate::discovery::DiscoveryBackend;
 use crate::journal::JournalFeed;
 use crate::security::{BearerAuth, SessionCookie};
@@ -239,6 +240,8 @@ pub struct ApiContext {
     pub alerts: Arc<dyn AlertNotifier>,
     /// What each running camera is doing (adr/0067).
     pub camera_stats: CameraStats,
+    /// The downloads under way, each audited once (adr/0095).
+    pub copies: Copies,
     /// Reads the still frames analysis stored (adr/0065).
     pub stills: Arc<dyn StillStore>,
     /// Makes snapshots of the main streams of running cameras.

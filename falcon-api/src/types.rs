@@ -65,7 +65,7 @@ pub use settings::{
 };
 pub use stills::{PreviewTiles, Still, StillKind};
 pub use system::{
-    AnalysisRate, AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth,
-    DiscoveredCamera, FootageWarning, ForecastOutcome, HealthStatus, Latency, StorageDisk,
-    StorageForecast, StorageHealth,
+    AnalysisRate, AuditEntry, AuditedFootage, BuildIdentity, CameraFootage, CameraGaps,
+    CameraHealth, DeletionReason, DiscoveredCamera, FootageDeletion, FootageWarning,
+    ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast, StorageHealth,
 };

@@ -29,6 +29,7 @@ contract_tests!(
     usage_is_split_by_camera_and_tier_and_windowed_by_end,
     held_chunks_leave_every_deletion_feed,
     delete_cascades_to_the_fragment_index,
+    deletions_are_kept_by_hour_and_reason,
     footage_comes_back_whole_and_once,
     restoring_an_open_chunk_replaces_its_first_fragments,
     footage_is_not_restored_over_other_rows,
@@ -758,7 +759,7 @@ async fn delete_cascades_to_the_fragment_index(pool: Pool) {
         segments.list_for_chunk(&c.storage_key).await.unwrap().len(),
         2
     );
-    repo.delete(&c.storage_key).await.unwrap();
+    repo.delete(&c.storage_key, None).await.unwrap();
     assert!(repo.get(&c.storage_key).await.unwrap().is_none());
     assert!(
         segments
@@ -907,4 +908,49 @@ async fn footage_is_not_restored_over_other_rows(pool: Pool) {
         let recording = recordings.get(refused.recording.id).await.unwrap();
         assert_eq!(recording, None);
     }
+}
+
+/// An hour's deletions for one reason are one row, which outlives its
+/// camera's footage; a chunk with nothing in it is no footage lost.
+async fn deletions_are_kept_by_hour_and_reason(pool: Pool) {
+    let (pool, cam, rec) = setup(pool).await;
+    let repo = SqlxChunkRepo::new(pool);
+    let noon = Timestamp::from_second(1_800_000_000 / 3_600 * 3_600).unwrap();
+    let at = |minutes| noon + SignedDuration::from_mins(minutes);
+    let (expired, evicted) = (DeletionReason::Expired, DeletionReason::Evicted);
+    for (n, start, reason) in [
+        (1, 10, Some(expired)),
+        (2, 5, Some(expired)),
+        (3, 20, Some(evicted)),
+        (4, 30, None),
+        (5, 59, Some(expired)),
+        (6, 60, Some(expired)),
+    ] {
+        let chunk = chunk(cam, rec, n, at(start));
+        repo.open(&chunk).await.unwrap();
+        let key = &chunk.storage_key;
+        repo.seal(key, at(start + 1), 100, false).await.unwrap();
+        repo.delete(key, reason).await.unwrap();
+        // One already gone is not counted again.
+        repo.delete(key, reason).await.unwrap();
+    }
+    let within = async |from, to| -> Vec<_> {
+        let rows = repo.deletions(cam, at(from), at(to), 10, 0).await.unwrap();
+        rows.into_iter()
+            .map(|d| (d.reason, d.started_at, d.ended_at, d.chunks, d.size_bytes))
+            .collect()
+    };
+    let first = [
+        (evicted, at(20), at(21), 1, 100),
+        (expired, at(5), at(60), 3, 300),
+    ];
+    let next = (expired, at(60), at(61), 1, 100);
+    assert_eq!(within(0, 60).await, first);
+    assert_eq!(within(60, 120).await, [next]);
+    assert_eq!(within(0, 120).await.len(), 3);
+    assert_eq!(within(61, 120).await, []);
+    let paged = repo.deletions(cam, at(0), at(120), 1, 1).await.unwrap();
+    assert_eq!((paged.len(), paged[0].reason), (1, expired));
+    let other = repo.deletions(CameraId::new(), at(0), at(120), 10, 0);
+    assert!(other.await.unwrap().is_empty());
 }

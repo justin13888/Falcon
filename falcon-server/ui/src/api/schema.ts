@@ -1355,6 +1355,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cameras/{camera_id}/footage-deletions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists what was deleted of a camera's footage from `[from, to)`, and why: one entry for each hour of footage and reason, oldest first. Footage lost any other way, as with its disk, is not known here. */
+        get: operations["footage_deletions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/faces/sightings": {
         parameters: {
             query?: never;
@@ -2468,6 +2485,15 @@ export interface components {
             /** @description The scopes the device advertised (location, hardware, name). */
             scopes: string[];
         };
+        /** @description A camera's footage over `[from, to)`. */
+        AuditedFootage: {
+            /** Format: uuid */
+            camera_id: string;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+        };
         /** @description One administrative action, recorded when it committed. */
         AuditEntry: {
             /** Format: uuid */
@@ -2479,6 +2505,8 @@ export interface components {
             action: string;
             resource: string;
             resource_id?: string | null;
+            /** @description The footage it was of, for a copy that was made of some. */
+            footage?: components["schemas"]["AuditedFootage"] | null;
         };
         /** @description RTSP ingest tuning, for every camera. */
         IngestSettings: {
@@ -3683,6 +3711,39 @@ export interface components {
              *     analysed at all, or its footage is gone.
              */
             buckets: components["schemas"]["ActivityBucket"][];
+        };
+        /**
+         * @description Why footage was deleted: its mode does not keep it (`discarded`), its
+         *     days were over (`expired`), its camera was over its quota (`quota`), or
+         *     the store was filling up (`evicted`).
+         * @enum {string}
+         */
+        DeletionReason: "discarded" | "expired" | "quota" | "evicted";
+        /** @description What was deleted of one hour of a camera's footage for one reason. */
+        FootageDeletion: {
+            reason: components["schemas"]["DeletionReason"];
+            /**
+             * Format: date-time
+             * @description Start of the earliest footage deleted.
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description End of the latest. Some in between may have been kept.
+             */
+            to: string;
+            /**
+             * Format: uint64
+             * @description How many chunks, of about a minute each.
+             */
+            chunks: number;
+            /** Format: uint64 */
+            size_bytes: number;
+            /**
+             * Format: date-time
+             * @description When the last of it was deleted.
+             */
+            deleted_at: string;
         };
         /** @description A face kept because nobody was recognised by it. */
         UnassignedFace: {
@@ -6360,9 +6421,9 @@ export interface operations {
                 from: string;
                 /** @description End of the window, exclusive; after `from`. */
                 to: string;
-                /** @description Segments to return: 50 when absent, at most 500. */
+                /** @description Entries to return: 50 when absent, at most 500. */
                 limit?: number;
-                /** @description Segments to skip: 0 when absent. */
+                /** @description Entries to skip: 0 when absent. */
                 offset?: number;
             };
             header?: never;
@@ -18811,6 +18872,153 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivitySeries"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    footage_deletions: {
+        parameters: {
+            query: {
+                /** @description Start of the window, inclusive. */
+                from: string;
+                /** @description End of the window, exclusive; after `from`. */
+                to: string;
+                /** @description Entries to return: 50 when absent, at most 500. */
+                limit?: number;
+                /** @description Entries to skip: 0 when absent. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FootageDeletion"][];
                 };
             };
             /** @description Bad Request; Invalid request */

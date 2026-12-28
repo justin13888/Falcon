@@ -75,6 +75,13 @@ review item, or on a time range of a camera. It needs `operate`.
 Held footage counts towards the camera's quota. A camera with a hold cannot be
 deleted.
 
+## What was deleted, and why
+
+`GET /api/cameras/{id}/footage-deletions` lists what retention, quotas and a
+full disk deleted, by hour of footage: `discarded`, `expired`, `quota` or
+`evicted`. A gap that the timeline shows and this does not was never recorded,
+or was lost with a disk.
+
 ## Export
 
 | | Range | |
@@ -83,4 +90,6 @@ deleted.
 | Export job | 6 hours | queued; the file can be fetched for an hour, and is lost when its server restarts |
 | Timelapse | 6 hours | a job made from keyframes |
 
-Exports are MP4, cut at the nearest keyframes, with gaps closed up.
+Exports are MP4, cut at the nearest keyframes, with gaps closed up. The audit
+log (`GET /api/audit-log`) has who made or downloaded one, of which camera and
+range. Watching is not logged.
