@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use figment::providers::{Env, Format, Serialized, Toml};
+use figment::providers::{Env, Serialized};
 use figment::{Figment, Provider};
 use serde::{Deserialize, Serialize};
 use validator::{Validate, ValidationError, ValidationErrors};
@@ -35,6 +35,7 @@ mod recognition;
 mod search;
 mod server;
 mod settings;
+mod source;
 mod stale_keys;
 mod storage;
 mod zones;
@@ -97,18 +98,7 @@ impl FalconConfig {
     /// environment variables, then validate the result.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let defaults = Serialized::defaults(FalconConfig::default());
-        let file = match path {
-            // Verify the file exists with a friendly error instead of relying
-            // on figment's generic "missing file" diagnostic.
-            Some(path) if !path.exists() => {
-                return Err(ConfigError::Read {
-                    path: path.to_path_buf(),
-                    source: std::io::Error::from(std::io::ErrorKind::NotFound),
-                });
-            }
-            Some(path) => Some(Toml::file(path)),
-            None => None,
-        };
+        let file = path.map(source::toml_at).transpose()?;
         // `FALCON_CONFIG` (CLI config-file path) and `FALCON_MASTER_KEY` (the
         // default encryption key vault env var) share the config prefix but are
         // not config keys: without ignoring them here, `deny_unknown_fields`
