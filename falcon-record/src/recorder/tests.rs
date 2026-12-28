@@ -1,3 +1,4 @@
+mod clock;
 mod opening;
 
 use std::time::Duration;

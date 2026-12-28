@@ -395,6 +395,35 @@ async fn video_that_is_not_stored_is_a_recording_gap() {
     );
 }
 
+/// A clock set forward is no gap while footage is stored.
+#[tokio::test]
+async fn a_clock_set_forward_is_not_a_recording_gap() {
+    let rig = Rig::new();
+    rig.add(rig.rule(&[AlertTrigger::RecordingGap]));
+    rig.delivers(Some(0), Some(3));
+    assert_eq!(rig.after(0).await, []);
+    rig.clock.advance(SignedDuration::from_hours(1));
+    assert_eq!(rig.after(0).await, []);
+}
+
+/// A gap is told of 30 s after footage stops being stored, though the clock
+/// was set back an hour just before.
+#[tokio::test]
+async fn a_clock_set_back_does_not_hide_a_recording_gap() {
+    let rig = Rig::new();
+    rig.add(rig.rule(&[AlertTrigger::RecordingGap]));
+    rig.delivers(Some(0), Some(1));
+    assert_eq!(rig.after(0).await, []);
+    rig.clock.advance(SignedDuration::from_hours(-1));
+    for stored in [1, 6, 11, 16, 21, 26] {
+        rig.delivers(Some(0), Some(stored));
+        assert_eq!(rig.after(0).await, []);
+        rig.clock.advance(SignedDuration::from_secs(5));
+    }
+    rig.delivers(Some(0), Some(31));
+    assert_eq!(rig.after(0).await, [AlertTrigger::RecordingGap]);
+}
+
 /// A camera restarted by a settings change, on a new meter that has seen no
 /// footage, is in a gap 30 s after the restart and no sooner, whether or
 /// not a check fell before its first frame.
