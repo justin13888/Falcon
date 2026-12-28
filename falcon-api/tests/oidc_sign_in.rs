@@ -579,12 +579,14 @@ async fn an_answer_that_does_not_hold_is_refused() {
         json!({ "aud": [CLIENT, "another"] }),
         json!({ "aud": [CLIENT, "another"], "azp": "another" }),
         json!({ "azp": "another" }),
+        json!({ "azp": 7 }),
         json!({ "iss": "https://evil.example" }),
         json!({ "iss": null }),
         json!({ "exp": now - 60 }),
         json!({ "exp": null }),
         json!({ "iat": now + 60 }),
         json!({ "iat": null }),
+        json!({ "iat": "now" }),
         json!({ "nbf": now + 60 }),
         json!({ "sub": null }),
     ] {
@@ -606,6 +608,9 @@ async fn an_answer_that_does_not_hold_is_refused() {
     // An issuer that names several clients, and this one as who asked.
     let both = json!({ "sub": "7", "aud": [CLIENT, "another"], "azp": CLIENT });
     assert!(s.sign_in(both).await.session.is_some());
+    // Times may be fractions (RFC 7519, section 2).
+    let fraction = json!({ "sub": "7", "iat": 1_700_000_000.5 });
+    assert!(s.sign_in(fraction).await.session.is_some());
 }
 
 /// `iss` says whose answer it is (RFC 9207): with a key it has to be there,

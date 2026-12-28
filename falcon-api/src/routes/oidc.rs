@@ -316,7 +316,14 @@ mod tests {
 
     #[test]
     fn only_pages_of_the_app_are_returned_to() {
-        for page in ["/ui", "/ui/", "/ui/cameras/1?at=2", "/ui?x=1"] {
+        for page in [
+            "/ui",
+            "/ui/",
+            "/ui/cameras/1?at=2",
+            "/ui?x=1",
+            "/ui/cameras?from=/../..",
+            "/ui/cameras/../exports",
+        ] {
             assert_eq!(app_page(Some(page)), page);
         }
         for other in [
@@ -328,6 +335,12 @@ mod tests {
             "/ui\\..",
             "https://evil.example/ui",
             "/ui/a b",
+            "/ui/../api/me",
+            "/ui/%2e%2e/api/me",
+            "/ui/.%2E/api/me?x=1",
+            "/ui/cameras/../../api/me",
+            "/ui/..",
+            "/ui/..//evil.example",
             "/ui/\r\nSet-Cookie: a=b",
         ] {
             assert_eq!(app_page(Some(other)), APP, "{other:?}");
@@ -337,13 +350,17 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever is asked for, the browser stays on this server.
+        /// Whatever is asked for, the browser stays in the web app.
         #[test]
-        fn a_return_never_leaves_the_origin(raw in ".{0,40}", under in any::<bool>()) {
+        fn a_return_never_leaves_the_app(
+            raw in r"(/|/\.\.|/\.%2[eE]|\\|\?|#|\.|[a-z]|.){0,8}",
+            under in any::<bool>(),
+        ) {
             let raw = if under { format!("/ui{raw}") } else { raw };
             let base = url::Url::parse("https://nvr.example/api/auth/oidc/callback").unwrap();
             let to = base.join(app_page(Some(&raw))).unwrap();
             prop_assert_eq!(to.origin(), base.origin());
+            prop_assert!(to.path() == APP || to.path().starts_with("/ui/"), "{}", to);
         }
     }
 }

@@ -94,6 +94,57 @@ async fn a_token_without_an_audience_is_rejected() {
     assert_eq!(refused.reason, AuthFailureReason::MissingClaim);
 }
 
+/// A bearer token is checked for what makes it ours and in date. Of the
+/// claims only a sign-in reads, no form of theirs matters; `iat` may be a
+/// fraction as `exp` may (RFC 7519, section 2).
+#[tokio::test]
+async fn claims_a_bearer_token_is_not_checked_for_refuse_none() {
+    let issuer = MockIssuer::start().await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
+    for (name, value) in [
+        ("iat", serde_json::json!(1_700_000_000.5)),
+        ("iat", serde_json::json!("yesterday")),
+        ("nonce", serde_json::json!(7)),
+        ("azp", serde_json::json!(["falcon"])),
+    ] {
+        let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
+            .claim(name, value.clone())
+            .sign();
+        let verified = verifier.verify(&token).await;
+        assert!(verified.is_ok(), "{name}: {value}: {verified:?}");
+    }
+}
+
+/// An issuer may publish its documents behind a redirect.
+#[tokio::test]
+async fn what_the_issuer_publishes_may_be_behind_a_redirect() {
+    let moved = MockIssuer::start().await;
+    let server = MockServer::start().await;
+    let issuer = server.uri();
+    let discovery = "/.well-known/openid-configuration";
+    for (from, to) in [
+        (discovery, format!("{issuer}/moved")),
+        ("/keys", format!("{}/jwks.json", moved.issuer_url())),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(from))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", to))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/moved"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": issuer,
+            "jwks_uri": format!("{issuer}/keys"),
+        })))
+        .mount(&server)
+        .await;
+    let verifier = verifier_for(&issuer, "falcon");
+    let token = TokenBuilder::new(&issuer, "falcon").subject("eve").sign();
+    assert_eq!(verifier.verify(&token).await.unwrap().sub, "eve");
+}
+
 #[tokio::test]
 async fn wrong_issuer_is_rejected() {
     let issuer = MockIssuer::start().await;
