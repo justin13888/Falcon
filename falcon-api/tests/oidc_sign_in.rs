@@ -41,7 +41,7 @@ type Form = HashMap<String, String>;
 enum Client {
     /// `private_key_jwt`, PAR and DPoP, all required.
     Key,
-    /// `client_secret_basic`, and nothing of those.
+    /// A secret, and nothing of those unless the document says so.
     Secret,
 }
 
@@ -52,6 +52,8 @@ struct Wrong {
     claims: Map<String, Value>,
     token_type: Option<&'static str>,
     down: bool,
+    /// Sends every `POST` on to here.
+    redirect: Option<&'static str>,
 }
 
 struct Pending {
@@ -62,6 +64,9 @@ struct Pending {
 struct State {
     issuer: String,
     client: Client,
+    /// What the discovery document says in place of the usual; `null` is
+    /// left out.
+    document: Map<String, Value>,
     /// Assertions and proofs are good once.
     used: HashSet<String>,
     pushed: HashMap<String, Form>,
@@ -88,6 +93,11 @@ impl Respond for Endpoint {
         let mut state = self.0.lock();
         if state.wrong.down {
             return ResponseTemplate::new(503);
+        }
+        if let Some(to) = state.wrong.redirect
+            && request.method.as_str() == "POST"
+        {
+            return ResponseTemplate::new(307).insert_header("Location", to);
         }
         match (self.1)(&mut state, request) {
             Ok(answer) => answer,
@@ -160,11 +170,41 @@ impl State {
                 document[name] = value;
             }
         }
+        for (name, value) in &self.document {
+            document[name] = value.clone();
+        }
+        if let Value::Object(document) = &mut document {
+            document.retain(|_, value| !value.is_null());
+        }
         Ok(ResponseTemplate::new(200).set_body_json(document))
     }
 
+    fn says(&self, name: &str, value: &Value) -> bool {
+        self.document.get(name) == Some(value)
+    }
+
+    /// Whether authorization requests have to be pushed.
+    fn pushes(&self) -> bool {
+        self.client == Client::Key
+            || self.says("require_pushed_authorization_requests", &json!(true))
+    }
+
     fn authenticate(&mut self, request: &Request, form: &Form) -> Result<(), String> {
+        let sent = url::form_urlencoded::parse(&request.body).count();
+        need(sent == form.len(), "a parameter sent twice")?;
+        if self.says(
+            "token_endpoint_auth_methods_supported",
+            &json!(["client_secret_post"]),
+        ) {
+            let is = |name: &str, value: &str| form.get(name).is_some_and(|v| v == value);
+            need(!request.headers.contains_key("authorization"), "a header")?;
+            return need(
+                is("client_id", CLIENT) && is("client_secret", SECRET),
+                "wrong secret",
+            );
+        }
         if self.client == Client::Secret {
+            need(!form.contains_key("client_secret"), "a secret in the form")?;
             let encode =
                 |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
             let pair = STANDARD.encode(format!("{}:{}", encode(CLIENT), encode(SECRET)));
@@ -194,7 +234,10 @@ impl State {
         let form = form(request);
         self.authenticate(request, &form)?;
         self.accept(&form)?;
-        need(form.contains_key("dpop_jkt"), "no dpop_jkt")?;
+        need(
+            form.contains_key("dpop_jkt") == (self.client == Client::Key),
+            "dpop_jkt",
+        )?;
         let uri = self.next("urn:ietf:params:oauth:request_uri:r");
         self.pushed.insert(uri.clone(), form);
         Ok(ResponseTemplate::new(201)
@@ -294,6 +337,7 @@ impl Issuer {
         let state = Arc::new(Mutex::new(State {
             issuer: server.uri(),
             client,
+            document: Map::new(),
             used: HashSet::new(),
             pushed: HashMap::new(),
             codes: HashMap::new(),
@@ -327,6 +371,14 @@ impl Issuer {
         self.server.uri()
     }
 
+    /// Have the discovery document say `these` in place of the usual.
+    fn say(&self, these: Value) {
+        let Value::Object(these) = these else {
+            panic!("a document is an object")
+        };
+        self.state.lock().document = these;
+    }
+
     /// What somebody at the issuer's page does: `claims` is who they are.
     /// Returns the query the browser goes back with.
     fn approve(&self, authorize: &str, claims: Value) -> Vec<(String, String)> {
@@ -334,7 +386,7 @@ impl Issuer {
         assert_eq!(url.path(), "/authorize");
         let sent: Form = url.query_pairs().into_owned().collect();
         let mut state = self.state.lock();
-        let request = if state.client == Client::Key {
+        let request = if state.pushes() {
             let names: HashSet<&str> = sent.keys().map(String::as_str).collect();
             assert_eq!(names, HashSet::from(["client_id", "request_uri"]));
             state.pushed.remove(&sent["request_uri"]).unwrap()
@@ -384,6 +436,26 @@ fn credential(dir: &tempfile::TempDir, text: &str) -> Option<SecretSource> {
     Some(SecretSource::File { path })
 }
 
+/// Falcon as `client` of `issuer`, which it has not yet asked anything.
+fn client_of(issuer: &Issuer, client: Client) -> (OidcVerifier, OidcSignIn) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AuthConfig {
+        issuer: Some(Url::parse(&issuer.url()).unwrap()),
+        client_id: Some(CLIENT.to_owned()),
+        roles_claim: "groups".to_owned(),
+        clock_skew: Duration::from_secs(5),
+        ..AuthConfig::default()
+    };
+    match client {
+        Client::Key => config.client_key = credential(&dir, ED_PRIVATE_KEY_PEM),
+        Client::Secret => config.client_secret = credential(&dir, SECRET),
+    }
+    let verifier = OidcVerifier::from_config(&config).unwrap();
+    let origin = Url::parse("https://nvr.example").unwrap();
+    let sign_in = OidcSignIn::from_config(&config, &verifier, &origin).unwrap();
+    (verifier, sign_in.unwrap())
+}
+
 impl Server {
     async fn start(client: Client, settings: AuthSettings) -> Self {
         let issuer = Issuer::start(client).await;
@@ -392,24 +464,10 @@ impl Server {
     }
 
     async fn over(issuer: &Issuer, client: Client, settings: AuthSettings) -> Harness {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AuthConfig {
-            issuer: Some(Url::parse(&issuer.url()).unwrap()),
-            client_id: Some(CLIENT.to_owned()),
-            roles_claim: "groups".to_owned(),
-            clock_skew: Duration::from_secs(5),
-            ..AuthConfig::default()
-        };
-        match client {
-            Client::Key => config.client_key = credential(&dir, ED_PRIVATE_KEY_PEM),
-            Client::Secret => config.client_secret = credential(&dir, SECRET),
-        }
-        let verifier = OidcVerifier::from_config(&config).unwrap();
-        let origin = Url::parse("https://nvr.example").unwrap();
-        let sign_in = OidcSignIn::from_config(&config, &verifier, &origin).unwrap();
+        let (verifier, sign_in) = client_of(issuer, client);
         Harness::with(Options {
             oidc: Some(Arc::new(verifier)),
-            sign_in,
+            sign_in: Some(sign_in),
             settings,
             ..Options::default()
         })
@@ -511,6 +569,96 @@ async fn a_sign_in_ends_in_a_session_with_the_role_of_the_groups() {
         assert_eq!(s.issuer.state.lock().refused, Vec::<String>::new());
         s.h.client.assert_conformance();
     }
+}
+
+/// The other ways a client with a secret is asked to prove itself.
+#[tokio::test]
+async fn a_secret_goes_the_way_the_issuer_takes_it() {
+    let post = json!(["client_secret_post"]);
+    let both = json!(["client_secret_post", "client_secret_basic"]);
+    for (methods, pushed) in [
+        (post.clone(), false),
+        (post, true),
+        (both, false),
+        (Value::Null, true),
+    ] {
+        let s = Server::start(Client::Secret, AuthSettings::default()).await;
+        let mut says = json!({ "token_endpoint_auth_methods_supported": methods });
+        if pushed {
+            says["pushed_authorization_request_endpoint"] =
+                format!("{}/par", s.issuer.url()).into();
+            says["require_pushed_authorization_requests"] = true.into();
+        }
+        s.issuer.say(says);
+        let landed = s.sign_in(json!({ "sub": "7" })).await;
+        let refused = s.issuer.state.lock().refused.clone();
+        assert_eq!(refused, Vec::<String>::new(), "{methods} {pushed}");
+        assert!(landed.session.is_some(), "{methods} {pushed}");
+    }
+}
+
+/// A key asks for all of FAPI 2.0. An issuer that leaves a part out, or
+/// lists only other ways, is refused with the name of what is missing, and
+/// is sent nothing.
+#[tokio::test]
+async fn an_issuer_that_lacks_what_a_key_needs_is_refused_by_name() {
+    let others = json!(["client_secret_basic", "ES256"]);
+    for (field, wrong, missing) in [
+        (
+            "pushed_authorization_request_endpoint",
+            vec![Value::Null],
+            "pushed authorization requests",
+        ),
+        (
+            "token_endpoint_auth_methods_supported",
+            vec![Value::Null, others.clone()],
+            "private_key_jwt",
+        ),
+        (
+            "token_endpoint_auth_signing_alg_values_supported",
+            vec![Value::Null, others.clone()],
+            "client assertions signed with EdDSA",
+        ),
+        (
+            "dpop_signing_alg_values_supported",
+            vec![Value::Null, others],
+            "DPoP with EdDSA",
+        ),
+    ] {
+        for value in wrong {
+            let issuer = Issuer::start(Client::Key).await;
+            issuer.say(json!({ field: value }));
+            let (_, sign_in) = client_of(&issuer, Client::Key);
+            let Err(refused) = sign_in.begin().await else {
+                panic!("accepted without {missing}")
+            };
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the issuer does not say it supports {missing}, which auth.client_key \
+                     needs; auth.client_secret works without"
+                )
+            );
+            let requests = issuer.server.received_requests().await.unwrap();
+            assert!(requests.iter().all(|r| r.method.as_str() == "GET"));
+        }
+    }
+
+    let s = Server::start(Client::Key, AuthSettings::default()).await;
+    s.issuer
+        .say(json!({ "dpop_signing_alg_values_supported": null }));
+    assert_eq!(s.begin("").await.0, "/ui?sign_in_error=failed");
+}
+
+/// A redirect takes no credential along.
+#[tokio::test]
+async fn a_request_with_a_credential_follows_no_redirect() {
+    let s = Server::start(Client::Key, AuthSettings::default()).await;
+    s.issuer.state.lock().wrong.redirect = Some("/elsewhere");
+    assert_eq!(s.begin("").await.0, "/ui?sign_in_error=failed");
+    let requests = s.issuer.server.received_requests().await.unwrap();
+    assert!(requests.iter().any(|r| r.url.path() == "/par"));
+    assert!(requests.iter().all(|r| r.url.path() != "/elsewhere"));
 }
 
 /// The way in for the CLI where nobody has a password: a session from the

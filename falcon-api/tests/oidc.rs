@@ -319,12 +319,9 @@ async fn ed25519_token_round_trips() {
     assert_eq!(verifier.verify(&token).await.unwrap().sub, "finn");
 }
 
-#[tokio::test]
-async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
-    // Directly drive the issuer's JWKS responses: the first fetch serves an
-    // empty key set (so a valid RSA token has no matching kid), a subsequent
-    // fetch serves the real JWKS. With a zero TTL the verifier refetches, so
-    // the same token is rejected, then accepted after the key "rotates" in.
+/// An issuer whose first answer for its keys is `first`, and every later one
+/// the real JWKS.
+async fn rotating_issuer(first: serde_json::Value) -> MockServer {
     let server = MockServer::start().await;
     let issuer = server.uri();
     let jwks_uri = format!("{issuer}/jwks.json");
@@ -339,11 +336,11 @@ async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
         .await;
 
     // One-shot responder mounted first (wiremock matches in insertion order):
-    // an empty key set served exactly once. Once exhausted, requests fall
+    // `first` served exactly once. Once exhausted, requests fall
     // through to the real JWKS mounted below.
     Mock::given(method("GET"))
         .and(path("/jwks.json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "keys": [] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(first))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -353,7 +350,50 @@ async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
         .respond_with(ResponseTemplate::new(200).set_body_json(testkit::jwks()))
         .mount(&server)
         .await;
+    server
+}
 
+/// A key the issuer changed to is fetched when a token first names it, long
+/// before the cache runs out, but not while the keys are only just fetched.
+#[tokio::test]
+async fn an_unknown_kid_asks_for_the_keys_again_within_the_ttl() {
+    let mut before = testkit::jwks();
+    let keys = before.get_mut("keys").and_then(|keys| keys.as_array_mut());
+    keys.unwrap()
+        .retain(|key| key.get("kid").is_some_and(|kid| kid == testkit::EC_KID));
+    let server = rotating_issuer(before).await;
+    let verifier = verifier_for(&server.uri(), "falcon");
+    let old = TokenBuilder::new(server.uri(), "falcon").es256().sign();
+    let new = TokenBuilder::new(server.uri(), "falcon").sign();
+    let fetches = async || {
+        let requests = server.received_requests().await.unwrap();
+        let of_keys = |r: &&wiremock::Request| r.url.path() == "/jwks.json";
+        requests.iter().filter(of_keys).count()
+    };
+
+    verifier.verify(&old).await.expect("a key it has");
+    let refused = verifier.verify(&new).await.unwrap_err();
+    assert_eq!(refused.reason, AuthFailureReason::UnknownKid);
+    assert_eq!(fetches().await, 1);
+
+    // Paused for no longer than this, as real requests need a real clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
+    verifier.verify(&old).await.expect("a key it has");
+    assert_eq!(fetches().await, 1);
+    verifier.verify(&new).await.expect("the key it changed to");
+    assert_eq!(fetches().await, 2);
+}
+
+#[tokio::test]
+async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
+    // The first fetch serves an empty key set (so a valid RSA token has no
+    // matching kid), the next the real JWKS. With a zero TTL the verifier
+    // refetches, so the same token is rejected, then accepted after the key
+    // "rotates" in.
+    let server = rotating_issuer(serde_json::json!({ "keys": [] })).await;
+    let issuer = server.uri();
     let cfg = auth_config(&issuer, "falcon", Duration::ZERO, Duration::ZERO);
     let verifier = OidcVerifier::from_config(&cfg).unwrap();
 
