@@ -123,6 +123,12 @@ fn probe_envelope(message_id: &str) -> String {
     )
 }
 
+#[cfg(fuzzing)]
+pub(super) fn read_answer(datagram: &[u8]) {
+    let from = SocketAddr::from(([192, 0, 2, 1], MULTICAST_PORT));
+    let _ = std::hint::black_box(parse_probe_matches(datagram, from, Some("urn:uuid:x")));
+}
+
 /// Parse one `ProbeMatches` datagram. When `expect_relates_to` is given and
 /// the reply carries a `RelatesTo`, a mismatch is rejected (it answers some
 /// other probe on the network).

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body>
+  <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+   <tev:SubscriptionReference>
+    <wsa:Address xmlns:wsa="http://www.w3.org/2005/08/addressing">x/onvif/Subscription?Idx=7</wsa:Address>
+    <wsa:ReferenceParameters xmlns:wsa="http://www.w3.org/2005/08/addressing"><dev:SubId xmlns:dev="http://vendor.example/ns">7</dev:SubId></wsa:ReferenceParameters>
+   </tev:SubscriptionReference>
+   <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-09-01T10:01:00Z</wsnt:TerminationTime>
+  </tev:CreatePullPointSubscriptionResponse>
+ </s:Body>
+</s:Envelope>

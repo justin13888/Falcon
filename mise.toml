@@ -373,6 +373,23 @@ run = [
     "FALCON_BENCH_YOLO_MODEL=\"${FALCON_BENCH_YOLO_MODEL:-target/models/yolo11n.onnx}\" cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon",
 ]
 
+[tasks.fuzz]
+description = "Fuzz what reads a camera's data (adr/0096), a minute for each target or FALCON_FUZZ_SECONDS"
+# Needs a C++ compiler, for libFuzzer. No sanitizer: those need a nightly
+# toolchain, and the code under test is safe Rust. A crash is written to
+# fuzz/artifacts/, and `cargo fuzz run TARGET FILE` repeats it.
+tools = { "github:rust-fuzz/cargo-fuzz" = "0.13.2" }
+run = """
+set -eu
+host="$(rustc -vV | sed -n 's/^host: //p')"
+for target in video audio onvif; do
+  mkdir -p "fuzz/corpus/$target"
+  cargo fuzz run --sanitizer none --target "$host" "$target" \
+    "fuzz/corpus/$target" "fuzz/seeds/$target" -- \
+    -max_total_time="${FALCON_FUZZ_SECONDS:-60}" -timeout=5 -rss_limit_mb=1024 -verbosity=0
+done
+"""
+
 [tasks."e2e:mediamtx"]
 description = "End-to-end against mediamtx: the camera doctor's ffmpeg-published fixtures (adr/0048)"
 # Needs ffmpeg (with libx264 and libx265) on PATH. The cases are #[ignore]d

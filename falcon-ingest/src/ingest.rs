@@ -41,6 +41,11 @@ pub trait CameraIngest: Send + Sync + 'static {
     async fn start(&self) -> Result<(StreamParameters, FrameStream), StreamError>;
 }
 
+#[cfg(fuzzing)]
+pub(crate) fn read_audio_config(config: &[u8]) {
+    std::hint::black_box(tracks::parse_asc_channels(config));
+}
+
 /// User-Agent sent on every RTSP request.
 pub(crate) const USER_AGENT: &str = "falcon";
 

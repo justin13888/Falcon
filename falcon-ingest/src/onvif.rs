@@ -33,3 +33,22 @@ pub use discovery::DiscoveredDevice;
 pub use error::OnvifError;
 pub use events::{MotionNotification, PullPointSubscription, SubscriptionTerm};
 pub use media::MediaProfile;
+
+/// Every parser of an answer, over one body.
+#[cfg(fuzzing)]
+pub(crate) fn read_every_answer(body: &[u8]) {
+    use std::hint::black_box;
+
+    discovery::read_answer(body);
+    let Ok(doc) = soap::parse_response(body) else {
+        return;
+    };
+    let _ = black_box(device::parse_device_information(&doc));
+    let _ = black_box(device::parse_capabilities(&doc));
+    let _ = black_box(device::parse_scopes(&doc));
+    let _ = black_box(media::parse_profiles(&doc));
+    let _ = black_box(media::parse_stream_uri(&doc));
+    let _ = black_box(events::parse_subscription(&doc, body));
+    let _ = black_box(events::parse_renew_term(&doc));
+    let _ = black_box(events::parse_motion_notifications(&doc));
+}

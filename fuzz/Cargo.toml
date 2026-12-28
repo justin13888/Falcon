@@ -1,0 +1,47 @@
+# Fuzz targets for the parsers that read what a camera sends. Its own
+# workspace, so that nothing here reaches Falcon's build or its lock file.
+# `mise run fuzz` runs them.
+[workspace]
+
+[package]
+name = "falcon-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+falcon-ingest = { path = "../falcon-ingest" }
+falcon-media = { path = "../falcon-media" }
+jiff = "1"
+libfuzzer-sys = "0.4"
+
+# Optimised, but an overflow or a failed assertion is still a crash.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "video"
+path = "fuzz_targets/video.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio"
+path = "fuzz_targets/audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "onvif"
+path = "fuzz_targets/onvif.rs"
+test = false
+doc = false
+bench = false
