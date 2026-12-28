@@ -102,6 +102,28 @@ spec:
                   name: {{ . }}
                   key: {{ $.Values.s3.key }}
             {{- end }}
+            {{- with .Values.oidc.clientKey.existingSecret }}
+            - name: OIDC_CLIENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.oidc.clientKey.key }}
+            - name: FALCON_AUTH__CLIENT_KEY__SOURCE
+              value: env
+            - name: FALCON_AUTH__CLIENT_KEY__VAR
+              value: OIDC_CLIENT_KEY
+            {{- end }}
+            {{- with .Values.oidc.clientSecret.existingSecret }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.oidc.clientSecret.key }}
+            - name: FALCON_AUTH__CLIENT_SECRET__SOURCE
+              value: env
+            - name: FALCON_AUTH__CLIENT_SECRET__VAR
+              value: OIDC_CLIENT_SECRET
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -25,8 +25,9 @@ fullnameOverride: ""
 # FALCON_* variables that override the same keys here: server.bind,
 # server.ops_bind, server.public_origin, server.trusted_proxies,
 # cluster.replicas, cluster.advertise_host, database.url when
-# `database.existingSecret` or `persistence.database` is set, and
-# storage.spool_dir when `persistence.spool` is.
+# `database.existingSecret` or `persistence.database` is set,
+# storage.spool_dir when `persistence.spool` is, and auth.client_key or
+# auth.client_secret when `oidc` names a Secret.
 config: |
   [database]
   url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -75,6 +76,17 @@ database:
 s3:
   existingSecret: ""
   key: secret-key
+
+# The credential of the OIDC client Falcon signs people in as
+# (docs/operations/accounts.md): an Ed25519 key, or a secret for an issuer
+# that takes no key. Set one; auth.issuer and auth.client_id go in `config`.
+oidc:
+  clientKey:
+    existingSecret: ""
+    key: client-key
+  clientSecret:
+    existingSecret: ""
+    key: client-secret
 
 # /app/data: the SQLite database, filesystem storage and the chunk spool.
 # Without persistence it is an emptyDir, which is only right when the
