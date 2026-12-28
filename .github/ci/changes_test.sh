@@ -52,6 +52,20 @@ else
   failures=$((failures + 1))
 fi
 
+# The step of ci.yml that calls it, as a release PR runs it. GitHub refuses an
+# output file with any line that is not `name=value`.
+step="$(awk '/- id: groups/ {found = 1} found && /run: \|/ {body = 1; next} body && /^ {0,9}[^ ]/ {exit} body {print substr($0, 11)}' "$here/../workflows/ci.yml")"
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+(cd "$here/../.." && FULL=false EVENT=pull_request HEAD_REF=release-plz-x SAME_REPO=true GITHUB_OUTPUT="$out" bash -c "$step") >/dev/null 2>&1
+want="$(bash "$here/changes.sh" </dev/null)"
+if [[ -n $want && "$(cat "$out")" == "$want" ]]; then
+  printf 'ok    a release PR skips every group\n'
+else
+  printf 'FAIL  a release PR wrote [%s]\n' "$(cat "$out")"
+  failures=$((failures + 1))
+fi
+
 if ((failures > 0)); then
   printf '%d case(s) failed\n' "$failures"
   exit 1

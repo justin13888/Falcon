@@ -82,7 +82,7 @@ jobs:
           if [ "$FULL" = "true" ]; then
             bash .github/ci/changes.sh --all
           elif [ "$EVENT" = "pull_request" ] && [ "$SAME_REPO" = "true" ] && [[ $HEAD_REF == release-plz-* ]]; then
-            echo "::notice::release PR: release-pr.yml runs every tier"
+            echo "::notice::release PR: release-pr.yml runs every tier" >&2
             bash .github/ci/changes.sh </dev/null
           else
             git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n' | bash .github/ci/changes.sh
