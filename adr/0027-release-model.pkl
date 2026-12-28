@@ -2,7 +2,7 @@ amends "Adr.pkl"
 
 id = 27
 title = "release-plz release PRs and tag-driven publishing"
-status = "accepted"
+status = "superseded"
 date = "2026-11-21"
 context {
   "Falcon has never been released, and its changelog is written by hand."
@@ -49,5 +49,6 @@ alternatives {
       "It would exist before its binaries and images; release.yml creates it once every artefact is built."
   }
 }
+supersededBy = 93
 issues { 24 }
 tags { "release" }
