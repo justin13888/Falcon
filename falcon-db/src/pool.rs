@@ -278,6 +278,12 @@ impl Pool {
         };
         let pool = Self::connect(&cfg).await?;
         pool.migrate().await?;
+        // The database goes with its last connection, and the pool closes
+        // one whose query was cancelled. This one stays until the process
+        // ends.
+        if let Inner::Sqlite(sqlite) = &pool.inner {
+            std::mem::forget(sqlite.acquire().await?.detach());
+        }
         Ok(pool)
     }
 }
