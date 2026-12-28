@@ -16,6 +16,7 @@ use kynos::prelude::*;
 use kynos::response::cookie::{Cookie, SameSite};
 use kynos::response::headers::WithHeaders;
 use tracing::warn;
+use url::Url;
 
 use super::auth::session_cookie;
 use super::write_audit;
@@ -134,11 +135,16 @@ impl From<AuthnError> for Ended {
 /// The page `raw` names, if it is one of the web app's. Anything else could
 /// send whoever follows a link to somebody else's site once they signed in.
 fn app_page(raw: Option<&str>) -> &str {
-    let ours = |path: &&str| {
+    let under = |path: &str| {
         path.strip_prefix(APP)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']))
+    };
+    let ours = |path: &&str| {
+        under(path)
             && path.len() <= 1024
             && path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+            // Where a browser ends once it has resolved `..` and `%2e%2e`.
+            && Url::parse(&format!("http://falcon{path}")).is_ok_and(|url| under(url.path()))
     };
     raw.filter(ours).unwrap_or(APP)
 }
