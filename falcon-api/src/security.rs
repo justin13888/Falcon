@@ -54,7 +54,8 @@ pub struct BearerAuth;
     scope = Permission,
     unavailable,
     carrier = manual,
-    description = "The HttpOnly session cookie `POST /api/auth/login` sets. Requests other \
+    description = "The HttpOnly session cookie a sign-in sets: `POST /api/auth/login`, or \
+                   `GET /api/auth/oidc/login` where OIDC is configured. Requests other \
                    than GET, HEAD and OPTIONS must also send an `X-Falcon-CSRF` header"
 )]
 pub struct SessionCookie;

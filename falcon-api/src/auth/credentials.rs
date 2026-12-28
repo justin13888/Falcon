@@ -2,6 +2,7 @@
 //! sessions.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use falcon_core::UserId;
 use falcon_db::{DbError, Session, SessionTransport, User};
@@ -74,14 +75,15 @@ impl Authn {
             .get(id)
             .await?
             .ok_or_else(|| rejected(AuthFailureReason::UnknownToken))?;
-        if user.disabled {
+        // Off, local accounts are no way in by any credential (adr/0103).
+        if user.disabled || (user.oidc.is_none() && !self.0.settings.local_accounts) {
             return Err(rejected(AuthFailureReason::DisabledAccount));
         }
         Ok(user)
     }
 
-    /// Create a login session for `user` and return its secret with the
-    /// stored row. Expired sessions are pruned on the way.
+    /// Create a login session for `user`, `ttl` long, and return its secret
+    /// with the stored row. Expired sessions are pruned on the way.
     ///
     /// # Errors
     ///
@@ -90,10 +92,10 @@ impl Authn {
         &self,
         user: &User,
         transport: SessionTransport,
+        ttl: Duration,
     ) -> Result<(String, Session), DbError> {
         let now = Timestamp::now();
-        let ttl = SignedDuration::try_from(self.0.settings.session_ttl)
-            .unwrap_or(SignedDuration::from_hours(24 * 30));
+        let ttl = SignedDuration::try_from(ttl).unwrap_or(SignedDuration::MAX);
         let secret = secret::generate(SecretKind::Session);
         let session = Session {
             id: falcon_core::SessionId::new(),

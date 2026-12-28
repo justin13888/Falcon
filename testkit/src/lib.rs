@@ -47,8 +47,8 @@ pub use clock::TestClock;
 pub use config::{ConfigBuilder, camera_record, synthetic_camera_config, write_import};
 pub use infra::{InfraError, TestInfra};
 pub use jwt::{
-    EC_CRV, EC_KID, EC_PRIVATE_KEY_PEM, EC_X, EC_Y, JWKS_E, JWKS_N, KID, MockIssuer,
-    RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
+    EC_CRV, EC_KID, EC_PRIVATE_KEY_PEM, EC_X, EC_Y, ED_KID, ED_PRIVATE_KEY_PEM, ED_X, JWKS_E,
+    JWKS_N, KID, MockIssuer, RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
 pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over};
 #[cfg(unix)]

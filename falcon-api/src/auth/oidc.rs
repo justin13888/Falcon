@@ -1,24 +1,29 @@
-//! Optional OIDC sign-in (adr/0005): JWT validation against a cached JWKS
-//! document.
-//!
-//! At startup the server reads the `iss` from config and resolves the
-//! `/.well-known/openid-configuration` URL, which yields the `jwks_uri`.
-//! Tokens are validated with `jsonwebtoken`; the JWKS document is cached
-//! for `AuthConfig.jwks_cache_ttl` and refreshed on miss. A verified token
-//! is not yet an account: [`super::Authn`] links its subject to one.
+//! Optional OIDC (adr/0005, adr/0103): what the issuer publishes
+//! ([`issuer`]), the sign-in Falcon runs there as a confidential client
+//! ([`sign_in`]) with a key ([`client_key`]) or a secret, and, here, the
+//! check of the JWTs that come of it. A verified token is not yet an
+//! account: [`super::Authn`] links its subject to one.
+
+mod client;
+mod client_key;
+mod issuer;
+mod sign_in;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use falcon_core::AuthConfig;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use falcon_core::{AuthConfig, Backoff};
+use jiff::Timestamp;
 use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
-use parking_lot::Mutex;
 use serde::Deserialize;
-use tracing::{debug, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use super::failure::{AuthFailureReason, AuthRejection};
+use issuer::{Issuer, Jwk, Jwks};
+pub use sign_in::{OidcSignIn, SignInFailure};
 
 /// What a verified OIDC token says about its subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,112 +52,145 @@ pub trait TokenVerifier: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 }
 
-/// Why an [`OidcVerifier`] could not be built: the configuration lacks a
-/// field it needs, or the issuer's discovery document was unreachable or
-/// unusable.
+/// Why OIDC could not be set up: the configuration lacks something it
+/// needs, or names a credential that cannot be read.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct OidcInitError(String);
 
-/// OIDC JWT verifier with a JWKS cache.
+/// Verifies the JWTs of one issuer: the bearer tokens it made out to
+/// `auth.audience`, and the ID tokens of the sign-ins Falcon started there.
+#[derive(Clone)]
 pub struct OidcVerifier {
-    issuer: String,
+    issuer: Arc<Issuer>,
     audience: String,
-    jwks_url: String,
     roles_claim: String,
-    cache_ttl: Duration,
     clock_skew_secs: u64,
-    inner: ArcSwap<CacheEntry>,
-    refresh_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for OidcVerifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OidcVerifier")
-            .field("issuer", &self.issuer)
+            .field("issuer", &self.issuer.configured)
             .field("audience", &self.audience)
             .finish_non_exhaustive()
     }
 }
 
-#[derive(Clone)]
-struct CacheEntry {
-    keys: Vec<JwkKey>,
-    fetched_at: Instant,
-}
-
-#[derive(Clone, Deserialize)]
-struct JwksDocument {
-    keys: Vec<JwkKey>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct JwkKey {
-    kid: Option<String>,
-    kty: String,
-    n: Option<String>,
-    e: Option<String>,
-    x: Option<String>,
-    y: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct OidcDiscovery {
-    jwks_uri: String,
-}
-
 impl OidcVerifier {
-    pub async fn from_config(cfg: &AuthConfig) -> Result<Self, OidcInitError> {
+    /// A verifier for the configured issuer, which is first asked for
+    /// anything when a token or a sign-in needs it.
+    ///
+    /// # Errors
+    ///
+    /// When the configuration names no issuer or no audience.
+    pub fn from_config(cfg: &AuthConfig) -> Result<Self, OidcInitError> {
         let issuer = cfg
             .issuer
             .as_ref()
-            .ok_or_else(|| OidcInitError("auth.issuer not configured".into()))?
-            .as_str()
-            .trim_end_matches('/')
-            .to_string();
-        let audience = cfg
-            .audience
-            .clone()
-            .ok_or_else(|| OidcInitError("auth.audience not configured".into()))?;
-        let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-        let discovery: OidcDiscovery = reqwest_get_json(&discovery_url)
-            .await
-            .map_err(OidcInitError)?;
+            .ok_or_else(|| OidcInitError("auth.issuer not configured".into()))?;
+        let audience = cfg.token_audience().ok_or_else(|| {
+            OidcInitError("neither auth.audience nor auth.client_id configured".into())
+        })?;
+        let issuer = Issuer::new(issuer, cfg.jwks_cache_ttl)
+            .map_err(|e| OidcInitError(format!("the HTTP client: {}", issuer::causes(&e))))?;
         Ok(Self {
-            issuer,
-            audience,
-            jwks_url: discovery.jwks_uri,
+            issuer: Arc::new(issuer),
+            audience: audience.to_owned(),
             roles_claim: cfg.roles_claim.clone(),
-            cache_ttl: cfg.jwks_cache_ttl,
             clock_skew_secs: cfg.clock_skew.as_secs(),
-            inner: ArcSwap::from_pointee(CacheEntry {
-                keys: Vec::new(),
-                fetched_at: Instant::now() - cfg.jwks_cache_ttl - Duration::from_secs(1),
-            }),
-            refresh_lock: Mutex::new(()),
         })
     }
 
-    async fn ensure_jwks(&self) -> Result<Vec<JwkKey>, String> {
-        let current = self.inner.load();
-        if current.fetched_at.elapsed() < self.cache_ttl && !current.keys.is_empty() {
-            return Ok(current.keys.clone());
+    /// Ask the issuer until it answers, so that a sign-in finds it known
+    /// and the log says from when. Nothing waits for this.
+    pub async fn discover(&self) {
+        let mut backoff = Backoff::new(Duration::from_secs(2), Duration::from_secs(60), 2.0);
+        while let Err(error) = self.issuer.metadata().await {
+            warn!(%error, "the OIDC issuer does not answer; nobody can sign in there until it does");
+            tokio::time::sleep(backoff.next_delay()).await;
         }
-        // We can't hold the parking_lot Mutex across the .await, so the
-        // pattern here is a simple compare-and-swap on the ArcSwap with a
-        // best-effort attempt at not stampeding. Concurrent refreshes will
-        // happen rarely (only on cache expiry) and cost only an extra HTTP
-        // request; the final swap is atomic so the cache stays consistent.
-        let doc: JwksDocument = reqwest_get_json(&self.jwks_url).await?;
-        let keys = doc.keys;
-        {
-            let _g = self.refresh_lock.lock();
-            self.inner.store(Arc::new(CacheEntry {
-                keys: keys.clone(),
-                fetched_at: Instant::now(),
-            }));
+        info!(issuer = %self.issuer.configured, "the OIDC issuer answers");
+    }
+
+    /// The claims of `token` once its signature, issuer, audience and times
+    /// hold.
+    async fn decode(&self, token: &str, audience: &str) -> Result<JwtClaims, AuthRejection> {
+        use AuthFailureReason as Reason;
+        let header =
+            decode_header(token).map_err(|_| AuthRejection::new(Reason::Malformed, None))?;
+        let kid = header
+            .kid
+            .ok_or_else(|| AuthRejection::new(Reason::MissingKid, None))?;
+        let unavailable = |error: String| {
+            warn!(%error, "the OIDC issuer's keys are not available");
+            AuthRejection::new(Reason::JwksUnavailable, Some(kid.clone()))
+        };
+        let find = |jwks: &Jwks| {
+            let named = |key: &&Jwk| key.kid.as_deref() == Some(kid.as_str());
+            jwks.keys.iter().find(named).cloned()
+        };
+        let known = find(&*self.issuer.keys().await.map_err(unavailable)?);
+        let key = match known {
+            Some(key) => key,
+            // Perhaps a key it changed to since.
+            None => find(&*self.issuer.changed_keys().await.map_err(unavailable)?)
+                .ok_or_else(|| AuthRejection::new(Reason::UnknownKid, Some(kid.clone())))?,
+        };
+        let decoding_key = jwk_to_decoding_key(&key)
+            .map_err(|_| AuthRejection::new(Reason::UnsupportedKey, Some(kid.clone())))?;
+        let metadata = self.issuer.metadata().await.map_err(unavailable)?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&[metadata.issuer.as_str()]);
+        validation.validate_nbf = true;
+        validation.leeway = self.clock_skew_secs;
+        let token = decode::<JwtClaims>(token, &decoding_key, &validation)
+            .map_err(|e| from_jwt_error(&e, kid))?;
+        debug!(sub = %token.claims.sub, "jwt verified");
+        Ok(token.claims)
+    }
+
+    /// The claims of the ID token a sign-in as `client_id` got, which must
+    /// repeat `nonce` (OpenID Connect Core 3.1.3.7).
+    async fn verify_id_token(
+        &self,
+        token: &str,
+        client_id: &str,
+        nonce: &str,
+    ) -> Result<OidcClaims, AuthRejection> {
+        use AuthFailureReason as Reason;
+        let claims = self.decode(token, client_id).await?;
+        let refuse = |reason| Err(AuthRejection::because(reason));
+        let Some(issued_at) = claims.iat else {
+            return refuse(Reason::MissingClaim);
+        };
+        let now = Timestamp::now().as_second();
+        if issued_at > now.saturating_add_unsigned(self.clock_skew_secs) {
+            return refuse(Reason::NotYetValid);
         }
-        Ok(keys)
+        if claims.nonce.as_deref() != Some(nonce) {
+            return refuse(Reason::BadNonce);
+        }
+        // A token for several clients says which of them asked for it.
+        let several = matches!(&claims.aud, serde_json::Value::Array(all) if all.len() > 1);
+        match claims.azp.as_deref() {
+            Some(party) if party != client_id => return refuse(Reason::BadAudience),
+            None if several => return refuse(Reason::BadAudience),
+            _ => {}
+        }
+        Ok(self.claims(claims))
+    }
+
+    fn claims(&self, claims: JwtClaims) -> OidcClaims {
+        OidcClaims {
+            issuer: self.issuer.configured.clone(),
+            roles: roles_of(claims.rest.get(&self.roles_claim)),
+            sub: claims.sub,
+            email: claims.email,
+            name: claims.name,
+            preferred_username: claims.preferred_username,
+        }
     }
 }
 
@@ -160,46 +198,19 @@ impl OidcVerifier {
 impl TokenVerifier for OidcVerifier {
     #[instrument(skip(self, token))]
     async fn verify(&self, token: &str) -> Result<OidcClaims, AuthRejection> {
-        use AuthFailureReason as Reason;
-        let header =
-            decode_header(token).map_err(|_| AuthRejection::new(Reason::Malformed, None))?;
-        let kid = header
-            .kid
-            .ok_or_else(|| AuthRejection::new(Reason::MissingKid, None))?;
-        let alg = header.alg;
-        let keys = self
-            .ensure_jwks()
-            .await
-            .map_err(|_| AuthRejection::new(Reason::JwksUnavailable, Some(kid.clone())))?;
-        let key = keys
-            .iter()
-            .find(|k| k.kid.as_deref() == Some(kid.as_str()))
-            .ok_or_else(|| AuthRejection::new(Reason::UnknownKid, Some(kid.clone())))?;
-        let decoding_key = jwk_to_decoding_key(key)
-            .map_err(|_| AuthRejection::new(Reason::UnsupportedKey, Some(kid.clone())))?;
-        let mut validation = Validation::new(alg);
-        validation.set_audience(&[self.audience.as_str()]);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.leeway = self.clock_skew_secs;
-
-        let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
-            .map_err(|e| from_jwt_error(&e, kid))?;
-        let claims = token_data.claims;
-        debug!(sub = %claims.sub, "jwt verified");
-        let roles = roles_of(claims.rest.get(&self.roles_claim));
-        Ok(OidcClaims {
-            issuer: self.issuer.clone(),
-            sub: claims.sub,
-            email: claims.email,
-            name: claims.name,
-            preferred_username: claims.preferred_username,
-            roles,
-        })
+        let claims = self.decode(token, &self.audience).await?;
+        Ok(self.claims(claims))
     }
 
     fn name(&self) -> &'static str {
         "oidc"
     }
+}
+
+/// 32 random bytes, as base64url: a `state`, a `nonce`, a PKCE verifier or
+/// the ID of a proof.
+fn random() -> String {
+    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
 /// Map a `jsonwebtoken` decode error onto the pinned taxonomy. Anything
@@ -210,8 +221,9 @@ fn from_jwt_error(err: &jsonwebtoken::errors::Error, kid: String) -> AuthRejecti
         ErrorKind::ExpiredSignature => AuthFailureReason::Expired,
         ErrorKind::InvalidAudience => AuthFailureReason::BadAudience,
         ErrorKind::InvalidIssuer => AuthFailureReason::BadIssuer,
-        // A body that decoded but failed claim deserialization: the only
-        // required claim is `sub` (JwtClaims), so this is `missing_claim`.
+        ErrorKind::ImmatureSignature => AuthFailureReason::NotYetValid,
+        // A body that decoded but failed claim deserialization: it lacks
+        // `sub` or `iss` (JwtClaims).
         ErrorKind::Json(_) => AuthFailureReason::MissingClaim,
         _ => AuthFailureReason::BadSignature,
     };
@@ -239,6 +251,11 @@ struct JwtClaims {
         reason = "never read, but a token without an issuer fails to decode"
     )]
     iss: String,
+    #[serde(default)]
+    aud: serde_json::Value,
+    iat: Option<i64>,
+    nonce: Option<String>,
+    azp: Option<String>,
     email: Option<String>,
     name: Option<String>,
     preferred_username: Option<String>,
@@ -247,7 +264,7 @@ struct JwtClaims {
     rest: serde_json::Map<String, serde_json::Value>,
 }
 
-fn jwk_to_decoding_key(key: &JwkKey) -> Result<DecodingKey, jsonwebtoken::errors::Error> {
+fn jwk_to_decoding_key(key: &Jwk) -> Result<DecodingKey, jsonwebtoken::errors::Error> {
     match key.kty.as_str() {
         "RSA" => {
             let (Some(n), Some(e)) = (key.n.as_deref(), key.e.as_deref()) else {
@@ -265,25 +282,12 @@ fn jwk_to_decoding_key(key: &JwkKey) -> Result<DecodingKey, jsonwebtoken::errors
             // jsonwebtoken expects (x,y) as base64url components for EC keys.
             DecodingKey::from_ec_components(x, y)
         }
+        "OKP" => match (key.crv.as_deref(), key.x.as_deref()) {
+            (Some("Ed25519"), Some(x)) => DecodingKey::from_ed_components(x),
+            _ => Err(jsonwebtoken::errors::ErrorKind::InvalidEddsaKey.into()),
+        },
         _other => Err(jsonwebtoken::errors::ErrorKind::InvalidAlgorithm.into()),
     }
-}
-
-async fn reqwest_get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
-    let resp = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("build reqwest client: {e}"))?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("GET {url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GET {url} status {}", resp.status()));
-    }
-    resp.json::<T>()
-        .await
-        .map_err(|e| format!("decode {url}: {e}"))
 }
 
 #[cfg(test)]

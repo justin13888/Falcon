@@ -4,7 +4,7 @@
 //! ([`Caller`](crate::security::Caller)) holding the permission it names:
 //! `view` to read and to keep one's own reviewed marks, `operate` to mark
 //! events, hold footage and talk through cameras, `admin` to configure. A
-//! resource on a camera the caller is not granted answers 404. Four
+//! resource on a camera the caller is not granted answers 404. A few
 //! operations take no credential: `/version`, because the AGPL source offer
 //! must not demand one, and sign-in and first-run setup, which issue one.
 
@@ -18,6 +18,7 @@ mod export;
 mod faces;
 mod holds;
 mod me;
+mod oidc;
 mod recordings;
 mod review;
 mod search;
@@ -247,7 +248,8 @@ pub(crate) fn router() -> ApiRouter {
                 .mount(kynos::routes![cameras::check_camera])
                 .mount(kynos::routes![search::search_events])
                 .mount(kynos::routes![talk::talk_to_camera])
-                .mount(kynos::routes![alerts::get_push_key]),
+                .mount(kynos::routes![alerts::get_push_key])
+                .mount(kynos::routes![oidc::begin, oidc::callback]),
         )
         .mount(kynos::routes![system::version])
 }

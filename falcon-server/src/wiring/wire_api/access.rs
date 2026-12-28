@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use falcon_api::{AuthSettings, Authn, OidcVerifier, StreamKey, TokenVerifier};
-use falcon_core::{AuthConfig, ServerConfig};
+use falcon_api::{AuthSettings, Authn, OidcSignIn, OidcVerifier, StreamKey, TokenVerifier};
+use falcon_core::{FalconConfig, GracefulShutdown, ServerConfig, spawn_supervised};
 use falcon_db::Repositories;
 use falcon_storage::CredentialSealer;
+use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use url::Url;
 
@@ -43,23 +44,27 @@ pub(in crate::wiring) fn resolve_public_origin(server: &ServerConfig) -> Result<
     })
 }
 
-/// The credential resolver over the account store (adr/0039): OIDC only
-/// when `auth.issuer` and `auth.audience` are set, local accounts always.
+/// The credential resolver over the account store (adr/0103), and the task
+/// that asks the OIDC issuer, where one is set, until it answers. An issuer
+/// that is down holds up neither: only signing in there waits for it.
 pub(in crate::wiring) async fn authenticator(
-    auth: &AuthConfig,
-    server: &ServerConfig,
+    config: &FalconConfig,
     keys: &CredentialSealer,
     repos: Repositories,
-) -> eyre::Result<Authn> {
-    let oidc: Option<Arc<dyn TokenVerifier>> = if auth.enabled && auth.oidc_enabled() {
-        Some(Arc::new(
-            OidcVerifier::from_config(auth)
-                .await
-                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
-        ))
-    } else {
-        None
-    };
+    shutdown: &GracefulShutdown,
+) -> eyre::Result<(Authn, Option<JoinHandle<()>>)> {
+    let (auth, server) = (&config.auth, &config.server);
+    let mut oidc: Option<Arc<dyn TokenVerifier>> = None;
+    let mut sign_in = None;
+    let mut discovery = None;
+    if auth.enabled && auth.oidc_enabled() {
+        let verifier = OidcVerifier::from_config(auth).map_err(|e| eyre::eyre!("OIDC: {e}"))?;
+        sign_in = OidcSignIn::from_config(auth, &verifier, &resolve_public_origin(server)?)
+            .map_err(|e| eyre::eyre!("OIDC: {e}"))?;
+        announce_client(sign_in.as_ref());
+        discovery = Some(spawn_discovery(verifier.clone(), shutdown));
+        oidc = Some(Arc::new(verifier));
+    }
     // The cookie is `Secure` unless the configured origin is plain HTTP, so
     // a loopback development setup can still sign in.
     let cookie_secure = server
@@ -69,12 +74,44 @@ pub(in crate::wiring) async fn authenticator(
     let settings = AuthSettings {
         enforced: auth.enabled,
         session_ttl: auth.session_ttl,
+        oidc_session_ttl: auth.oidc_session_ttl,
+        local_accounts: auth.local_accounts,
         cookie_secure,
         login_max_failures: auth.login_max_failures,
         login_window: auth.login_window,
         stream_key: stream_key(keys).await,
     };
-    Ok(Authn::new(repos, settings, oidc))
+    Ok((Authn::new(repos, settings, oidc, sign_in), discovery))
+}
+
+/// Say what to register at the issuer, which is where it is needed.
+fn announce_client(sign_in: Option<&OidcSignIn>) {
+    match sign_in {
+        Some(client) => info!(
+            redirect_uri = client.redirect_uri(),
+            public_key = client.public_key(),
+            "people sign in at the OIDC issuer; it needs to know this client"
+        ),
+        None => warn!(
+            "auth.issuer is set without auth.client_id: its bearer tokens are accepted, but \
+             nobody can sign in to the web app through it"
+        ),
+    }
+}
+
+fn spawn_discovery(verifier: OidcVerifier, shutdown: &GracefulShutdown) -> JoinHandle<()> {
+    let stop = shutdown.child_token();
+    spawn_supervised("oidc_discovery", shutdown.clone(), move || {
+        let (verifier, stop) = (verifier.clone(), stop.clone());
+        async move {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = verifier.discover() => {}
+            }
+            // Done; returning any earlier would have it started again.
+            stop.cancelled().await;
+        }
+    })
 }
 
 /// What stream tokens are signed with (adr/0068): derived from the master
@@ -104,5 +141,45 @@ pub(in crate::wiring) async fn announce_setup(authn: &Authn) {
         Err(e) => {
             warn!(error = %e, "could not issue a setup token; create the first admin with `falcon admin create`")
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use falcon_core::{AuthConfig, SecretSource};
+    use testkit::{ConfigBuilder, TestInfra};
+
+    use super::*;
+
+    /// An issuer nobody answers for does not hold up startup, and a stop
+    /// ends the asking. A credential that is missing here does hold it up.
+    #[tokio::test]
+    async fn an_issuer_that_is_down_does_not_stop_startup() {
+        let infra = TestInfra::new().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        let mut config = ConfigBuilder::in_memory().build();
+        config.auth = AuthConfig {
+            issuer: Some(Url::parse("http://127.0.0.1:9").unwrap()),
+            client_id: Some("falcon".to_owned()),
+            client_key: Some(SecretSource::File { path: path.clone() }),
+            ..AuthConfig::default()
+        };
+        let sealer = testkit::credential_sealer(None);
+        let shutdown = GracefulShutdown::new();
+        let start = || authenticator(&config, &sealer, infra.repos.clone(), &shutdown);
+
+        assert!(start().await.is_err());
+        std::fs::write(&path, testkit::ED_PRIVATE_KEY_PEM).unwrap();
+        let (authn, discovery) = start().await.unwrap();
+        assert!(authn.sign_in().is_some());
+        shutdown.trigger();
+        tokio::time::timeout(Duration::from_secs(5), discovery.unwrap())
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

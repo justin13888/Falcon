@@ -21,7 +21,8 @@ pub enum AuthFailureReason {
     MissingKid,
     /// `kid` not in the cached JWKS.
     UnknownKid,
-    /// The JWK could not become a decoding key (`kty` neither RSA nor EC).
+    /// The JWK could not become a decoding key (`kty` none of RSA, EC and Ed25519's
+    /// OKP).
     UnsupportedKey,
     /// Signature verification failed — also the fallback for any
     /// verification error without a more specific mapping, and a stream
@@ -30,11 +31,15 @@ pub enum AuthFailureReason {
     /// A JWT's `exp`, or a session's, an API token's or a stream token's
     /// expiry, has passed.
     Expired,
-    /// `aud` ≠ `auth.audience`.
+    /// `nbf`, or an ID token's `iat`, is in the future.
+    NotYetValid,
+    /// `aud` ≠ `auth.audience`, or an ID token is not for `auth.client_id`.
     BadAudience,
     /// `iss` ≠ the configured issuer.
     BadIssuer,
-    /// Decode succeeded but a required claim (`sub`) is absent.
+    /// An ID token does not repeat the `nonce` of the sign-in it came from.
+    BadNonce,
+    /// Decode succeeded but a required claim is absent.
     MissingClaim,
     /// The JWKS could not be fetched or refreshed — an availability failure,
     /// not an attack.
@@ -61,8 +66,10 @@ impl AuthFailureReason {
             Self::UnsupportedKey => "unsupported_key",
             Self::BadSignature => "bad_signature",
             Self::Expired => "expired",
+            Self::NotYetValid => "not_yet_valid",
             Self::BadAudience => "bad_audience",
             Self::BadIssuer => "bad_issuer",
+            Self::BadNonce => "bad_nonce",
             Self::MissingClaim => "missing_claim",
             Self::JwksUnavailable => "jwks_unavailable",
             Self::UnknownToken => "unknown_token",
@@ -82,6 +89,8 @@ pub enum AuthTransport {
     Cookie,
     /// A stream token in a media URL (adr/0068).
     StreamToken,
+    /// An ID token a sign-in at the OIDC issuer ended with (adr/0103).
+    IdToken,
 }
 
 impl AuthTransport {
@@ -91,6 +100,7 @@ impl AuthTransport {
             Self::Http => "http",
             Self::Cookie => "cookie",
             Self::StreamToken => "stream_token",
+            Self::IdToken => "id_token",
         }
     }
 }
@@ -161,8 +171,10 @@ mod tests {
             (AuthFailureReason::UnsupportedKey, "unsupported_key"),
             (AuthFailureReason::BadSignature, "bad_signature"),
             (AuthFailureReason::Expired, "expired"),
+            (AuthFailureReason::NotYetValid, "not_yet_valid"),
             (AuthFailureReason::BadAudience, "bad_audience"),
             (AuthFailureReason::BadIssuer, "bad_issuer"),
+            (AuthFailureReason::BadNonce, "bad_nonce"),
             (AuthFailureReason::MissingClaim, "missing_claim"),
             (AuthFailureReason::JwksUnavailable, "jwks_unavailable"),
             (AuthFailureReason::UnknownToken, "unknown_token"),
@@ -175,5 +187,6 @@ mod tests {
         assert_eq!(AuthTransport::Http.as_str(), "http");
         assert_eq!(AuthTransport::Cookie.as_str(), "cookie");
         assert_eq!(AuthTransport::StreamToken.as_str(), "stream_token");
+        assert_eq!(AuthTransport::IdToken.as_str(), "id_token");
     }
 }

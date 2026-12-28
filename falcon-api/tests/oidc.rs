@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use assert_matches::assert_matches;
-use falcon_api::{AuthRejection, OidcInitError, OidcVerifier, TokenVerifier};
+use falcon_api::{AuthFailureReason, AuthRejection, OidcVerifier, TokenVerifier};
 use falcon_core::AuthConfig;
 use testkit::{MockIssuer, TokenBuilder};
 use url::Url;
@@ -35,17 +35,15 @@ fn auth_config(issuer: &str, audience: &str, ttl: Duration, skew: Duration) -> A
 }
 
 /// A verifier wired to `issuer` with a long TTL and no skew unless overridden.
-async fn verifier_for(issuer: &str, audience: &str) -> OidcVerifier {
+fn verifier_for(issuer: &str, audience: &str) -> OidcVerifier {
     let cfg = auth_config(issuer, audience, Duration::from_secs(600), Duration::ZERO);
-    OidcVerifier::from_config(&cfg)
-        .await
-        .expect("verifier must build against the mock issuer")
+    OidcVerifier::from_config(&cfg).expect("verifier must build against the mock issuer")
 }
 
 #[tokio::test]
 async fn discovery_then_rsa_token_round_trips() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .subject("alice")
@@ -62,7 +60,7 @@ async fn discovery_then_rsa_token_round_trips() {
 #[tokio::test]
 async fn es256_ec_token_round_trips() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     // Signed with the fixture EC key (ES256, EC kid) — exercises the verifier's
     // EC branch and the second JWKS key.
@@ -78,7 +76,7 @@ async fn es256_ec_token_round_trips() {
 #[tokio::test]
 async fn wrong_audience_is_rejected() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     let token = TokenBuilder::new(issuer.issuer_url(), "someone-else").sign();
     assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
@@ -87,7 +85,7 @@ async fn wrong_audience_is_rejected() {
 #[tokio::test]
 async fn wrong_issuer_is_rejected() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     // Signature is valid (fixture key, real kid) but the `iss` claim differs.
     let token = TokenBuilder::new("https://evil.example", "falcon").sign();
@@ -97,7 +95,7 @@ async fn wrong_issuer_is_rejected() {
 #[tokio::test]
 async fn expired_token_is_rejected_without_skew() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .expired(120)
@@ -115,7 +113,7 @@ async fn clock_skew_tolerates_a_recently_expired_token() {
         Duration::from_secs(600),
         Duration::from_secs(60),
     );
-    let verifier = OidcVerifier::from_config(&cfg).await.unwrap();
+    let verifier = OidcVerifier::from_config(&cfg).unwrap();
 
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .expired(10)
@@ -131,7 +129,7 @@ async fn clock_skew_tolerates_a_recently_expired_token() {
 #[tokio::test]
 async fn unknown_kid_is_rejected() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(Some("no-such-key".to_string()))
@@ -142,7 +140,7 @@ async fn unknown_kid_is_rejected() {
 #[tokio::test]
 async fn missing_kid_is_rejected() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(None)
@@ -154,7 +152,7 @@ async fn missing_kid_is_rejected() {
 async fn jwks_is_cached_within_ttl() {
     let issuer = MockIssuer::start().await;
     // Large TTL: the JWKS must be fetched once and reused across verifies.
-    let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
 
     for _ in 0..3 {
         let token = TokenBuilder::new(issuer.issuer_url(), "falcon").sign();
@@ -177,7 +175,7 @@ async fn jwks_is_refetched_after_ttl_expiry() {
         Duration::ZERO,
         Duration::ZERO,
     );
-    let verifier = OidcVerifier::from_config(&cfg).await.unwrap();
+    let verifier = OidcVerifier::from_config(&cfg).unwrap();
 
     for _ in 0..3 {
         let token = TokenBuilder::new(issuer.issuer_url(), "falcon").sign();
@@ -190,26 +188,72 @@ async fn jwks_is_refetched_after_ttl_expiry() {
     );
 }
 
+/// An issuer that is down when Falcon starts costs its tokens, and only
+/// until it is back.
 #[tokio::test]
-async fn discovery_failure_fails_construction() {
-    // A bespoke issuer whose discovery endpoint 500s — construction must fail.
+async fn an_issuer_that_was_down_is_asked_again() {
     let server = MockServer::start().await;
+    let issuer = server.uri();
     Mock::given(method("GET"))
         .and(path("/.well-known/openid-configuration"))
         .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": issuer,
+            "jwks_uri": format!("{issuer}/jwks.json"),
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(testkit::jwks()))
         .mount(&server)
         .await;
 
-    let cfg = auth_config(
-        &server.uri(),
-        "falcon",
-        Duration::from_secs(600),
-        Duration::ZERO,
-    );
-    assert_matches!(
-        OidcVerifier::from_config(&cfg).await,
-        Err(OidcInitError { .. })
-    );
+    let verifier = verifier_for(&issuer, "falcon");
+    let token = TokenBuilder::new(&issuer, "falcon").subject("erin").sign();
+    let refused = verifier.verify(&token).await.unwrap_err();
+    assert_eq!(refused.reason, AuthFailureReason::JwksUnavailable);
+    // The background task keeps asking, and returns once it answers.
+    tokio::time::timeout(Duration::from_secs(20), verifier.discover())
+        .await
+        .expect("discovery must succeed once the issuer is back");
+    assert_eq!(verifier.verify(&token).await.unwrap().sub, "erin");
+}
+
+/// A discovery document that speaks for another issuer is not believed.
+#[tokio::test]
+async fn a_document_of_another_issuer_is_refused() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": "https://evil.example",
+            "jwks_uri": format!("{}/jwks.json", server.uri()),
+        })))
+        .mount(&server)
+        .await;
+    let token = TokenBuilder::new("https://evil.example", "falcon").sign();
+    let refused = verifier_for(&server.uri(), "falcon")
+        .verify(&token)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, AuthFailureReason::JwksUnavailable);
+}
+
+#[tokio::test]
+async fn ed25519_token_round_trips() {
+    let issuer = MockIssuer::start().await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
+    let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
+        .subject("finn")
+        .eddsa()
+        .sign();
+    assert_eq!(verifier.verify(&token).await.unwrap().sub, "finn");
 }
 
 #[tokio::test]
@@ -248,7 +292,7 @@ async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
         .await;
 
     let cfg = auth_config(&issuer, "falcon", Duration::ZERO, Duration::ZERO);
-    let verifier = OidcVerifier::from_config(&cfg).await.unwrap();
+    let verifier = OidcVerifier::from_config(&cfg).unwrap();
 
     let token = TokenBuilder::new(&issuer, "falcon").subject("dave").sign();
 
