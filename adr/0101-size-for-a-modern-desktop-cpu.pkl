@@ -1,0 +1,37 @@
+amends "Adr.pkl"
+
+id = 101
+title = "Size for a modern desktop CPU"
+status = "accepted"
+date = "2026-12-27"
+supersedes = 11
+context {
+  "Record 11 sized for eight cameras on an Intel i5-6500 of 2015. Nobody measured it there, and no installation is planned on one."
+  "With the pinned detector, eight cameras took 52% to 55% of four hardware threads of a modern desktop CPU, over three runs."
+  "The hosted CI runner took 72% of its four CPUs, which also ran the test cameras. It is slower, shared, and nothing is sized for it."
+}
+decision {
+  "What record 11 decided of analysis stands: recorded main streams, analysed substreams at 5 fps, motion regions, one fair scheduler, inference on all cores but one, and faces on tracked people alone."
+  "The target is eight 1080p cameras with 640x360 substreams, all analysed, on four hardware threads of a desktop CPU of 2020 or later with AVX2, and no GPU."
+  "The budget on the target: at most 70% CPU, 95% of results within 2 s, no gap in the footage, and no camera analysed less often."
+  "The budget is measured by hand on the target before a stable release, and recorded in `falcon-bench/baselines/`."
+  "Release pull requests run the same benchmark on the hosted runner. There the CPU limit is 90%, to catch a regression, and the rest is the same."
+}
+consequences {
+  "The sizing page gives a measured figure."
+  "A regression of less than about a quarter in CPU use can pass CI, and is found by the measurement before a release."
+  "An older or smaller CPU may do for fewer cameras. Nothing is promised of it."
+}
+alternatives {
+  new {
+    option = "Keep the i5-6500 and buy one to measure on"
+    rejectedBecause = "No installation needs it, and the budget would hold features back for it."
+  }
+  new {
+    option = "Keep 70% on the hosted runner"
+    rejectedBecause =
+      "It measures the runner and the test cameras as much as Falcon, so it would fail releases that meet the target."
+  }
+}
+issues { 170 }
+tags { "vision"; "performance" }

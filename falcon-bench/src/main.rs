@@ -69,6 +69,14 @@ struct Args {
     /// falcon at 400%.
     #[arg(long)]
     cpu_quota: Option<u32>,
+    /// cpu-budget: the four cores falcon is pinned to, as `taskset -c`
+    /// takes them, such as `16-19` where others are busy.
+    #[arg(long, default_value = "0-3", value_parser = cpu_budget::four_cpus)]
+    cpus: String,
+    /// cpu-budget: the most of the four cores falcon may use, in percent.
+    /// The default is the budget (adr/0101).
+    #[arg(long, default_value_t = 70.0)]
+    max_cpu: f64,
 }
 
 fn main() {

@@ -35,10 +35,13 @@ killed process left behind.
 `mise run bench:cpu-budget` runs 8 cameras at 1080p with 640x360 substreams,
 pinned to 4 cores. It fails unless:
 
-- CPU use is at most 70%;
+- CPU use is at most 70% (90% in CI, whose machines are slower);
 - frames are analysed, and 95% of the results come within 2 s;
 - no footage is missing, and no camera is analysed less often.
 
-It stands in for the [i5-6500 target](../operations/sizing.md#cpu-and-memory),
-which has **never been measured** on that machine. Cores differ, so passing
-elsewhere does not prove it.
+The 70% is for [the target](../operations/sizing.md#cpu-and-memory). Measure it
+there before a stable release, on cores nothing else uses, and add a baseline:
+
+```bash
+FALCON_BENCH_ARGS="--cpus 16-19" mise run bench:cpu-budget
+```

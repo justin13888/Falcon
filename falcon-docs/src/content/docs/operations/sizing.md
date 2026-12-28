@@ -23,16 +23,13 @@ camera is set to, not its average. Each replica needs as much again.
 ## CPU and memory
 
 **The target is 8 cameras at 1080p, with H.264 substreams at 640x360, all
-analysed, on an Intel Core i5-6500: 4 cores, no GPU.**
+analysed, on 4 threads of a desktop CPU of 2020 or later, with no GPU.**
 
-**This target has never been measured.** The gate that will prove it is
-[`cpu-budget`](../contributing/benchmarks.md): at most 70% CPU, 95% of results
-within 2 s, no gaps in the footage.
-
-What has been measured is a run without real detection, on 4 cores of a much
-faster 8-core desktop CPU: decoding, motion and recording for 8 such cameras took
-14% of the 4 cores and 155 MiB of memory
-(`falcon-bench/baselines/2026-12-06-cpu-budget-harness-desktop-8-core.md`).
+Measured with test cameras and the detector the image ships: 55% of the 4
+threads, 280 MB of memory, 95% of results within 0.2 s, and no gaps
+(`falcon-bench/baselines/2026-12-27-cpu-budget-desktop-12-core.md`). Without
+detection it was 14%. Give Falcon 4 threads for 8 cameras, and real scenes with
+more movement than the test's may need more.
 
 - **Recording costs little.** Falcon neither decodes nor re-encodes what it
   records.

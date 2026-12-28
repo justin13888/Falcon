@@ -1,10 +1,10 @@
-//! `cpu-budget`: the release gate of adr/0011-cpu-only-analysis.pkl.
+//! `cpu-budget`: the release gate of adr/0101.
 //!
 //! Eight cameras, each a looped 1080p main stream plus a 640x360 substream
 //! served by mediamtx, recorded and analysed by a falcon pinned to four
 //! cores with `taskset`. After a warm-up the scenario measures a window and
 //! fails unless recording has no gaps, analysis lag p95 is under 2 s, the
-//! process uses at most 70% of its four cores, the record path drops no
+//! process uses at most 70% of its four cores (`--max-cpu`), the record path drops no
 //! keyframe and no frame, and no camera's analysis rate is lowered
 //! (adr/0062): shedding spends less CPU and answers sooner, so a build that
 //! cannot sustain the configured rate would otherwise pass.
@@ -18,6 +18,7 @@
 //! Missing any of them fails the scenario: a gate that skips proves nothing.
 
 mod fleet;
+mod pinning;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -32,17 +33,14 @@ use super::scrape::{metric_sum, summary_quantile};
 use super::server::Server;
 
 use fleet::{CLIP_FPS, Fleet, encode_clip, publish, require, start_mediamtx};
+pub(crate) use pinning::{capacity_cores, four_cpus, pinned_command};
 
 /// Names the YOLO ONNX model to analyse with.
 pub(crate) const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
 
 /// Cameras in the budget, each with a main stream and a substream.
 pub(crate) const CAMERAS: usize = 8;
-/// The cores falcon is pinned to.
-pub(crate) const PINNED_CPUS: &str = "0-3";
-const PINNED_CORES: f64 = 4.0;
-/// Budgets (adr/0011).
-pub(crate) const MAX_CPU_FRACTION: f64 = 0.70;
+/// Budgets (adr/0101).
 pub(crate) const MAX_LAG_P95_SECONDS: f64 = 2.0;
 /// A hole between consecutive segments longer than this is a gap.
 pub(crate) const GAP_TOLERANCE_SECONDS: f64 = 0.5;
@@ -95,26 +93,6 @@ pub(crate) fn missing_keyframes(spans: &[Span], gop_seconds: f64) -> usize {
         .sum()
 }
 
-/// The CPU falcon may use, in cores: the pinned cores, or less under a
-/// cgroup quota of `quota_percent` of one core.
-pub(crate) fn capacity_cores(quota_percent: Option<u32>) -> f64 {
-    quota_percent.map_or(PINNED_CORES, |q| (f64::from(q) / 100.0).min(PINNED_CORES))
-}
-
-/// The command falcon runs under: pinned with `taskset`, inside a
-/// transient systemd scope with a CPU quota when one is set. Both exec in
-/// place, so the spawned PID is falcon's own and its `/proc` CPU counters
-/// are falcon's.
-pub(crate) fn pinned_command(cpus: &str, quota_percent: Option<u32>) -> Vec<String> {
-    let mut argv = Vec::new();
-    if let Some(q) = quota_percent {
-        argv.extend(["systemd-run", "--user", "--scope", "--quiet", "-p"].map(String::from));
-        argv.push(format!("CPUQuota={q}%"));
-    }
-    argv.extend(["taskset".to_string(), "-c".to_string(), cpus.to_string()]);
-    argv
-}
-
 /// The largest value of a gauge `family` across label sets. `None` when no
 /// series of it exists, so a renamed gauge cannot read as 0.
 pub(crate) fn gauge_max(exposition: &str, family: &str) -> Option<f64> {
@@ -144,13 +122,12 @@ pub(crate) struct Measured {
 }
 
 /// Every budget the measurement breaks; empty when it passes.
-pub(crate) fn violations(m: &Measured) -> Vec<String> {
+pub(crate) fn violations(m: &Measured, max_cpu_percent: f64) -> Vec<String> {
     let mut out = Vec::new();
-    if m.cpu_fraction > MAX_CPU_FRACTION {
+    if m.cpu_fraction * 100.0 > max_cpu_percent {
         out.push(format!(
-            "CPU {:.1}% of the pinned capacity exceeds {:.0}%",
-            m.cpu_fraction * 100.0,
-            MAX_CPU_FRACTION * 100.0
+            "CPU {:.1}% of the pinned capacity exceeds {max_cpu_percent:.0}%",
+            m.cpu_fraction * 100.0
         ));
     }
     match m.lag_p95_seconds {
@@ -246,7 +223,7 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     if args.cpu_quota.is_some() {
         require("systemd-run")?;
     }
-    let pinned = pinned_command(PINNED_CPUS, args.cpu_quota);
+    let pinned = pinned_command(&args.cpus, args.cpu_quota);
     let dir = data_dir.join("cpu-budget");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let main_clip = dir.join("main-1080p.mp4");
@@ -298,9 +275,9 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     tokio::time::sleep(WARMUP).await;
     let capacity = capacity_cores(args.cpu_quota);
     eprintln!(
-        "cpu-budget: {CAMERAS} cameras (1080p + 360p substream) pinned to cpus {PINNED_CPUS} \
+        "cpu-budget: {CAMERAS} cameras (1080p + 360p substream) pinned to cpus {} \
          ({capacity} cores of capacity), measuring {}s…",
-        args.duration
+        args.cpus, args.duration
     );
 
     let since = jiff::Timestamp::now();
@@ -345,15 +322,16 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         frames_analysed: delta("falcon_vision_frames_analysed_total"),
         shed_steps,
     };
-    let failures = violations(&measured);
+    let failures = violations(&measured, args.max_cpu);
     let report = json!({
         "pass": failures.is_empty(),
         "failures": failures,
         "model_path": model.display().to_string(),
         "cameras": CAMERAS,
-        "pinned_cpus": PINNED_CPUS,
+        "pinned_cpus": args.cpus,
         "cpu_quota_percent": args.cpu_quota,
         "capacity_cores": capacity,
+        "max_cpu_percent": args.max_cpu,
         "elapsed_seconds": elapsed,
         "cpu_percent_of_pinned": measured.cpu_fraction * 100.0,
         "analysis_lag_p95_seconds": measured.lag_p95_seconds,

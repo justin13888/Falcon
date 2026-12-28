@@ -82,7 +82,7 @@ fn passing() -> Measured {
 
 #[test]
 fn a_run_within_budget_passes() {
-    assert!(violations(&passing()).is_empty());
+    assert!(violations(&passing(), 70.0).is_empty());
 }
 
 /// Each budget fails on its own, and a run that analysed nothing can never
@@ -135,7 +135,7 @@ fn each_budget_is_enforced() {
         },
     ];
     for case in cases {
-        assert!(!violations(&case).is_empty(), "{case:?} passed");
+        assert!(!violations(&case, 70.0).is_empty(), "{case:?} passed");
     }
 }
 
@@ -207,4 +207,24 @@ fn a_model_file_resolves_to_its_path() {
         resolve_yolo_model(Some(file.path().as_os_str().to_owned())),
         Ok(file.path().to_path_buf())
     );
+}
+
+#[test]
+fn only_four_cores_can_be_pinned_to() {
+    for four in ["0-3", "16-19", "1,3,5,7", "0-1,8-9"] {
+        assert_eq!(four_cpus(four).as_deref(), Ok(four));
+    }
+    for other in ["", "0-7", "3", "5-2", "a-d", "0-3:2"] {
+        assert!(four_cpus(other).is_err(), "{other}");
+    }
+}
+
+#[test]
+fn a_slower_machine_can_be_given_a_higher_limit() {
+    let busy = Measured {
+        cpu_fraction: 0.75,
+        ..passing()
+    };
+    assert_eq!(violations(&busy, 70.0).len(), 1);
+    assert!(violations(&busy, 90.0).is_empty());
 }
