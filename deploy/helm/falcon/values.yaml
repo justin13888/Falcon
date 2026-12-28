@@ -231,8 +231,8 @@ serviceMonitor:
   scrapeTimeout: 10s
   labels: {}
 
-# An ingress policy for Falcon's pods. Egress stays open: cameras, the
-# database, object storage and an OIDC issuer are wherever they are.
+# A policy for Falcon's pods. It does nothing unless the cluster's network
+# plugin enforces NetworkPolicy.
 networkPolicy:
   enabled: false
   # Peers allowed to the main port; empty allows every source, which is
@@ -245,3 +245,16 @@ networkPolicy:
   #  - namespaceSelector:
   #      matchLabels:
   #        kubernetes.io/metadata.name: monitoring
+  # Where Falcon may connect to, as NetworkPolicy egress rules; empty leaves
+  # it open. Name everything it uses: cameras, and any database, object
+  # storage, OIDC issuer, webhook, SMTP or push service. The release's own
+  # pods and DNS pods labelled `k8s-app: kube-dns` are always allowed.
+  egress: []
+  #  - to:                          # cameras: every port, for RTP over UDP
+  #      - ipBlock: { cidr: 192.0.2.0/24 }
+  #  - to:                          # HTTPS to the internet, not the LAN
+  #      - ipBlock:
+  #          cidr: 0.0.0.0/0
+  #          except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+  #    ports:
+  #      - { port: 443, protocol: TCP }

@@ -123,6 +123,7 @@ fi
 
 np="$(render "${ha[@]}" --show-only templates/networkpolicy.yaml)"
 expect "networkpolicy: ingress only, egress open" "policyTypes: [Ingress]" "$np"
+refuse "networkpolicy: no egress rules by default" "egress:" "$np"
 expect "networkpolicy: ops port from the namespace by default" "- podSelector: {}" "$np"
 
 npfrom="$(render "${ha[@]}" --set 'networkPolicy.apiFrom[0].ipBlock.cidr=10.0.0.0/8' \
@@ -132,6 +133,17 @@ if [[ $(grep -cF "app.kubernetes.io/instance: t" <<<"$npfrom") == 3 ]]; then
   ok "networkpolicy: replicas reach each other beside apiFrom"
 else
   fail "networkpolicy: replicas reach each other beside apiFrom"
+fi
+
+npout="$(render "${ha[@]}" --set 'networkPolicy.egress[0].to[0].ipBlock.cidr=192.0.2.0/24' \
+  --show-only templates/networkpolicy.yaml)"
+expect "networkpolicy: egress is limited once named" "policyTypes: [Ingress, Egress]" "$npout"
+expect "networkpolicy: egress to what is named" "cidr: 192.0.2.0/24" "$npout"
+expect "networkpolicy: egress to the cluster's DNS" "k8s-app: kube-dns" "$npout"
+if sed -n '/^  egress:/,/^  ingress:/p' <<<"$npout" | grep -qF "app.kubernetes.io/instance: t"; then
+  ok "networkpolicy: replicas reach each other beside egress"
+else
+  fail "networkpolicy: replicas reach each other beside egress"
 fi
 
 # --- optional resources ----------------------------------------------------------
