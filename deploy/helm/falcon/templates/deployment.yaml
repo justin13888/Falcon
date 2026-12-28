@@ -36,6 +36,9 @@ spec:
     spec:
       serviceAccountName: {{ include "falcon.serviceAccountName" . }}
       automountServiceAccountToken: false
+      # Without this a Service named `falcon` puts FALCON_PORT and others in the
+      # container, and Falcon refuses a FALCON_ variable it does not know.
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
