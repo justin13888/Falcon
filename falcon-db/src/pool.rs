@@ -413,6 +413,23 @@ mod tests {
         assert!(!err.to_string().contains("s3cret"), "{err}");
     }
 
+    /// sqlx closes a connection whose query was cancelled, and an in-memory
+    /// database goes with its last one: a test that cancels work then found
+    /// no tables.
+    #[tokio::test]
+    async fn an_in_memory_database_outlives_its_connections() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let Inner::Sqlite(sqlite) = &pool.inner else {
+            unreachable!()
+        };
+        sqlite.acquire().await.unwrap().close().await.unwrap();
+        let cameras: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM cameras")
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(cameras, (0,));
+    }
+
     #[tokio::test]
     async fn in_memory_pool_runs_migrations() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
