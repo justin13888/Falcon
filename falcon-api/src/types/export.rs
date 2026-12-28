@@ -106,6 +106,40 @@ pub struct Export {
     pub expires_at: Option<Timestamp>,
     /// Where the file is downloaded, once ready.
     pub download_url: Option<String>,
+    /// Where the file's signed manifest is, once ready.
+    pub manifest_url: Option<String>,
+}
+
+/// What the server says of an export's file, signed: its SHA-256, the camera
+/// and range, what the file holds and lacks, and steps of the server's
+/// clock. `falcon export verify` checks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct ExportManifest {
+    /// A JSON document, exactly as it was signed.
+    pub manifest: String,
+    /// The Ed25519 public key it was signed with, in Base64. To trust it,
+    /// compare it with one got from the server at another time.
+    pub public_key: String,
+    /// The Ed25519 signature of `manifest`, in Base64.
+    pub signature: String,
+}
+
+impl From<falcon_core::SignedManifest> for ExportManifest {
+    fn from(signed: falcon_core::SignedManifest) -> Self {
+        Self {
+            manifest: signed.manifest,
+            public_key: signed.public_key,
+            signature: signed.signature,
+        }
+    }
+}
+
+/// The key exports are signed with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct ExportSigningKey {
+    /// An Ed25519 public key, in Base64. It never changes while the database
+    /// lasts.
+    pub public_key: String,
 }
 
 impl Export {
@@ -144,6 +178,8 @@ impl Export {
             expires_at: job.expires_at,
             download_url: (status == ExportStatus::Ready)
                 .then(|| format!("{origin}/api/exports/{}/download", job.id)),
+            manifest_url: (status == ExportStatus::Ready)
+                .then(|| format!("{origin}/api/exports/{}/manifest", job.id)),
         }
     }
 }

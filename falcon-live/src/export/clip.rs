@@ -1,12 +1,14 @@
 //! A finished export, and reading it back.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use falcon_core::{ClipBody, PortError};
+use falcon_core::{ClipBody, ClipRange, PortError, Timelapse};
 use falcon_storage::{ChunkStore, StorageError};
 
 use super::FragmentRef;
+use super::manifest::{FileHash, ManifestFile, Span, Statement};
 use super::remux::ClipLayout;
 use crate::error::LiveError;
 
@@ -15,6 +17,8 @@ use crate::error::LiveError;
 pub(crate) struct ClipFile {
     pub(super) layout: ClipLayout,
     pub(super) fragments: Vec<FragmentRef>,
+    /// When that footage is from, in the file's order.
+    pub(super) footage: Vec<Span>,
     pub(super) media: Arc<ChunkStore>,
     pub(super) etag: String,
     pub(super) filename: String,
@@ -126,6 +130,40 @@ impl Clip {
             return Err(LiveError::ClipChanged);
         }
         Ok(bytes.slice(start..end))
+    }
+
+    /// What the file is and holds, by reading all of it. `None` when
+    /// `cancelled` was set before the end.
+    pub(super) async fn statement(
+        &self,
+        range: ClipRange,
+        timelapse: Option<Timelapse>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Statement>, LiveError> {
+        let size_bytes = self.len();
+        let mut hash = FileHash::new();
+        let mut at = 0;
+        while at < size_bytes {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let bytes = Self::read(self, at, size_bytes - 1).await?;
+            if bytes.is_empty() {
+                return Err(LiveError::ClipChanged);
+            }
+            hash.update(&bytes);
+            at += bytes.len() as u64;
+        }
+        Ok(Some(Statement {
+            file: ManifestFile {
+                name: self.file.filename.clone(),
+                size_bytes,
+                sha256: hash.finish(),
+            },
+            range,
+            timelapse,
+            footage: self.file.footage.clone(),
+        }))
     }
 }
 

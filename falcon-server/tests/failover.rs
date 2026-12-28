@@ -698,6 +698,15 @@ mod postgres {
         let here = here.bytes().await.unwrap();
         assert_eq!(here.len() as u64, ready["size_bytes"].as_u64().unwrap());
         assert_eq!(here, there.bytes().await.unwrap());
+        // Signed by the one that made it, with the key either gives.
+        let manifest = format!("{job}/manifest");
+        let signed = read(&b, &manifest).await;
+        assert_eq!(signed, read(&a, &manifest).await);
+        let key = read(&b, "/api/export-signing-key").await;
+        assert_eq!(key, read(&a, "/api/export-signing-key").await);
+        let signed: falcon_core::SignedManifest = serde_json::from_value(signed).unwrap();
+        let key = key["public_key"].as_str().unwrap();
+        falcon_live::manifest::verify(&here[..], &signed, key).unwrap();
         let anonymous = b
             .http
             .get(format!("{}{file}", b.base))

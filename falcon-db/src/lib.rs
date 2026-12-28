@@ -45,7 +45,7 @@ pub use repositories::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
 };
 pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
-pub use repositories::{PushIdentityRepo, SqlxPushIdentityRepo};
+pub use repositories::{IdentityRepo, SqlxIdentityRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };

@@ -24,7 +24,7 @@ use crate::context::ApiContext;
 use crate::copies::{audit, audit_download};
 use crate::error::ApiError;
 use crate::security::{Caller, View, principal};
-use crate::types::{CreateExport, Export};
+use crate::types::{CreateExport, Export, ExportManifest, ExportSigningKey};
 
 /// `video/mp4`, the one type a clip is sent as.
 #[derive(Debug)]
@@ -253,6 +253,56 @@ pub(crate) async fn get_export(
     Ok(Json(Export::from_job(job, origin(&api))))
 }
 
+const NOT_KEPT: &str = "the export's file is no longer kept; ask for the export again";
+
+/// Refuse a job without a file. The job decides, not the file: a server
+/// taken for gone while it runs may still have the file of a job that has
+/// failed.
+fn ready(job: &ExportJob) -> Result<(), ApiError> {
+    match &job.state {
+        ExportState::Ready { .. } => Ok(()),
+        ExportState::Failed { reason } => {
+            Err(ApiError::Conflict(format!("the export failed: {reason}")))
+        }
+        ExportState::Queued | ExportState::Running { .. } => {
+            Err(ApiError::Conflict("export is not ready".into()))
+        }
+    }
+}
+
+/// Reads a ready export job's signed manifest. A job not yet ready, or
+/// failed, or whose server could not sign it, is a 409. It comes from the
+/// server that ran the job, as the file does.
+#[kynos::get("/exports/{export_id}/manifest")]
+pub(crate) async fn export_manifest(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<ExportPath>,
+) -> Result<Json<ExportManifest>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let job = visible_job(&api, &caller, path.export_id).await?;
+    ready(&job)?;
+    if api.exports.download(job.id).is_none() {
+        return Err(ApiError::Conflict(NOT_KEPT.into()));
+    }
+    let signed = api.exports.manifest(job.id).ok_or_else(|| {
+        ApiError::Conflict("the server could not sign this export; its log says why".into())
+    })?;
+    Ok(Json(signed.into()))
+}
+
+/// Reads the public key exports are signed with. Note it before you need it:
+/// a manifest is only worth as much as the key it is checked with.
+#[kynos::get("/export-signing-key")]
+pub(crate) async fn export_signing_key(
+    _caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+) -> Result<Json<ExportSigningKey>, ApiError> {
+    let key = api.exports.signing_key().await;
+    let public_key = key.map_err(|e| ApiError::internal("export signing key", &e))?;
+    Ok(Json(ExportSigningKey { public_key }))
+}
+
 /// Downloads a ready export job's MP4. Answers `Range`, so a download
 /// resumes; a job not yet ready, or failed, is a 409. Where several servers
 /// share a database the file comes from the one that ran the job, and is a
@@ -266,17 +316,11 @@ pub(crate) async fn download_export(
 ) -> Result<Delivery<Mp4>, ApiError> {
     let caller = principal(caller.into_inner());
     let job = visible_job(&api, &caller, path.export_id).await?;
-    // The job decides, not the file: a server taken for gone while it runs
-    // may still have the file of a job that has failed.
-    let clip = match job.state {
-        ExportState::Ready { .. } => api
-            .exports
-            .download(job.id)
-            .ok_or("the export's file is no longer kept; ask for the export again".into()),
-        ExportState::Failed { reason } => Err(format!("the export failed: {reason}")),
-        ExportState::Queued | ExportState::Running { .. } => Err("export is not ready".into()),
-    };
-    let clip = clip.map_err(ApiError::Conflict)?;
+    ready(&job)?;
+    let clip = api
+        .exports
+        .download(job.id)
+        .ok_or_else(|| ApiError::Conflict(NOT_KEPT.into()))?;
     let export = ("export", job.id.to_string());
     audit_download(&api, &caller, "export.download", export, job.range).await;
     deliver(clip, &conditions).await

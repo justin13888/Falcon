@@ -199,6 +199,20 @@ impl ClipExporter for FakeExports {
         Some(clip)
     }
 
+    fn manifest(&self, id: ExportId) -> Option<falcon_core::SignedManifest> {
+        // The jobs of a camera whose range starts on the epoch are unsigned.
+        let from = self.jobs.lock().get(&id)?.range.from;
+        (from != Timestamp::UNIX_EPOCH).then(|| falcon_core::SignedManifest {
+            manifest: format!("{{\"export\":  \"{id}\"}}"),
+            public_key: "key".into(),
+            signature: "signature".into(),
+        })
+    }
+
+    async fn signing_key(&self) -> Result<String, PortError> {
+        Ok("key".into())
+    }
+
     async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {
         self.reach()?;
         Ok(self.jobs.lock().remove(&id))

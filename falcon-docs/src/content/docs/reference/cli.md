@@ -37,12 +37,15 @@ These use the API, with the rights of the account that signed in.
 | `users list`, `show`, `create`, `update`, `delete`, `sign-out`, `grant`, `revoke` | manage accounts and the cameras they see |
 | `export create CAMERA --from TIME --to TIME [--output FILE]` | cut a clip. `--speed` or `--duration` makes a timelapse |
 | `export list`, `show`, `download`, `delete` | manage export jobs |
+| `export key` | print the key the server signs exports with |
+| `export verify FILE --key KEY` | check a download against its [signed manifest](../concepts/recording.md#signed-exports). Needs no server |
 
 ```bash
 falcon export create "Front door" --from 2026-12-01T08:00:00Z \
   --to 2026-12-01T08:10:00Z --output front.mp4
 ```
 
+- A download comes with its manifest, in `FILE.manifest.json`.
 - Name a camera or account by its name or id.
 - `--json` prints the API's answer.
 - `--server URL` and `--token-env VAR` take the place of a session, for scripts

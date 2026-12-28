@@ -46,10 +46,9 @@
     `${$cameraName(job.camera_id)} ${job.from.slice(0, 19).replaceAll(":", "-")}.mp4`;
 
   /** A link the browser follows cannot carry a bearer token, so the file is fetched with it. */
-  async function save(event: MouseEvent, job: Schemas["Export"]) {
+  async function save(event: MouseEvent, url: string, name: string) {
     const bearer = token();
-    const url = job.download_url;
-    if (bearer === null || !url) return;
+    if (bearer === null) return;
     event.preventDefault();
     await acting.run(async () => {
       const response = await fetch(url, { headers: apiHeaders("GET", bearer, false) });
@@ -57,7 +56,7 @@
       const file = URL.createObjectURL(await response.blob());
       const anchor = document.createElement("a");
       anchor.href = file;
-      anchor.download = fileName(job);
+      anchor.download = name;
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(file), 60_000);
     });
@@ -98,9 +97,21 @@
                 class="button primary"
                 href={job.download_url}
                 download={fileName(job)}
-                onclick={(event) => void save(event, job)}
+                onclick={(event) => void save(event, job.download_url ?? "", fileName(job))}
               >
                 Download
+              </a>
+            {/if}
+            {#if job.status === "ready" && job.manifest_url}
+              <a
+                class="button"
+                href={job.manifest_url}
+                download={`${fileName(job)}.manifest.json`}
+                title="A signed statement of what the file is, to check it with later"
+                onclick={(event) =>
+                  void save(event, job.manifest_url ?? "", `${fileName(job)}.manifest.json`)}
+              >
+                Manifest
               </a>
             {/if}
             <button class="danger" disabled={acting.busy} onclick={() => void remove(job)}>

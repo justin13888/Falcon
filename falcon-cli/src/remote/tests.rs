@@ -423,3 +423,44 @@ async fn a_name_an_older_server_gives_two_cameras_picks_neither() {
     assert!(!error.contains(c), "names are compared exactly: {error}");
     assert_eq!(find(&client, "door").await.unwrap().id.to_string(), c);
 }
+
+#[test]
+fn an_export_is_verified_with_the_manifest_beside_it() {
+    use falcon_live::manifest::{Manifest, ManifestFile, ManifestKey, Statement};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("front.mp4");
+    std::fs::write(&file, b"footage").unwrap();
+    let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap();
+    let statement = Statement {
+        file: ManifestFile {
+            name: "front.mp4".into(),
+            size_bytes: 7,
+            sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"footage")),
+        },
+        range: falcon_core::ClipRange {
+            camera_id: falcon_core::CameraId::new(),
+            from: at("2026-12-01T08:00:00Z"),
+            to: at("2026-12-01T08:10:00Z"),
+        },
+        timelapse: None,
+        footage: Vec::new(),
+    };
+    let manifest = Manifest::new(statement, "Front".into(), Vec::new(), "1".into());
+    let key = ManifestKey::from_pkcs8(&ManifestKey::generate().unwrap()).unwrap();
+    let signed = key.sign(&manifest).unwrap();
+    let beside = dir.path().join("front.mp4.manifest.json");
+    std::fs::write(&beside, serde_json::to_string(&signed).unwrap()).unwrap();
+
+    let verify = |file: &std::path::Path, manifest| {
+        super::export::verify(file, &key.public(), manifest, false)
+    };
+    verify(&file, None).unwrap();
+    let copy = dir.path().join("copy.mp4");
+    std::fs::write(&copy, b"Footage").unwrap();
+    assert!(verify(&copy, None).is_err(), "it has no manifest beside it");
+    let refused = verify(&copy, Some(beside.as_path())).unwrap_err();
+    assert!(
+        refused.to_string().contains("not the one exported"),
+        "{refused}"
+    );
+}

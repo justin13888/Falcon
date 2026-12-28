@@ -21,7 +21,7 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
-use falcon_storage::{ChunkStore, CredentialSealer, Storage, StoreIdentities};
+use falcon_storage::{ChunkStore, CredentialSealer, Envelope, Storage, StoreIdentities};
 use falcon_vision::{FaceEnroller, FaceMatcher};
 use tokio::task::JoinHandle;
 
@@ -29,6 +29,7 @@ use crate::camera_registry::CameraRegistry;
 use crate::cluster::Cluster;
 use crate::cluster::exports::SharedExports;
 use crate::cluster::relay::{Relay, relay_to_owner};
+use crate::export_attestor::ExportAttestor;
 
 pub(super) use access::{announce_setup, authenticator, resolve_public_origin};
 pub(super) use journal::{spawn_event_journal, spawn_journal_tail};
@@ -41,6 +42,7 @@ pub(super) use listen::{RouterSlot, serve, spawn_ops_listener};
 pub(super) fn spawn_export_queue(
     media: &Arc<ChunkStore>,
     repos: &Repositories,
+    envelope: &Arc<Envelope>,
     cluster: &Cluster,
     shutdown: &GracefulShutdown,
 ) -> (Arc<dyn ClipExporter>, Vec<JoinHandle<()>>) {
@@ -49,7 +51,8 @@ pub(super) fn spawn_export_queue(
         repos.chunks.clone(),
         repos.segments.clone(),
         repos.recordings.clone(),
-    );
+    )
+    .attested_by(Arc::new(ExportAttestor::new(repos, envelope.clone())));
     let queue = ExportQueue::new(exporter, repos.holds.clone(), QueueLimits::default());
     let worker = spawn_supervised("export-queue", shutdown.clone(), {
         let (queue, cancel) = (queue.clone(), shutdown.child_token());

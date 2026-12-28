@@ -44,14 +44,20 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
     let (journal_feed, journal) =
         wire_api::spawn_event_journal(&infra.bus, &infra.repos, &shutdown);
     let cluster = crate::cluster::Cluster::alone();
-    let (exports, export_workers) =
-        wire_api::spawn_export_queue(&infra.media, &infra.repos, &cluster, &shutdown);
+    let system_keys = testkit::envelope_over(
+        Some([7; 32]),
+        Arc::new(falcon_storage::MemoryDekStore::default()),
+    );
+    let (exports, export_workers) = wire_api::spawn_export_queue(
+        &infra.media,
+        &infra.repos,
+        &system_keys,
+        &cluster,
+        &shutdown,
+    );
     let push = Arc::new(crate::push_identity::PushIdentity::new(
         infra.repos.push_identity.clone(),
-        testkit::envelope_over(
-            Some([7; 32]),
-            Arc::new(falcon_storage::MemoryDekStore::default()),
-        ),
+        system_keys,
     ));
     let wire_alerts::Alerts {
         engine,

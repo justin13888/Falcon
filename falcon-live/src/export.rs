@@ -13,6 +13,7 @@
 //! [`ExportQueue`] runs long scans one at a time behind a bounded queue.
 
 mod clip;
+pub mod manifest;
 mod queue;
 mod remux;
 
@@ -36,6 +37,7 @@ use remux::{ClipBuilder, Init};
 
 pub use clip::Clip;
 pub(crate) use clip::ClipFile;
+use manifest::{Attestor, Span};
 
 /// How far before `from` a fragment overlapping it may start. A segment is
 /// force-cut at four times its 2 s target (`MAX_SEGMENT_OVERRUN_FACTOR` in
@@ -73,6 +75,7 @@ pub struct Exporter {
     chunks: Arc<dyn ChunkRepo>,
     segments: Arc<dyn SegmentRepo>,
     recordings: Arc<dyn RecordingRepo>,
+    attestor: Option<Arc<dyn Attestor>>,
 }
 
 impl std::fmt::Debug for Exporter {
@@ -99,7 +102,19 @@ impl Exporter {
             chunks,
             segments,
             recordings,
+            attestor: None,
         }
+    }
+
+    /// Have `attestor` sign what each export job made.
+    #[must_use]
+    pub fn attested_by(mut self, attestor: Arc<dyn Attestor>) -> Self {
+        self.attestor = Some(attestor);
+        self
+    }
+
+    pub(crate) fn attestor(&self) -> Option<&Arc<dyn Attestor>> {
+        self.attestor.as_ref()
     }
 
     /// The fragments overlapping `range`, in media order: by recording,
@@ -212,6 +227,7 @@ impl Exporter {
         }
         let mut builder = ClipBuilder::new(timelapse);
         let mut fragments: Vec<FragmentRef> = Vec::new();
+        let mut footage = Vec::new();
         let mut current: Option<(RecordingId, bool)> = None;
         let mut hasher = DefaultHasher::new();
         for (scanned, row) in (1u64..).zip(&rows) {
@@ -237,6 +253,8 @@ impl Exporter {
                             fragment.range.offset.hash(&mut hasher);
                             fragment.range.len.hash(&mut hasher);
                             fragments.push(fragment);
+                            let (from, to) = (row.started_at, fragment_end(row));
+                            manifest::extend(&mut footage, Span { from, to });
                         }
                         Err(e) => {
                             warn!(segment_id = %row.id, error = %e, "export skips an unreadable fragment");
@@ -263,6 +281,7 @@ impl Exporter {
             filename: filename(range, timelapse),
             layout,
             fragments,
+            footage,
             media: Arc::clone(&self.media),
         }))))
     }

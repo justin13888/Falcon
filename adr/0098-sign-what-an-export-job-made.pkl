@@ -1,0 +1,44 @@
+amends "Adr.pkl"
+
+id = 98
+title = "Sign what an export job made"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Footage is used as evidence once it has left the server, where Falcon's encryption no longer vouches for it. An exported MP4 could be changed with nothing to show it."
+  "An export closes gaps up and is cut at keyframes, so the file alone does not say what is missing from it."
+}
+decision {
+  "The file of a finished export job has a manifest: its name, size and SHA-256, the camera, the range asked for, what the file holds, the gaps, the clock steps the server noticed in the range, and Falcon's version."
+  "The manifest is signed with Ed25519. The API gives it as a string, with the signature and public key beside it, so what is verified is the bytes that were signed."
+  "The key is made once per installation, when first needed. It is kept in the database, sealed under the `system` data key, and never replaced, so an old export can always be checked."
+  "`falcon export verify` checks a file offline, and must be given the public key. A key read from the manifest would prove nothing."
+  "A manifest that cannot be signed does not fail the export. The API and the server's log say there is none."
+  "The hash is made by reading the finished file once more, while its footage is still held from deletion."
+  "Clips made on request have no manifest: they stream as they are made, and hashing one first would delay it."
+  "`aws-lc-rs`, already a dependency, does the cryptography."
+}
+consequences {
+  "Whoever has the key from the server can tell a changed file or manifest from the original."
+  "It proves nothing against whoever runs the server, who has the key, nor that a camera sent what it saw. The docs say so."
+  "An export job reads its footage from the store one more time."
+  "Losing the database or its master key loses the signing key. Exports already made can still be checked by whoever kept the public key."
+}
+alternatives {
+  new {
+    option = "Embed the signature in the MP4, as C2PA does"
+    rejectedBecause =
+      "It needs a certificate the viewer trusts, which a self-hosted server does not have, and a large dependency."
+  }
+  new {
+    option = "Have an outside service timestamp each manifest"
+    rejectedBecause =
+      "It would tell a third party of every export and need the internet. It can be added over the same manifest."
+  }
+  new {
+    option = "Sign with the master key"
+    rejectedBecause = "It is a symmetric key: whoever could verify an export could also forge one."
+  }
+}
+issues { 165 }
+tags { "storage"; "security" }

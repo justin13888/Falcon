@@ -123,6 +123,8 @@ pub(crate) fn router() -> ApiRouter {
                     export::list_exports,
                     export::get_export,
                     export::download_export,
+                    export::export_manifest,
+                    export::export_signing_key,
                     export::delete_export,
                 ])
                 .mount(kynos::routes![

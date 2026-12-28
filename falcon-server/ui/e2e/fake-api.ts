@@ -919,11 +919,16 @@ export class FakeApi {
           job.status = "ready";
           job.size_bytes = 5_000_000;
           job.download_url = `/api/exports/${job.id}/download`;
+          job.manifest_url = `/api/exports/${job.id}/manifest`;
         }
         return shown;
       },
     ],
     ["GET /api/exports/*/download", () => new Raw("video/mp4", Buffer.from("mp4"))],
+    [
+      "GET /api/exports/*/manifest",
+      () => ({ manifest: "{}", public_key: "key", signature: "signature" }),
+    ],
     ["DELETE /api/exports/*", ({ ids }) => this.#remove(this.exports, ids[0])],
 
     [

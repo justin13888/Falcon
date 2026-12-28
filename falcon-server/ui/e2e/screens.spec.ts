@@ -288,6 +288,7 @@ test("signed in with an identity provider, pictures and exports are fetched with
       size_bytes: 3,
       created_at: ago(400),
       download_url: "/api/exports/e/download",
+      manifest_url: "/api/exports/e/manifest",
     },
   ];
   await go(page, "Exports");
@@ -297,6 +298,10 @@ test("signed in with an identity provider, pictures and exports are fetched with
   expect(file.suggestedFilename()).toMatch(/^Front door .*\.mp4$/);
   expect(await readFile(await file.path(), "utf8")).toBe("mp4");
   expect(api.last("GET", "/api/exports/e/download")?.authorization).toMatch(/^Bearer /);
+  const signed = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Manifest" }).click();
+  expect((await signed).suggestedFilename()).toMatch(/^Front door .*\.mp4\.manifest\.json$/);
+  expect(await readFile(await (await signed).path(), "utf8")).toContain("signature");
 });
 
 test("search: finds items by what was in them, where and when", async ({ page, api }) => {
