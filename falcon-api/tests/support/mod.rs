@@ -189,6 +189,7 @@ impl Harness {
             )),
             push: Arc::new(push::FakePush),
             camera_stats: falcon_core::CameraStats::new(),
+            copies: falcon_api::Copies::default(),
             stills: options.stills,
             snapshots: options.snapshots,
             talkback: options.talkback,

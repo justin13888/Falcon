@@ -156,6 +156,53 @@ pub enum ChunkTier {
     Discard,
 }
 
+/// Why footage was deleted (adr/0095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletionReason {
+    /// The camera's recording mode does not keep it.
+    Discarded,
+    /// It was past the days its tier is kept.
+    Expired,
+    /// The camera was over its quota.
+    Quota,
+    /// The store was filling up.
+    Evicted,
+}
+
+impl DeletionReason {
+    const ALL: [Self; 4] = [Self::Discarded, Self::Expired, Self::Quota, Self::Evicted];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Discarded => "discarded",
+            Self::Expired => "expired",
+            Self::Quota => "quota",
+            Self::Evicted => "evicted",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.as_str() == s)
+    }
+}
+
+/// What was deleted of an hour of a camera's footage for one reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FootageDeletion {
+    pub camera_id: CameraId,
+    pub reason: DeletionReason,
+    /// Start of the earliest chunk deleted.
+    pub started_at: Timestamp,
+    /// End of the latest. What was kept in between is not told apart here.
+    pub ended_at: Timestamp,
+    pub chunks: u64,
+    pub size_bytes: u64,
+    /// When the last of them was deleted.
+    pub deleted_at: Timestamp,
+}
+
 impl ChunkTier {
     #[must_use]
     pub fn as_str(self) -> &'static str {

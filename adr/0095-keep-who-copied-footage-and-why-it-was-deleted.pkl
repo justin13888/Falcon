@@ -1,0 +1,45 @@
+amends "Adr.pkl"
+
+id = 95
+title = "Keep who copied footage and why footage was deleted"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "The audit log says who changed what, but not who took a copy of footage. Retention, quotas and eviction delete footage and leave only counters behind."
+  "Whoever relies on footage as evidence has to say who had a copy, and that a missing range was deleted by a rule and not by a person."
+  "Eight cameras seal 11,520 chunks a day, and in time as many are deleted each day. A download is many range requests."
+}
+decision {
+  "The audit log gets `export.create`, `export.download` and `clip.download`, each with the caller, their address, and the camera and range. The API shows that range as `footage`."
+  "A download is one entry for each caller and file, however many requests it takes. One not asked for in 10 minutes has ended, and asking again is another. This is kept in memory by each server."
+  "Watching live or recorded video in the player is not audited, though whoever watches can keep a copy. Neither are still pictures."
+  "As before, an entry that cannot be written is logged and does not stop the request."
+  "Each deletion by retention, a quota or eviction is added to a table, `footage_deletions`, in the transaction that deletes the chunk's row. It has one row for each camera, hour of footage and reason: the first start, the last end, how many chunks and bytes, and when the last went."
+  "The reasons are `discarded`, `expired`, `quota` and `evicted`. A chunk with no footage in it is not counted."
+  "Whoever may see a camera may read what was deleted of its footage, at `GET /api/cameras/{camera_id}/footage-deletions`."
+  "These rows are never deleted, and they outlive the camera."
+}
+consequences {
+  "Eight cameras add at most 192 rows a day for each reason, about 70,000 a year for one."
+  "A row's range can hold footage that was kept: an event in an hour whose rest expired. The timeline says what is there."
+  "Footage lost any other way, with a disk or by hand, has no row. Its absence from both the timeline and this list is what says so."
+  "The database can be altered by whoever runs the server, so neither record proves anything against them."
+}
+alternatives {
+  new {
+    option = "An audit entry for each sweep and camera"
+    rejectedBecause =
+      "A camera that records all day expires footage at every sweep, so the entries of people would be lost among thousands of a server's own."
+  }
+  new {
+    option = "Entries written once an hour from memory"
+    rejectedBecause = "A crash would delete footage and forget that it did."
+  }
+  new {
+    option = "Refuse a download whose entry cannot be written"
+    rejectedBecause =
+      "A full database would then keep the owner from saving footage just when it matters."
+  }
+}
+issues { 164 }
+tags { "security"; "recording" }

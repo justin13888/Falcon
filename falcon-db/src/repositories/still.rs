@@ -651,7 +651,7 @@ mod tests {
         };
         assert_eq!(due().await, [bare.id]);
 
-        chunks.delete(&inside).await.unwrap();
+        chunks.delete(&inside, None).await.unwrap();
         assert_eq!(due().await, [bare.id, covered.id]);
 
         // An open chunk reaches now, so it covers what started before it
