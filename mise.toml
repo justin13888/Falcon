@@ -33,8 +33,8 @@ biome = "2.6.8"
 # Pages builds it.
 bun = "1.4.3"
 
-# `test`, `test:embed-ui`, `lint`, `all-features` and `docs:check` wait for
-# `ui:install` and `ui:build` when those are in the same run, as they are
+# `test`, `test:doc`, `test:embed-ui`, `lint`, `all-features` and `docs:check`
+# wait for `ui:install` and `ui:build` when those are in the same run, as they are
 # under `check`; alone, they neither run nor wait for them. Asserted by
 # .github/ci/check_order_test.sh.
 #
@@ -60,6 +60,11 @@ description = "Correctness: what falcon-server serves with the ops UI embedded"
 # without the app in it, and the smoke test runs the one it finds there.
 wait_for = ["ui:install", "ui:build", "test"]
 run = "cargo nextest run -p falcon-server --features embed-ui -E 'test(ui::) or binary(smoke)'"
+
+[tasks."test:doc"]
+description = "Correctness: the workspace's doctests, which nextest does not run"
+wait_for = ["ui:install", "ui:build"]
+run = "cargo test --workspace --doc"
 
 [tasks."format:check"]
 description = "Formatting"
@@ -436,16 +441,18 @@ run = [
 ]
 
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, issue forms, ops UI, docs site"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit messages and their rule, CI path filters, issue forms, ops UI, docs site"
 depends = [
     "format:check",
     "lint",
     "test",
+    "test:doc",
     "test:embed-ui",
     "all-features",
     "docs:check",
     "adr:check",
     "adr:test",
+    "commits:check",
     "commits:test",
     "ci:test",
     "templates:check",

@@ -46,7 +46,7 @@ Not part of `mise run check`. CI runs them on `master` or for a release.
 
 | When | Runs |
 | --- | --- |
-| Pull request | what `mise run check` does, skipping what the change cannot reach |
+| Pull request | what `mise run check` does and the web app's screens (`mise run ui:e2e`), skipping what the change cannot reach |
 | `master` | that in full, plus every feature combination, coverage, the image, the chart and `cargo-deny` |
 | Release pull request | that, plus arm64 images, the CPU budget and the end-to-end tests |
 | Every night | benchmarks, and 10 minutes of each fuzz target |

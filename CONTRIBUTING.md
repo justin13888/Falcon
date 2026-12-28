@@ -28,6 +28,7 @@ frontend needs Node 22 (`mise run ui:build`), and a `falcon` built without
 | Task | Command |
 |---|---|
 | Correctness | `mise run test` |
+| Doctests | `mise run test:doc` |
 | Formatting | `mise run format` / `mise run format:check` |
 | Lints | `mise run lint` |
 | Coverage | `mise run coverage` |

@@ -17,7 +17,7 @@ fmt = true
 # [workspace.lints]). A baseline cannot absorb that: cargo stops at the
 # first failing crates, so which findings each run reports is a race.
 clippy = false
-# `mise run test`, and the doctests.
+# `mise run test`, and the doctests (`mise run test:doc`).
 test = "nextest"
 # Tests, docs and coverage run at the default feature set.
 features = "default"
