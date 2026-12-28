@@ -59,6 +59,9 @@ else
   fail "single: one claim for everything"
 fi
 expect "single: the scheduler is told what it needs" "memory: 1Gi" "$single"
+# Kubernetes would set FALCON_PORT and others for a Service named `falcon`, and
+# Falcon refuses a FALCON_ variable it does not know.
+expect "single: no variables for the namespace's Services" "enableServiceLinks: false" "$single"
 refuse "single: no PDB" "kind: PodDisruptionBudget" "$single"
 refuse "single: no NetworkPolicy" "kind: NetworkPolicy" "$single"
 refuse "single: no ServiceMonitor" "kind: ServiceMonitor" "$single"
