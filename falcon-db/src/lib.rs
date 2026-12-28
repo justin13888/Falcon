@@ -46,6 +46,7 @@ pub use repositories::{
 };
 pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use repositories::{IdentityRepo, SqlxIdentityRepo};
+pub use repositories::{OidcLogin, OidcLoginRepo, SqlxOidcLoginRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
