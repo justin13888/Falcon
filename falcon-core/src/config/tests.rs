@@ -17,8 +17,8 @@ fn defaults_validate_and_have_sensible_shape() {
         let cfg = FalconConfig::default();
         cfg.validate()
             .map_err(|e| figment::Error::from(e.to_string()))?;
-        assert_eq!(cfg.server.bind, "0.0.0.0:3000");
-        assert_eq!(cfg.server.ops_bind, "0.0.0.0:9464");
+        assert_eq!(cfg.server.bind, "127.0.0.1:3000");
+        assert_eq!(cfg.server.ops_bind, "127.0.0.1:9464");
         assert!(cfg.storage.fallback_budget.as_secs() == 10);
         Ok(())
     });
@@ -29,6 +29,7 @@ fn defaults_validate_and_have_sensible_shape() {
 #[test]
 fn ops_bind_must_differ_from_the_main_bind() {
     let mut server = ServerConfig {
+        bind: "0.0.0.0:3000".to_string(),
         ops_bind: "0.0.0.0:3000".to_string(),
         ..ServerConfig::default()
     };

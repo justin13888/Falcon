@@ -9,7 +9,8 @@ use validator::{Validate, ValidationError};
 #[serde(deny_unknown_fields, default)]
 #[validate(schema(function = "validate_server_config"))]
 pub struct ServerConfig {
-    /// `host:port` to bind the HTTP server (API, streams, web app).
+    /// `host:port` to bind the HTTP server (API, streams, web app). This
+    /// machine alone unless set (adr/0100).
     #[validate(length(min = 3))]
     pub bind: String,
     /// `host:port` of the operations listener (adr/0076): `/metrics`, served
@@ -71,8 +72,8 @@ fn validate_server_config(cfg: &ServerConfig) -> Result<(), ValidationError> {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind: "0.0.0.0:3000".to_string(),
-            ops_bind: "0.0.0.0:9464".to_string(),
+            bind: "127.0.0.1:3000".to_string(),
+            ops_bind: "127.0.0.1:9464".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
             enable_ui: true,

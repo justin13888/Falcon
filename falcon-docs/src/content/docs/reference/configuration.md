@@ -35,8 +35,8 @@ then environment variables.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `bind` | `"0.0.0.0:3000"` | address of the API, streams and web app |
-| `ops_bind` | `"0.0.0.0:9464"` | address of metrics and probes. No authentication: keep it private |
+| `bind` | `"127.0.0.1:3000"` | address of the API, streams and web app. `0.0.0.0` listens on every interface, as a container needs |
+| `ops_bind` | `"127.0.0.1:9464"` | address of metrics and probes. No authentication: keep it private |
 | `public_origin` | see below | the address users open, such as `https://falcon.example.com`. Playlist URLs are built from it |
 | `cors_allow_origins` | `[]` | other origins that may call the API |
 | `enable_ui` | `true` | serve the web app at `/ui` |

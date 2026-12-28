@@ -43,6 +43,10 @@ services:
     stop_grace_period: 60s
     environment:
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set FALCON_MASTER_KEY}"
+      # Whichever configuration file is mounted. `ports:` decides who can
+      # connect.
+      FALCON_SERVER__BIND: "0.0.0.0:3000"
+      FALCON_SERVER__OPS_BIND: "0.0.0.0:9464"
       # HLS playlists carry absolute URLs built from public_origin, so it is
       # the origin Caddy serves.
       FALCON_SERVER__PUBLIC_ORIGIN: "https://${FALCON_DOMAIN:-localhost}"
