@@ -67,8 +67,8 @@ pub(super) fn parse_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
 
     let width_mbs = pic_width_in_mbs_minus1 + 1;
     let height_map = pic_height_in_map_units_minus1 + 1;
-    let width = width_mbs * 16;
-    let height = (2 - frame_mbs_only_flag) * height_map * 16;
+    let width = width_mbs.checked_mul(16)?;
+    let height = height_map.checked_mul((2 - frame_mbs_only_flag) * 16)?;
 
     // Chroma subsampling for the crop units.
     let (sub_w, sub_h) = match chroma_format_idc {
@@ -83,8 +83,8 @@ pub(super) fn parse_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
     } else {
         sub_h * (2 - frame_mbs_only_flag)
     };
-    let width = width.checked_sub(crop_unit_x * (crop_l + crop_r))?;
-    let height = height.checked_sub(crop_unit_y * (crop_t + crop_b))?;
+    let width = width.checked_sub(crop_l.checked_add(crop_r)?.checked_mul(crop_unit_x)?)?;
+    let height = height.checked_sub(crop_t.checked_add(crop_b)?.checked_mul(crop_unit_y)?)?;
     Some((width, height))
 }
 
@@ -92,7 +92,7 @@ pub(super) fn parse_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
 /// H.264 and H.265 share the byte pattern, so one routine serves both.
 pub(super) fn remove_emulation_prevention(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
-    let mut zeros = 0u8;
+    let mut zeros = 0usize;
     let mut i = 0;
     while i < data.len() {
         let b = data[i];

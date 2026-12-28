@@ -19,6 +19,17 @@ PostgreSQL tests start a server in Docker or Podman.
   issuer, PostgreSQL, configuration builders.
 - Examples under `examples/` show what would surprise somebody new.
 
+## Fuzzing
+
+`mise run fuzz` feeds broken input to everything of ours that reads what a
+camera sends: H.264 and H.265 parameter sets and frames, AAC configuration,
+and ONVIF answers. It runs every night. `fuzz/seeds/` has real input to start
+from. **Turn a crash it finds into a unit test**, then fix it.
+
+A new parser of camera data needs a target in `fuzz/fuzz_targets/`. RTSP and
+SDP are read by `retina`, and video is decoded by OpenH264; neither is fuzzed
+here.
+
 ## End to end
 
 Not part of `mise run check`. CI runs them on `master` or for a release.
@@ -38,5 +49,6 @@ Not part of `mise run check`. CI runs them on `master` or for a release.
 | Pull request | what `mise run check` does, skipping what the change cannot reach |
 | `master` | that in full, plus every feature combination, coverage, the image, the chart and `cargo-deny` |
 | Release pull request | that, plus arm64 images, the CPU budget and the end-to-end tests |
+| Every night | benchmarks, and 10 minutes of each fuzz target |
 
 `mise run features:check` and `mise run coverage` run the slow parts locally.

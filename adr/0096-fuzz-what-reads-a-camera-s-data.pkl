@@ -1,0 +1,36 @@
+amends "Adr.pkl"
+
+id = 96
+title = "Fuzz what reads a camera's data, on the stable toolchain"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "A camera is a device somebody else may control. Falcon parses its H.264 and H.265 parameter sets, its AAC configuration and its ONVIF XML with code of its own."
+  "That code is safe Rust, so broken input can panic it, make it loop or give a wrong answer, but not corrupt memory. Tests cover only the broken input somebody thought of."
+  "cargo-fuzz asks for a nightly toolchain, for its sanitizers. Record 56 has the workspace use none."
+}
+decision {
+  "`fuzz/` has a libFuzzer target for each kind of camera data that Falcon parses itself: `video`, `audio` and `onvif`. `mise run fuzz` runs them, and nightly.yml does so for 10 minutes each."
+  "They build on the stable toolchain with no sanitizer. An overflow, a failed assertion, 5 s on one input and 1 GB of memory are failures too."
+  "`fuzz/` is a workspace of its own, so libFuzzer never reaches Falcon's build or lock file. What it calls in `falcon-ingest` is compiled only under `cfg(fuzzing)`."
+  "A crash becomes a unit test in the crate it is in. `fuzz/seeds/` keeps real input, not crashes."
+}
+consequences {
+  "The nightly run can fail on a commit that changed nothing near it. The failure is a real defect all the same."
+  "The first run found an H.264 picture size that overflowed: a picture 268 million macroblocks wide read as 1280x720."
+  "RTSP and SDP are parsed by retina and video is decoded by OpenH264, which is C++. Neither is covered: a defect there is for its own project's fuzzing to find."
+}
+alternatives {
+  new {
+    option = "Property tests on random bytes, in the ordinary suite"
+    rejectedBecause =
+      "Random bytes are refused at the first field. Coverage feedback is what gets a fuzzer to the last."
+  }
+  new {
+    option = "A nightly toolchain and AddressSanitizer"
+    rejectedBecause =
+      "It finds memory errors, which code that forbids `unsafe` does not have, at the price of a second toolchain."
+  }
+}
+issues { 168 }
+tags { "security"; "ci" }

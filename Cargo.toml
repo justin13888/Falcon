@@ -212,6 +212,8 @@ unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unused_must_use = "deny"
 unreachable_pub = "warn"
+# cargo-fuzz sets `fuzzing`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [workspace.lints.clippy]
 # Substantive correctness / hygiene lints. Pedantic / nursery groups are

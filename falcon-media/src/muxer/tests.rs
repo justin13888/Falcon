@@ -6,6 +6,7 @@ use super::annexb::{annexb_to_avcc, annexb_to_hvcc};
 use super::audio::write_audio_sample_entry;
 use super::codec::{codec_info_from_params, find_child, stsd_entries};
 use super::dimensions::parse_sps_dimensions;
+use super::hevc::parse_hevc_sps;
 use super::*;
 use crate::frame::{FrameKind, VideoCodec};
 
@@ -1075,4 +1076,89 @@ fn sps_dimension_parse_basic() {
         0x00, 0x80, 0x00, 0x00, 0x1e, 0x07, 0x8c, 0x18, 0xcb,
     ];
     assert_eq!(parse_sps_dimensions(&sps), Some((1280, 720)));
+}
+
+/// MSB-first bits, for parameter sets no encoder would write.
+#[derive(Default)]
+struct Bits(Vec<bool>);
+
+impl Bits {
+    fn u(mut self, n: u32, value: u32) -> Self {
+        self.0
+            .extend((0..n).rev().map(|bit| (value >> bit) & 1 == 1));
+        self
+    }
+
+    /// Unsigned Exp-Golomb.
+    fn ue(self, value: u32) -> Self {
+        let zeros = (value + 1).ilog2();
+        self.u(zeros, 0).u(zeros + 1, value + 1)
+    }
+
+    fn bytes(mut self) -> Vec<u8> {
+        self.0.resize(self.0.len().next_multiple_of(8), false);
+        let byte = |bits: &[bool]| {
+            bits.iter()
+                .fold(0, |byte, &bit| (byte << 1) | u8::from(bit))
+        };
+        self.0.chunks(8).map(byte).collect()
+    }
+}
+
+/// A Baseline SPS of a size in macroblocks and a crop.
+fn h264_sps(width: u32, height: u32, crop: [u32; 4]) -> Vec<u8> {
+    let head = Bits::default().u(8, 0x67).u(8, 66).u(8, 0).u(8, 31);
+    let head = head.ue(0).ue(0).ue(2).ue(1).u(1, 0);
+    let size = head.ue(width - 1).ue(height - 1).u(1, 1).u(1, 1).u(1, 1);
+    crop.into_iter().fold(size, Bits::ue).u(1, 1).bytes()
+}
+
+/// A Main SPS of a size in samples and a crop.
+fn h265_sps(width: u32, height: u32, crop: [u32; 4]) -> Vec<u8> {
+    let head = Bits::default().u(16, 0x4201).u(8, 1).u(8, 1);
+    let head = head.u(32, u32::MAX).u(32, u32::MAX).u(16, 0xffff).u(8, 60);
+    let size = head.ue(0).ue(1).ue(width).ue(height).u(1, 1);
+    let crop = crop.into_iter().fold(size, Bits::ue);
+    crop.ue(0).ue(0).u(1, 1).bytes()
+}
+
+/// A size or a crop past what 32 bits hold is no size. It is not one that
+/// wrapped round until it looked right.
+#[test]
+fn a_picture_size_that_overflows_is_none() {
+    let h265 = |sps: &[u8]| parse_hevc_sps(sps).map(|info| (info.width, info.height));
+    let (none, most) = ([0; 4], u32::MAX - 1);
+    assert_eq!(
+        parse_sps_dimensions(&h264_sps(80, 45, [0, 0, 0, 4])),
+        Some((1280, 712))
+    );
+    assert_eq!(h265(&h265_sps(1280, 720, [0, 0, 0, 4])), Some((1280, 712)));
+
+    let huge = 1 << 28;
+    for (width, height) in [(huge + 80, 45), (80, huge + 45)] {
+        let sps = h264_sps(width, height, none);
+        assert_eq!(parse_sps_dimensions(&sps), None, "{width}x{height}");
+    }
+    for crop in [
+        [most, 2, 0, 0],
+        [0, 0, most, 2],
+        [1 << 31, 0, 0, 0],
+        [0, 0, 1 << 31, 0],
+    ] {
+        let sps = h264_sps(80, 45, crop);
+        assert_eq!(parse_sps_dimensions(&sps), None, "H.264 less {crop:?}");
+        let sps = h265_sps(1280, 720, crop);
+        assert_eq!(h265(&sps), None, "H.265 less {crop:?}");
+    }
+}
+
+/// Emulation prevention is removed after however many zeros.
+#[test]
+fn emulation_prevention_is_removed_after_any_run_of_zeros() {
+    for zeros in [2, 255, 256, 257, 600] {
+        let mut data = vec![0; zeros];
+        data.extend([3, 1]);
+        let removed = remove_emulation_prevention(&data);
+        assert_eq!((removed.len(), removed.last()), (zeros + 1, Some(&1)));
+    }
 }

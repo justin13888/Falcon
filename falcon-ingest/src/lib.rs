@@ -4,6 +4,9 @@
 //! (adr/0077).
 
 mod factory;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod ingest;
 mod keyframe;
 mod onvif;

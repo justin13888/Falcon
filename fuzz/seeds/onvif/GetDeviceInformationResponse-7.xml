@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+            <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope">
+              <SOAP-ENV:Body>
+                <ns1:GetDeviceInformationResponse xmlns:ns1="http://www.onvif.org/ver10/device/wsdl">
+                  <ns1:Manufacturer>ExampleCorp</ns1:Manufacturer>
+                  <ns1:Model>EC-2000 &amp; Co</ns1:Model>
+                </ns1:GetDeviceInformationResponse>
+              </SOAP-ENV:Body>
+            </SOAP-ENV:Envelope>

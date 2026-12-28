@@ -1,5 +1,6 @@
-# Falcon CI, nightly tier (adr/0026): benchmarks on master's head.
-# Informational only, never gating — shared runners are too noisy for
+# Falcon CI, nightly tier (adr/0026): benchmarks on master's head, and the
+# fuzz targets (adr/0096), whose failure is a real crash. The benchmarks are
+# informational only, never gating — shared runners are too noisy for
 # thresholds (docs/contributing/benchmarks.md). Authoritative numbers come
 # from on-device runs of the same commands, recorded under
 # falcon-bench/baselines/. The one benchmark that gates, the CPU budget,
@@ -18,6 +19,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: rustup toolchain install
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - name: Fuzz
+        run: mise run fuzz
+        env:
+          FALCON_FUZZ_SECONDS: "600"
+      - name: Upload the input that crashed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
   bench:
     runs-on: ubuntu-latest
     steps:
