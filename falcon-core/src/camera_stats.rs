@@ -21,14 +21,14 @@ use parking_lot::{Mutex, RwLock};
 use crate::alerts::{CameraDelivery, CameraWatch};
 use crate::ids::CameraId;
 
+mod latency;
+
+pub use latency::LatencySummary;
+use latency::{push_sample, recent, summarise};
+
 /// Seconds the bitrate and frame rate are averaged over: long enough to
 /// span a few keyframes, which carry most of a stream's bytes.
 const RATE_WINDOW_SECS: u64 = 10;
-/// How far back latencies are summarised.
-const LATENCY_WINDOW: Duration = Duration::from_secs(60);
-/// Most latencies kept: a minute at 34 a second. A faster stream is
-/// summarised over its latest samples only.
-const LATENCY_SAMPLES: usize = 2_048;
 /// Minutes gaps are counted over: a day.
 const GAP_WINDOW_MINS: u64 = 24 * 60;
 /// A hole longer than this is a gap: the tolerance of the playback
@@ -136,13 +136,6 @@ pub struct GapSummary {
     pub open: bool,
 }
 
-/// Latencies over the last minute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LatencySummary {
-    pub mean: Duration,
-    pub p95: Duration,
-}
-
 /// One camera's running measurements.
 #[derive(Debug)]
 pub struct CameraMeter {
@@ -162,6 +155,8 @@ struct State {
     /// When the last video frame came, in this session or an earlier one.
     last_frame: Option<Instant>,
     footage_end: Option<Timestamp>,
+    /// When footage was last stored.
+    footage_stored: Option<Instant>,
     /// Minutes in which a gap ended, oldest first.
     gaps: VecDeque<GapMinute>,
     decodes: VecDeque<(Instant, Duration)>,
@@ -275,6 +270,7 @@ impl CameraMeter {
             .unwrap_or(start);
         let minute = self.second(now) / 60;
         let mut state = self.state.lock();
+        state.footage_stored = Some(now);
         let (previous, tolerance) = match state.footage_end.replace(end) {
             Some(previous) => (previous, GAP_TOLERANCE),
             // The first footage closes the gap a snapshot reported open.
@@ -311,7 +307,9 @@ impl CameraMeter {
             camera_id,
             running_for: now.saturating_duration_since(self.epoch),
             last_frame_ago: state.last_frame.map(|at| now.saturating_duration_since(at)),
-            last_footage_at: state.footage_end,
+            last_footage_ago: state
+                .footage_stored
+                .map(|at| now.saturating_duration_since(at)),
         }
     }
 
@@ -366,33 +364,6 @@ fn rate(seconds: &VecDeque<Second>, began: u64, now: u64) -> Option<StreamRate> 
     Some(StreamRate {
         bits_per_second: bytes as f64 * 8.0 / span,
         frames_per_second: frames as f64 / span,
-    })
-}
-
-fn push_sample(samples: &mut VecDeque<(Instant, Duration)>, now: Instant, value: Duration) {
-    if samples.len() == LATENCY_SAMPLES {
-        samples.pop_front();
-    }
-    samples.push_back((now, value));
-}
-
-fn recent(samples: &VecDeque<(Instant, Duration)>, now: Instant) -> Vec<Duration> {
-    samples
-        .iter()
-        .filter(|(at, _)| now.saturating_duration_since(*at) <= LATENCY_WINDOW)
-        .map(|(_, value)| *value)
-        .collect()
-}
-
-/// The mean and the nearest-rank 95th percentile.
-fn summarise(mut values: Vec<Duration>) -> Option<LatencySummary> {
-    values.sort_unstable();
-    let rank = (values.len() * 95).div_ceil(100);
-    let p95 = *values.get(rank.checked_sub(1)?)?;
-    let total: Duration = values.iter().sum();
-    Some(LatencySummary {
-        mean: total / u32::try_from(values.len()).unwrap_or(u32::MAX),
-        p95,
     })
 }
 
@@ -461,6 +432,10 @@ mod tests {
         meter.session_ended();
         meter.frame_at(meter.epoch + secs(25.0), 10, false);
         assert_eq!(ago(30.0).last_frame_ago, Some(secs(10.0)));
+        assert_eq!(ago(30.0).last_footage_ago, None);
+        // Whatever time of day it is of.
+        meter.footage_at(meter.epoch + secs(27.0), Timestamp::UNIX_EPOCH, secs(2.0));
+        assert_eq!(ago(30.0).last_footage_ago, Some(secs(3.0)));
 
         let watched = |stats: &CameraStats| {
             stats
@@ -633,7 +608,7 @@ mod tests {
             let latency = snapshot.inference_latency.unwrap();
             prop_assert!(latencies_ms.contains(&(latency.p95.as_millis() as u64)));
             let state = meter.state.lock();
-            prop_assert!(state.inferences.len() <= LATENCY_SAMPLES);
+            prop_assert!(state.inferences.len() <= latency::LATENCY_SAMPLES);
             prop_assert!(state.seconds.len() as u64 <= RATE_WINDOW_SECS + 1);
             prop_assert!(state.gaps.len() as u64 <= GAP_WINDOW_MINS);
         }

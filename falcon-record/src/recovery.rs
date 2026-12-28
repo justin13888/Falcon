@@ -239,7 +239,9 @@ async fn recover_one(
         counter!("falcon_recovery_fragments_dropped_total").increment(dropped);
     }
 
-    let Some(last) = recovered.kept.checked_sub(1).and_then(|i| index.get(i)) else {
+    let kept = index.iter().take(recovered.kept);
+    let ends = kept.map(|s| fragment_end(s.started_at, s.duration_seconds));
+    let Some(ended_at) = ends.max() else {
         // Nothing survived: the chunk goes, with whatever bytes it has.
         chunks.delete(key, None).await?;
         media.delete(&storage_key).await?;
@@ -258,7 +260,6 @@ async fn recover_one(
         }
         RecoverySource::Missing => recovered.size,
     };
-    let ended_at = fragment_end(last.started_at, last.duration_seconds);
     // Whether its writer saw motion died with it: count it as motion, so
     // a motion-mode camera keeps footage it cannot judge (adr/0066).
     chunks.seal(key, ended_at, size, true).await?;

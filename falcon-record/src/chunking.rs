@@ -33,12 +33,26 @@ struct OpenChunk {
     /// chunk.
     _claim: ChunkClaim,
     recording_id: RecordingId,
+    /// Start of its first fragment, and no other starts earlier.
+    started_at: Timestamp,
     /// Media held so far: the sum of its fragments' durations.
     media: Duration,
-    /// End of its last fragment.
+    /// The latest end of its fragments.
     ended_at: Timestamp,
     /// The motion gate saw motion in one of its fragments (adr/0066).
     motion: bool,
+}
+
+impl OpenChunk {
+    /// Whether a fragment that starts at `started_at` can go into this
+    /// chunk. Holds and retention find footage by the time between a chunk's
+    /// start and end, so one goes neither before its start, as when the
+    /// clock was set back, nor so far past its end that the chunk would
+    /// claim time it has nothing of.
+    fn reaches(&self, started_at: Timestamp, target: Duration) -> bool {
+        let hole = Duration::try_from(started_at.duration_since(self.ended_at));
+        started_at >= self.started_at && hole.unwrap_or_default() <= target
+    }
 }
 
 /// Where a fragment landed.
@@ -79,9 +93,9 @@ impl ChunkWriter {
     }
 
     /// Append one finished segment to the open chunk, opening one first
-    /// when none is open or the open one belongs to another recording
-    /// (which is sealed first: a chunk never spans recordings, whose init
-    /// segments differ).
+    /// when none is open or the open one cannot take it, and is sealed: it
+    /// belongs to another recording, whose init segment differs, or the
+    /// clock was stepped since ([`OpenChunk::reaches`]).
     pub(crate) async fn append(
         &self,
         recording_id: RecordingId,
@@ -92,10 +106,9 @@ impl ChunkWriter {
         motion: bool,
     ) -> Result<Appended, RecordError> {
         let mut open = self.open.lock().await;
-        if open
-            .as_ref()
-            .is_some_and(|chunk| chunk.recording_id != recording_id)
-        {
+        if open.as_ref().is_some_and(|chunk| {
+            chunk.recording_id != recording_id || !chunk.reaches(started_at, self.target)
+        }) {
             self.seal_locked(&mut open).await?;
         }
         if open.is_none() {
@@ -105,9 +118,12 @@ impl ChunkWriter {
         let range = self.media.append(&chunk.key, self.camera_id, body).await?;
         chunk.media = chunk.media.saturating_add(duration);
         chunk.motion |= motion;
-        chunk.ended_at = started_at
+        // The latest end, not the last: a clock set back by less than the
+        // chunk holds leaves them apart.
+        let ended_at = started_at
             .checked_add(SignedDuration::try_from(duration).unwrap_or(SignedDuration::ZERO))
             .unwrap_or(started_at);
+        chunk.ended_at = chunk.ended_at.max(ended_at);
         Ok(Appended {
             key: chunk.key.as_str().to_string(),
             range,
@@ -193,6 +209,7 @@ impl ChunkWriter {
             key: storage_key,
             _claim: claim,
             recording_id,
+            started_at,
             media: Duration::ZERO,
             ended_at: started_at,
             motion: false,

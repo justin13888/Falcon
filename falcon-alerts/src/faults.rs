@@ -241,14 +241,20 @@ impl FaultMonitor {
         // Nothing can have been stored of the time it was silent, and a
         // camera that restarted since the last check, to deliver at once,
         // knows only of the footage stored since.
-        let from =
-            (*camera.delivering_since.get_or_insert(now)).max(before(now, delivery.running_for));
-        let stored_until = delivery.last_footage_at.map_or(from, |at| at.max(from));
-        if between(stored_until, now) < GAP_AFTER {
+        let since = camera.delivering_since.get_or_insert(now);
+        // The clock was set back: counted from now, not from what is yet to
+        // come.
+        *since = (*since).min(now);
+        let not_stored_for = between(*since, now)
+            .min(delivery.running_for)
+            .min(delivery.last_footage_ago.unwrap_or(Duration::MAX));
+        if not_stored_for < GAP_AFTER {
             camera.gap = None;
             return raised;
         }
-        let gap = camera.gap.get_or_insert_with(|| Open::since(stored_until));
+        let gap = camera
+            .gap
+            .get_or_insert_with(|| Open::since(before(now, not_stored_for)));
         let fault = gap.fault(FaultKind::RecordingGap, id, now);
         raised.extend(self.put(&fault, &mut gap.heard).await.unwrap_or_default());
         raised

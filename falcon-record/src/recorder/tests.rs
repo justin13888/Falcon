@@ -1,3 +1,4 @@
+mod clock;
 mod full_disks;
 mod opening;
 
