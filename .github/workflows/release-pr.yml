@@ -94,6 +94,10 @@ jobs:
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
       TASK: ${{ matrix.task }}
+      # The hosted runner is slower than the target, and its four CPUs also
+      # run the cameras: this catches a regression, and the 70% of adr/0101
+      # is measured by hand.
+      FALCON_BENCH_ARGS: --max-cpu 90
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2

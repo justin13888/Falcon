@@ -2,7 +2,8 @@ amends "Adr.pkl"
 
 id = 11
 title = "CPU-first analysis on substreams with a fair inference scheduler"
-status = "accepted"
+status = "superseded"
+supersededBy = 101
 date = "2026-11-21"
 context {
   "The target is eight 1080p cameras with object detection on an Intel i5-6500: four cores and an HD 530 iGPU."

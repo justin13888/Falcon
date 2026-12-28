@@ -59,7 +59,7 @@ body:
       description: >
         CPU model, core count, RAM, and how many cameras it records.
         Falcon analyses on the CPU, so this often decides the answer.
-      placeholder: "Intel Core i5-6500, 4 cores, 16 GB, 8 cameras"
+      placeholder: "AMD Ryzen 5 5600, 6 cores, 16 GB, 8 cameras"
   - type: textarea
     id: config
     attributes:
