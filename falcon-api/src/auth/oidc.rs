@@ -143,6 +143,8 @@ impl OidcVerifier {
         let mut validation = Validation::new(header.alg);
         validation.set_audience(&[audience]);
         validation.set_issuer(&[metadata.issuer.as_str()]);
+        // Without this a token that names no audience passes as one for ours.
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
         validation.validate_nbf = true;
         validation.leeway = self.clock_skew_secs;
         let token = decode::<JwtClaims>(token, &decoding_key, &validation)
@@ -224,7 +226,7 @@ fn from_jwt_error(err: &jsonwebtoken::errors::Error, kid: String) -> AuthRejecti
         ErrorKind::ImmatureSignature => AuthFailureReason::NotYetValid,
         // A body that decoded but failed claim deserialization: it lacks
         // `sub` or `iss` (JwtClaims).
-        ErrorKind::Json(_) => AuthFailureReason::MissingClaim,
+        ErrorKind::Json(_) | ErrorKind::MissingRequiredClaim(_) => AuthFailureReason::MissingClaim,
         _ => AuthFailureReason::BadSignature,
     };
     AuthRejection::new(reason, Some(kid))
