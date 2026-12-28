@@ -30,9 +30,9 @@ use std::sync::Arc;
 
 use falcon_api::{Probes, StartupStep};
 use falcon_core::{
-    BroadcastEventBus, CameraStats, EventBus, FalconConfig, GracefulShutdown, HealthSignal,
-    MetricsHandle, ObservabilityGuard, RuntimeSettings, WallClock, await_with_timeout,
-    spawn_supervised,
+    BroadcastEventBus, CameraStats, ClockWatch, EventBus, FalconConfig, GracefulShutdown,
+    HealthSignal, MetricsHandle, ObservabilityGuard, RuntimeSettings, WallClock,
+    await_with_timeout, spawn_supervised,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
@@ -154,6 +154,10 @@ pub(crate) async fn run_server(
         wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
     let tail_handle = wire_api::spawn_journal_tail(&cluster, &journal_feed, &repos, &shutdown);
     let clock = WallClock::shared();
+    let clock_handle = spawn_supervised("clock-watch", shutdown.clone(), {
+        let (bus, cancel) = (event_bus.clone(), shutdown.child_token());
+        move || ClockWatch::new(bus.clone()).run(cancel.clone())
+    });
     // What each running camera is doing, and whether its footage is written.
     // They outlast a generation, so a settings change neither ends a fault
     // nor hides one (adr/0072).
@@ -347,7 +351,7 @@ pub(crate) async fn run_server(
     handles.push(chunk_sweep_handle);
     handles.extend(orphan_handle);
     handles.push(ops_handle);
-    handles.push(heartbeat_handle);
+    handles.extend([heartbeat_handle, clock_handle]);
     handles.extend(disk_handle);
     handles.extend(store_handle);
     handles.extend(replication_handles);

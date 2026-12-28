@@ -82,6 +82,11 @@ pub struct CameraHealth {
     /// How often frames are analysed; null while analysis is not running
     /// for the camera.
     pub analysis_rate: Option<AnalysisRate>,
+    /// Seconds the camera's own clock is ahead of the server's, negative
+    /// when behind, to within the network's delay. Footage is stamped with
+    /// the server's; the camera's is what it draws on the picture. Null when
+    /// the camera is not connected, says no time, or is over a year off.
+    pub clock_offset_seconds: Option<f64>,
 }
 
 impl CameraHealth {
@@ -105,6 +110,9 @@ impl CameraHealth {
             analysis_rate: measured
                 .and_then(|m| m.analysis_rate)
                 .map(AnalysisRate::from),
+            clock_offset_seconds: measured
+                .and_then(|m| m.clock_ahead)
+                .map(|ahead| ahead.as_secs_f64()),
         }
     }
 }

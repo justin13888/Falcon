@@ -106,6 +106,9 @@ pub struct CameraSnapshot {
     /// How often frames are analysed; `None` while no analyzer runs, or the
     /// camera is excluded for its codec.
     pub analysis_rate: Option<AnalysisRate>,
+    /// How far the camera's own clock is ahead of the server's, as it last
+    /// said in the open session.
+    pub clock_ahead: Option<SignedDuration>,
 }
 
 /// How often a camera's frames are analysed now (adr/0062).
@@ -162,6 +165,7 @@ struct State {
     decodes: VecDeque<(Instant, Duration)>,
     inferences: VecDeque<(Instant, Duration)>,
     analysis_rate: Option<AnalysisRate>,
+    clock_ahead: Option<SignedDuration>,
 }
 
 #[derive(Debug)]
@@ -197,6 +201,7 @@ impl CameraMeter {
         let mut state = self.state.lock();
         state.session = None;
         state.seconds.clear();
+        state.clock_ahead = None;
     }
 
     /// The camera delivered a frame of `bytes`, of video or audio.
@@ -223,6 +228,12 @@ impl CameraMeter {
     /// excluded for its codec and once the analyzer stopped.
     pub fn analysis_rate(&self, rate: Option<AnalysisRate>) {
         self.state.lock().analysis_rate = rate;
+    }
+
+    /// The camera's clock is this far ahead of the server's; `None` when it
+    /// gave no time.
+    pub fn camera_clock(&self, ahead: Option<SignedDuration>) {
+        self.state.lock().clock_ahead = ahead;
     }
 
     #[must_use]
@@ -329,7 +340,7 @@ impl CameraMeter {
         let last_footage_at = state.footage_end;
         let decodes = recent(&state.decodes, now);
         let inferences = recent(&state.inferences, now);
-        let analysis_rate = state.analysis_rate;
+        let (analysis_rate, clock_ahead) = (state.analysis_rate, state.clock_ahead);
         drop(state);
 
         let open = wall.duration_since(last_footage_at.unwrap_or(self.since));
@@ -346,6 +357,7 @@ impl CameraMeter {
             decoder_lag: summarise(decodes),
             inference_latency: summarise(inferences),
             analysis_rate,
+            clock_ahead,
         }
     }
 }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use falcon_core::{CameraConfig, HealthSignal};
-use falcon_ingest::{KeyframeBroadcaster, build_camera_ingest, build_substream_ingest};
+use falcon_ingest::{KeyframeBroadcaster, build_substream_ingest, construct_camera_ingest};
 use falcon_live::HlsAssembler;
 use falcon_media::{Mp4SegmentMuxer, VideoCodec};
 use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig};
@@ -29,7 +29,8 @@ impl CameraRegistry {
         // Fallible construction first: nothing is registered until the ingest
         // exists, so an error here leaves no trace. Ingest audio demux is on
         // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames` exists).
-        let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
+        let audio = self.deps.audio_frames.is_some();
+        let ingest = construct_camera_ingest(cfg, &self.deps.ingest, audio)?;
         let analysed = self.deps.analysis.is_some() && cfg.detection_enabled;
         let substream = build_substream_ingest(cfg, &self.deps.ingest)?;
         // The analyzer and the ONVIF event driver share one device motion:
@@ -43,6 +44,7 @@ impl CameraRegistry {
         }
 
         let meter = self.deps.stats.track(cfg.id);
+        let ingest = ingest.metered(meter.clone());
         let token = self.deps.shutdown.child_token();
         let mut tasks = Vec::new();
 

@@ -25,6 +25,7 @@ is in [Monitoring](../operations/monitoring.md).
 | `falcon_recovery_fragments_dropped_total` | counter | | segments a crash lost |
 | `falcon_recovery_chunk_failures_total` | counter | | chunks that could not be repaired yet |
 | `falcon_camera_restarts_total` | counter | `camera` | reconnects |
+| `falcon_clock_steps_total` | counter | `direction` | steps of the server's clock: `back` or `forward` |
 | `falcon_task_restarts_total` | counter | `task`, `cause` | tasks restarted: `panic`, `error` or `exit` |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` | RTSP timeouts: `describe`, `setup`, `play`, `read` |
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | malformed frames skipped |

@@ -192,6 +192,7 @@ async fn camera_health_reports_every_measurement() {
     meter.inferred(Duration::from_millis(40));
     meter.session_started();
     // Rates cover whole seconds only, so feed the camera until one passes.
+    meter.camera_clock(Some(jiff::SignedDuration::from_millis(-1_500)));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let cameras = loop {
         meter.frame(1_000, true);
@@ -224,6 +225,7 @@ async fn camera_health_reports_every_measurement() {
     }
 
     assert!(camera["analysis_rate"].is_null(), "no analyzer runs");
+    assert_eq!(camera["clock_offset_seconds"], -1.5);
 
     let idle = &cameras[1];
     assert_eq!(idle["camera_id"], shed.to_string());
@@ -236,6 +238,7 @@ async fn camera_health_reports_every_measurement() {
         "decoder_lag",
         "inference_latency",
         "analysis_rate",
+        "clock_offset_seconds",
     ] {
         assert!(idle[metric].is_null(), "{metric}: {}", idle[metric]);
     }
