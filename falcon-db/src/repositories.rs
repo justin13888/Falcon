@@ -31,8 +31,8 @@ mod face;
 mod face_sighting;
 mod grant;
 mod hold;
+mod identity;
 mod journal;
-mod push_identity;
 mod recording;
 mod replication;
 mod review;
@@ -80,8 +80,8 @@ pub use face_sighting::{
 };
 pub use grant::{GrantRepo, SqlxGrantRepo};
 pub use hold::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
+pub use identity::{Identity, IdentityRepo, SqlxIdentityRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
-pub use push_identity::{PushIdentityRepo, SqlxPushIdentityRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use replication::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
@@ -221,7 +221,8 @@ pub struct Repositories {
     pub alert_outbox: Arc<dyn AlertOutboxRepo>,
     pub arming: Arc<dyn ArmingRepo>,
     /// This installation's sealed Web Push key (adr/0094).
-    pub push_identity: Arc<dyn PushIdentityRepo>,
+    pub push_identity: Arc<dyn IdentityRepo>,
+    pub export_identity: Arc<dyn IdentityRepo>,
     /// The global runtime settings (adr/0046).
     pub settings: Arc<dyn SettingsRepo>,
     /// Data keys wrapped under the master key (adr/0052).
@@ -286,7 +287,8 @@ impl Repositories {
             alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
             alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
             arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
-            push_identity: Arc::new(SqlxPushIdentityRepo::new(pool.clone())),
+            push_identity: Arc::new(SqlxIdentityRepo::new(pool.clone(), Identity::Push)),
+            export_identity: Arc::new(SqlxIdentityRepo::new(pool.clone(), Identity::Exports)),
             settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
             data_keys: Arc::new(SqlxDataKeyRepo::new(pool.clone())),
             stores: Arc::new(SqlxStoreIdentityRepo::new(pool.clone())),

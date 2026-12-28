@@ -314,7 +314,8 @@ pub struct ExportArgs {
 #[derive(Debug, Subcommand)]
 pub enum ExportCommand {
     /// Make an MP4 of a camera's footage, at most 6 hours of it. With
-    /// `--output` it waits for the job and downloads the file; without, it
+    /// `--output` it waits for the job and downloads the file, and its
+    /// signed manifest to `<FILE>.manifest.json`; without, it
     /// prints the job for `falcon export download`.
     Create {
         /// The camera's name or its id.
@@ -348,12 +349,28 @@ pub enum ExportCommand {
         #[arg(value_name = "EXPORT")]
         export: Uuid,
     },
-    /// Download an export, waiting for its job if it is not ready.
+    /// Download an export and its signed manifest, which goes to
+    /// `<FILE>.manifest.json`, waiting for its job if it is not ready.
     Download {
         #[arg(value_name = "EXPORT")]
         export: Uuid,
         #[command(flatten)]
         destination: DestinationArgs,
+    },
+    /// Print the public key the server signs exports with. Keep it apart
+    /// from the exports: `falcon export verify` needs it.
+    Key,
+    /// Check a file against its signed manifest: that the server with this
+    /// key made it, and that nobody changed it since. Needs no server.
+    Verify {
+        /// The MP4.
+        file: PathBuf,
+        /// The server's public key, as `falcon export key` printed it.
+        #[arg(long, value_name = "KEY")]
+        key: String,
+        /// The manifest, if not `<FILE>.manifest.json`.
+        #[arg(long, value_name = "FILE")]
+        manifest: Option<PathBuf>,
     },
     /// Forget an export job, cancelling it if it has not finished.
     Delete {

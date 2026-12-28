@@ -93,3 +93,22 @@ or was lost with a disk.
 Exports are MP4, cut at the nearest keyframes, with gaps closed up. The audit
 log (`GET /api/audit-log`) has who made or downloaded one, of which camera and
 range. Watching is not logged.
+
+### Signed exports
+
+An export job's file has a signed manifest: its SHA-256, the camera, the range,
+what the file holds, the gaps, and any step of the server's clock in that time.
+
+```bash
+falcon export key                                # once, and keep it elsewhere
+falcon export verify front.mp4 --key KEY
+```
+
+- It shows that the server with this key made the file, and that nobody changed
+  it since. It does not show that the camera or the server's clock told the
+  truth, and nothing here binds whoever runs the server.
+- Get the key ahead of time and by another way than the file. A forger can sign
+  with a key of their own, and `verify` can only tell by the key you give it.
+- Falcon makes the key once and keeps it in the database, sealed under the
+  master key. Without a master key, exports work but are not signed.
+- Clips that download at once have no manifest.

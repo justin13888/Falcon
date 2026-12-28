@@ -12,6 +12,7 @@ mod config_import;
 mod discovery_backend;
 mod event_descriptions;
 mod event_search;
+mod export_attestor;
 mod face_memory;
 mod keys;
 mod live_path;

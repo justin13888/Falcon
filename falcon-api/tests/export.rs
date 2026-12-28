@@ -597,3 +597,45 @@ async fn copies_of_footage_are_audited() {
     );
     assert_ne!(log[0]["actor"], log[2]["actor"]);
 }
+
+#[tokio::test]
+async fn a_ready_export_has_a_signed_manifest() {
+    let (h, camera) = with_footage().await;
+    let job = submit(&h, camera, VIEWER, SIX_HOURS).await;
+    let id = id_of(&job);
+    let path = format!("/api/exports/{id}/manifest");
+    let get = async |path: &str, who: &str| h.client.get(path).bearer(who).send().await;
+    get(&path, VIEWER).await.assert_status(409);
+    h.exports.finish(id);
+
+    let job: Value = get(&format!("/api/exports/{id}"), VIEWER).await.json();
+    assert!(job["manifest_url"].as_str().unwrap().ends_with(&path));
+    let signed: Value = get(&path, VIEWER).await.json();
+    // To the space: it is what was signed.
+    assert_eq!(signed["manifest"], format!("{{\"export\":  \"{id}\"}}"));
+    assert_eq!(signed["signature"], "signature");
+    let key: Value = get("/api/export-signing-key", VIEWER).await.json();
+    assert_eq!(key["public_key"], signed["public_key"]);
+
+    let (_, other) = h.account("nina", Role::Viewer).await;
+    get(&path, &other).await.assert_status(404);
+    h.exports.lose(id, "gone");
+    get(&path, VIEWER).await.assert_status(409);
+}
+
+#[tokio::test]
+async fn an_export_the_server_could_not_sign_says_so() {
+    let (h, camera) = with_footage().await;
+    let from = "1970-01-01T00:00:00Z";
+    let body = json!({ "from": from, "to": "1970-01-01T01:00:00Z" });
+    let exports = format!("/api/cameras/{camera}/exports");
+    let job = h.client.post(&exports).bearer(VIEWER).json(&body).send();
+    let id = id_of(&job.await.json());
+    h.exports.finish(id);
+    let path = format!("/api/exports/{id}/manifest");
+    let refused = h.client.get(&path).bearer(VIEWER).send().await;
+    refused.assert_status(409);
+    let download = format!("/api/exports/{id}/download");
+    let file = h.client.get(&download).bearer(VIEWER).send().await;
+    file.assert_status(200);
+}

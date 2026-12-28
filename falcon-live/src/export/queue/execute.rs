@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use falcon_core::{ExportError, ExportId, ExportState};
-use tracing::{debug, error};
+use falcon_core::{ExportError, ExportId, ExportState, SignedManifest};
+use tracing::{debug, error, warn};
 
 use super::ExportQueue;
 use crate::error::LiveError;
 use crate::export::Clip;
+use crate::export::manifest::Statement;
 
 impl ExportQueue {
     pub(super) async fn execute(&self, id: ExportId) {
@@ -36,6 +37,20 @@ impl ExportQueue {
             .exporter
             .scan(range, timelapse, &progress, &cancelled)
             .await;
+        // Hashed while its footage is still held.
+        let outcome = match outcome {
+            Ok(Some(clip)) => clip
+                .statement(range, timelapse, &cancelled)
+                .await
+                .map(|statement| statement.map(|statement| (clip, statement))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let outcome = match outcome {
+            Ok(Some((clip, statement))) => Ok(Some((clip, self.attest(id, statement).await))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
         self.finish(id, outcome);
         self.changed.notify_one();
         self.release_hold(id).await;
@@ -64,16 +79,33 @@ impl ExportQueue {
         }
     }
 
+    /// Have the statement signed. An export is worth more without a
+    /// signature than none at all, so a failure is only told of.
+    async fn attest(&self, id: ExportId, statement: Statement) -> Option<SignedManifest> {
+        match self.exporter.attestor()?.attest(statement).await {
+            Ok(signed) => Some(signed),
+            Err(e) => {
+                warn!(export_id = %id, error = %e, "the export could not be signed");
+                None
+            }
+        }
+    }
+
     /// Record how job `id`'s scan ended.
-    fn finish(&self, id: ExportId, outcome: Result<Option<Clip>, LiveError>) {
+    fn finish(
+        &self,
+        id: ExportId,
+        outcome: Result<Option<(Clip, Option<SignedManifest>)>, LiveError>,
+    ) {
         let mut state = self.state.lock();
         // Removed while it ran: its owner no longer wants it.
         let Some(entry) = state.jobs.get_mut(&id) else {
             return;
         };
         let (job_state, label) = match outcome {
-            Ok(Some(clip)) => {
+            Ok(Some((clip, manifest))) => {
                 let size_bytes = clip.len();
+                entry.manifest = manifest;
                 entry.clip = Some(Arc::clone(clip.file()));
                 (ExportState::Ready { size_bytes }, "ready")
             }

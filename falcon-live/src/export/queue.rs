@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use falcon_core::{
     ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, ExportState, PortError,
-    Timelapse,
+    SignedManifest, Timelapse,
 };
 use falcon_db::{DbError, HoldRepo};
 use jiff::{SignedDuration, Timestamp};
@@ -280,6 +280,7 @@ impl ExportQueue {
             Entry {
                 job: job.clone(),
                 clip: None,
+                manifest: None,
                 cancelled: Arc::new(AtomicBool::new(false)),
             },
         );
@@ -372,6 +373,19 @@ impl ClipExporter for ExportQueue {
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
         let file = self.pruned().jobs.get(&id)?.clip.clone()?;
         Some(Arc::new(Clip::open(file)))
+    }
+
+    fn manifest(&self, id: ExportId) -> Option<SignedManifest> {
+        self.pruned().jobs.get(&id)?.manifest.clone()
+    }
+
+    async fn signing_key(&self) -> Result<String, PortError> {
+        match self.exporter.attestor() {
+            Some(attestor) => attestor.public_key().await,
+            None => Err(PortError::new(std::io::Error::other(
+                "this server signs no exports",
+            ))),
+        }
     }
 
     async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {

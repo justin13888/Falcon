@@ -12,6 +12,7 @@ use falcon_client::types::{
     TimelapseVariant0, TimelapseVariant1,
 };
 use falcon_client::{ByteStream, Client, DateTime, DownloadExportStreamResponse};
+use falcon_core::SignedManifest;
 use tempfile::NamedTempFile;
 
 use super::api::{body, describe, print_fields, print_json, print_table, printable, sent};
@@ -28,6 +29,14 @@ const POLL: Duration = Duration::from_secs(1);
 /// When not signed in, when the server refuses or fails the job, or when
 /// the file cannot be written whole.
 pub fn export(args: ExportArgs) -> Result<()> {
+    if let ExportCommand::Verify {
+        file,
+        key,
+        manifest,
+    } = &args.command
+    {
+        return verify(file, key, manifest.as_deref(), args.remote.json);
+    }
     let client = session::connect(&args.remote)?;
     block_on(run(&client, args))
 }
@@ -102,6 +111,15 @@ async fn run(client: &Client, args: ExportArgs) -> Result<()> {
             let job = body(client.get_export(export).await)?;
             download(client, job, file, json).await
         }
+        ExportCommand::Key => {
+            let key = body(client.export_signing_key().await)?;
+            if json {
+                return print_json(&key);
+            }
+            println!("{}", printable(&key.public_key));
+            Ok(())
+        }
+        ExportCommand::Verify { .. } => bail!("verifying needs no server"),
         ExportCommand::Delete { export } => {
             let job = body(client.get_export(export).await)?;
             body(client.delete_export(export).await)?;
@@ -138,6 +156,11 @@ fn timelapse(speed: Option<u32>, duration: Option<u32>) -> Option<CreateExportTi
 
 /// Wait for `job`, then write its MP4 to `file`.
 async fn download(client: &Client, job: Export, file: Destination, json: bool) -> Result<()> {
+    // Refused before the download, not after it.
+    let manifest = Destination::open(DestinationArgs {
+        output: manifest_path(&file.path),
+        force: file.force,
+    })?;
     let job = finished(client, job).await?;
     let answer = client
         .download_export_stream(job.id, None)
@@ -150,11 +173,45 @@ async fn download(client: &Client, job: Export, file: Destination, json: bool) -
         }
     };
     let (path, bytes) = file.write(stream, job.size_bytes.into_option()).await?;
+    // The footage is worth having without it.
+    match body(client.export_manifest(job.id).await) {
+        Ok(signed) => {
+            let text = serde_json::to_string_pretty(&signed).wrap_err("writing the manifest")?;
+            manifest.write_all(text.as_bytes())?;
+        }
+        Err(e) => eprintln!("warning: this export has no signed manifest: {e}"),
+    }
     if json {
         return print_json(&body(client.get_export(job.id).await)?);
     }
     println!("wrote {bytes} bytes to {}", path.display());
     Ok(())
+}
+
+/// Where the manifest of the export in `file` is kept.
+fn manifest_path(file: &Path) -> PathBuf {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".manifest.json");
+    path.into()
+}
+
+/// Check `file` against its manifest and say what that states.
+pub(super) fn verify(file: &Path, key: &str, manifest: Option<&Path>, json: bool) -> Result<()> {
+    let path = manifest.map_or_else(|| manifest_path(file), Path::to_path_buf);
+    let text = std::fs::read_to_string(&path)
+        .wrap_err_with(|| format!("reading the manifest {}", path.display()))?;
+    let signed: SignedManifest = serde_json::from_str(&text)
+        .wrap_err_with(|| format!("{} is not a manifest", path.display()))?;
+    let opened =
+        std::fs::File::open(file).wrap_err_with(|| format!("reading {}", file.display()))?;
+    let manifest = falcon_live::manifest::verify(opened, &signed, key)
+        .map_err(|e| eyre!("{}: {}", file.display(), printable(&e.to_string())))?;
+    if json {
+        print_json(&manifest)
+    } else {
+        println!("{} is as the server exported it", file.display());
+        print_fields(&manifest)
+    }
 }
 
 /// `job` once it is ready, saying how far it is on stderr.
@@ -255,6 +312,14 @@ impl Destination {
             written += chunk.len() as u64;
         }
         self.finish(written, expected)
+    }
+
+    /// Write `bytes`, and put the file in place.
+    fn write_all(mut self, bytes: &[u8]) -> Result<()> {
+        self.staged
+            .write_all(bytes)
+            .wrap_err_with(|| format!("writing {}", self.path.display()))?;
+        self.finish(bytes.len() as u64, None).map(drop)
     }
 
     /// Put what was written in place.

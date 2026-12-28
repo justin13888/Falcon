@@ -14,6 +14,7 @@ mod test_helpers;
 
 pub use cache::FragmentCache;
 pub use error::LiveError;
+pub use export::manifest;
 pub use export::{
     Clip, ExportQueue, Exporter, FragmentError, FragmentSample, QueueLimits, fragment_samples,
 };

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use falcon_core::{ClipRange, ExportId, ExportJob, ExportState};
+use falcon_core::{ClipRange, ExportId, ExportJob, ExportState, SignedManifest};
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 
@@ -30,6 +30,7 @@ pub(super) struct Recent {
 pub(super) struct Entry {
     pub(super) job: ExportJob,
     pub(super) clip: Option<Arc<ClipFile>>,
+    pub(super) manifest: Option<SignedManifest>,
     pub(super) cancelled: Arc<AtomicBool>,
 }
 

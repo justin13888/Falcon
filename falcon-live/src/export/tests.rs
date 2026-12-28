@@ -1016,3 +1016,58 @@ async fn an_export_of_an_unknown_camera_has_no_footage() {
         Err(ExportError::NoFootage)
     ));
 }
+
+struct Signer(manifest::ManifestKey);
+
+#[async_trait::async_trait]
+impl manifest::Attestor for Signer {
+    async fn attest(
+        &self,
+        statement: manifest::Statement,
+    ) -> Result<falcon_core::SignedManifest, falcon_core::PortError> {
+        let manifest = manifest::Manifest::new(statement, "Porch".into(), Vec::new(), "1".into());
+        self.0.sign(&manifest).map_err(falcon_core::PortError::new)
+    }
+
+    async fn public_key(&self) -> Result<String, falcon_core::PortError> {
+        Ok(self.0.public())
+    }
+}
+
+#[tokio::test]
+async fn a_jobs_manifest_is_of_the_file_it_downloads() {
+    let mut rig = rig(&two_recordings(), 2).await;
+    let key = manifest::ManifestKey::generate().unwrap();
+    let key = manifest::ManifestKey::from_pkcs8(&key).unwrap();
+    rig.exporter = rig.exporter.clone().attested_by(Arc::new(Signer(key)));
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        rig.holds.clone(),
+        QueueLimits::default(),
+    );
+    // A minute more than there is footage for.
+    let range = rig.range(0, 120);
+    let job = queue.submit("user:a".into(), range, None).await.unwrap();
+    assert!(queue.manifest(job.id).is_none());
+    queue.run_next().await;
+
+    let file = queue.download(job.id).unwrap();
+    let bytes = file.read(0, file.len() - 1).await.unwrap();
+    let mut whole = bytes.to_vec();
+    while (whole.len() as u64) < file.len() {
+        let at = whole.len() as u64;
+        whole.extend_from_slice(&file.read(at, file.len() - 1).await.unwrap());
+    }
+    let signed = queue.manifest(job.id).unwrap();
+    let key = queue.signing_key().await.unwrap();
+    let manifest = manifest::verify(&whole[..], &signed, &key).unwrap();
+    assert_eq!(manifest.file.name, file.filename());
+    assert_eq!(manifest.footage.len(), 1);
+    assert_eq!(manifest.footage[0].from, t0());
+    let end = manifest.footage[0].to;
+    let missing = manifest::Span {
+        from: end,
+        to: at(120),
+    };
+    assert_eq!(manifest.gaps, [missing]);
+}

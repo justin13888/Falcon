@@ -102,7 +102,9 @@ fn wanted(method: &Method, path: &str) -> Option<Wanted> {
         return (method == Method::GET).then_some(Wanted::Measurements);
     }
     if let Some(rest) = path.strip_prefix("/api/exports/") {
-        let id = rest.strip_suffix("/download")?;
+        let id = rest
+            .strip_suffix("/download")
+            .or_else(|| rest.strip_suffix("/manifest"))?;
         return Some(Wanted::Export(id.parse().ok()?));
     }
     let (id, rest) = path.strip_prefix("/streams/")?.split_once('/')?;

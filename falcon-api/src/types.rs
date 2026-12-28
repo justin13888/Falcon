@@ -43,7 +43,7 @@ pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, EvictionLimit, FootageEvicted, SegmentWritten,
     StreamEvent, SystemHealth,
 };
-pub use export::{CreateExport, Export, ExportStatus, Timelapse};
+pub use export::{CreateExport, Export, ExportManifest, ExportSigningKey, ExportStatus, Timelapse};
 pub use faces::{
     AssignFaces, EnrollFace, FaceIdentity, FaceLabel, FaceMatch, FaceSighting, RenameFaceIdentity,
     UnassignedFace, UnassignedFaceGroup,

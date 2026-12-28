@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use falcon_core::{
     ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, PortError, ReplicaId,
-    Timelapse,
+    SignedManifest, Timelapse,
 };
 use falcon_db::{DbError, ExportJobRepo};
 use falcon_live::ExportQueue;
@@ -201,6 +201,14 @@ impl ClipExporter for SharedExports {
 
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
         self.queue.download(id)
+    }
+
+    fn manifest(&self, id: ExportId) -> Option<SignedManifest> {
+        self.queue.manifest(id)
+    }
+
+    async fn signing_key(&self) -> Result<String, PortError> {
+        self.queue.signing_key().await
     }
 
     async fn remove(&self, id: ExportId) -> Result<Option<ExportJob>, PortError> {

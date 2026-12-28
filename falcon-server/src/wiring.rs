@@ -162,9 +162,11 @@ pub(crate) async fn run_server(
     // nor hides one (adr/0072).
     let camera_stats = CameraStats::new();
     let storage_writes = Arc::new(HealthSignal::new("storage:writes", event_bus.clone()));
+    // For what is sealed whether or not footage is encrypted.
+    let system_keys = crate::keys::envelope(&config, &repos);
     let push = Arc::new(crate::push_identity::PushIdentity::new(
         repos.push_identity.clone(),
-        crate::keys::envelope(&config, &repos),
+        system_keys.clone(),
     ));
     // The alert workers subscribe before any camera or sweeper starts, so
     // they hear every review item and storage fault (adr/0072).
@@ -216,7 +218,7 @@ pub(crate) async fn run_server(
     let key_handle =
         crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), clock.clone(), &shutdown);
     let (exports, export_handles) =
-        wire_api::spawn_export_queue(&media, &repos, &cluster, &shutdown);
+        wire_api::spawn_export_queue(&media, &repos, &system_keys, &cluster, &shutdown);
     let alert_engine: Arc<dyn falcon_core::AlertNotifier> = alert_engine;
 
     #[cfg(not(feature = "dev-noauth"))]

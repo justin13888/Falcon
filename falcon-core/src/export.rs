@@ -121,6 +121,18 @@ pub struct ExportJob {
     pub expires_at: Option<Timestamp>,
 }
 
+/// What a server says of an export, and its signature (adr/0098). The signed
+/// bytes are `manifest`'s own, so no re-encoding of this breaks it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SignedManifest {
+    /// A JSON document.
+    pub manifest: String,
+    /// The signer's Ed25519 public key, in Base64.
+    pub public_key: String,
+    /// The Ed25519 signature of `manifest`, in Base64.
+    pub signature: String,
+}
+
 /// Why an export could not be produced.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -204,6 +216,18 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// handed out is for [`job`](Self::job) to say: only while that is
     /// [`ExportState::Ready`].
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>>;
+
+    /// What this server signed of a ready job's file. `None` when it did not
+    /// run the job, or could not sign.
+    fn manifest(&self, id: ExportId) -> Option<SignedManifest>;
+
+    /// The public key manifests are signed with, in Base64: the same on
+    /// every server of one database, for as long as that lasts.
+    ///
+    /// # Errors
+    ///
+    /// The key could not be read or made.
+    async fn signing_key(&self) -> Result<String, PortError>;
 
     /// Forget a job, cancelling it if it has not finished. Returns the job
     /// as it was.
