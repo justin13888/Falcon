@@ -4,9 +4,10 @@ status: draft
 ---
 
 An alert tells you that a camera saw something you care about, or that Falcon
-stopped watching. No third-party push service is involved.
+stopped watching.
 
-Nothing is sent until you create a **rule**. Each user has their own rules,
+Nothing is sent until you create a **rule**. The Alerts page offers one for
+faults. Each user has their own rules,
 channels and notifications.
 
 ## Rules
@@ -46,16 +47,29 @@ does.
 | Channel | |
 | --- | --- |
 | Event stream | the web app and any API client, while connected; needs no setup |
-| `unified_push` | your phone, through a UnifiedPush distributor such as ntfy. **Run your own**: messages are plain JSON inside TLS, with titles and ids, never images |
+| `web_push` | [this phone or browser](#phones-and-browsers), also while the app is closed |
+| `unified_push` | your Android phone, through a UnifiedPush distributor such as ntfy. **Run your own**: messages are plain JSON inside TLS, with titles and ids, never images |
 | `webhook` | your own service; needs the `admin` role |
 
-**iPhones** have no UnifiedPush, and Falcon does not use Apple's push service.
-An iPhone is alerted only while the app is open. A webhook can reach it
-through a service you run.
-
 A failed delivery is retried 10 times, from 10 s up to an hour apart. Any
-answer in the 400s but 408, 425 and 429 fails at once, and so does a redirect. `POST /api/alerts/test`
-sends a test.
+answer in the 400s but 408, 425 and 429 fails at once, and so does a redirect.
+`POST /api/alerts/test` sends a test.
+
+## Phones and browsers
+
+Open **Alerts** on the device and choose **Alert this device**. On an iPhone or
+iPad (iOS 16.4 or later), add the app to the Home Screen first and open it from
+there. Falcon must be reached over HTTPS.
+
+- Messages go through the browser maker's push service: Apple, Google, Mozilla
+  or Microsoft. It sees that the device is alerted, and when. **It cannot read
+  the message**, which is encrypted for that browser.
+- The server only sends requests out, so it need not be reachable from the
+  internet. A firewall must let it reach `*.push.apple.com`,
+  `fcm.googleapis.com`, `*.push.services.mozilla.com` and
+  `*.notify.windows.com` on port 443.
+- In quiet hours a message makes no sound.
+- Signing out on the device ends it.
 
 ## Verify a webhook
 

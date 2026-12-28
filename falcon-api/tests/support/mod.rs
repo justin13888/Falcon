@@ -12,6 +12,7 @@
 pub mod exports;
 pub mod faces;
 pub mod photos;
+pub mod push;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -186,6 +187,7 @@ impl Harness {
                 falcon_core::WallClock::shared(),
                 Arc::new(tokio::sync::Notify::new()),
             )),
+            push: Arc::new(push::FakePush),
             camera_stats: falcon_core::CameraStats::new(),
             stills: options.stills,
             snapshots: options.snapshots,

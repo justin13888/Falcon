@@ -2,7 +2,8 @@ amends "Adr.pkl"
 
 id = 4
 title = "Built-in alerting over SSE, UnifiedPush and signed webhooks"
-status = "accepted"
+status = "superseded"
+supersededBy = 94
 date = "2026-11-21"
 context {
   "Falcon has no alerting: it was delegated to MQTT and Home Assistant, which are removed."

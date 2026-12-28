@@ -62,6 +62,8 @@ rand = { workspace = true }
 # LumaDeltaGate map (parking_lot::RwLock).
 parking_lot = { workspace = true }
 image = { workspace = true }
+# The Web Push key, wiped once it is sealed or read (adr/0094).
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

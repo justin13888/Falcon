@@ -966,7 +966,7 @@ export interface paths {
         /** Lists the caller's channels. Secrets are never listed. */
         get: operations["list_alert_channels"];
         put?: never;
-        /** Adds a channel for the caller's notifications: a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once. */
+        /** Adds a channel for the caller's notifications: a browser's push subscription, a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once. A browser belongs to whoever added it last. */
         post: operations["create_alert_channel"];
         delete?: never;
         options?: never;
@@ -1517,6 +1517,23 @@ export interface paths {
          *     and 503 when it does not answer or ends the audio early.
          */
         post: operations["talk_to_camera"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/push-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The key a browser subscribes with (`applicationServerKey`), before it is added as a `web_push` channel. */
+        get: operations["get_push_key"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3156,7 +3173,7 @@ export interface components {
          * @description How a channel delivers.
          * @enum {string}
          */
-        AlertChannelKind: "webhook" | "unified_push";
+        AlertChannelKind: "webhook" | "unified_push" | "web_push";
         /**
          * @description Where a user's notifications are delivered. Its secret is never shown
          *     again after creation.
@@ -3170,18 +3187,28 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
+        /** @description The `keys` of a browser's `PushSubscription`, base64url. */
+        PushSubscriptionKeys: {
+            p256dh: string;
+            auth: string;
+        };
         /** @description A channel to create. */
         CreateAlertChannel: {
             /** @description 1 to 64 characters. */
             name: string;
             /** @description A webhook needs the `admin` permission. */
             kind: components["schemas"]["AlertChannelKind"];
-            /** @description An absolute `http` or `https` URL, at most 2048 characters. */
+            /**
+             * @description An absolute `http` or `https` URL, at most 2048 characters. For
+             *     `web_push`, the subscription's `endpoint`.
+             */
             url: string;
+            /** @description For `web_push`, and only for it. */
+            keys?: components["schemas"]["PushSubscriptionKeys"] | null;
         };
         /**
          * @description A channel just created. A webhook's `secret` signs its deliveries and is
-         *     shown here once; a UnifiedPush channel has none.
+         *     shown here once; other channels have none to show.
          */
         CreatedAlertChannel: {
             channel: components["schemas"]["AlertChannel"];
@@ -3795,6 +3822,11 @@ export interface components {
             score: number;
             /** @description The thumbnail, whose `review_item_id` names its event. */
             still: components["schemas"]["Still"];
+        };
+        /** @description What a browser subscribes to this server's alerts with. */
+        PushKey: {
+            /** @description The `applicationServerKey`, base64url. It never changes. */
+            public_key: string;
         };
         /** @description The running build, and where to get its source (AGPL-3.0 section 13). */
         BuildIdentity: {
@@ -20120,6 +20152,134 @@ export interface operations {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/unprocessable";
                     });
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    get_push_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushKey"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
                 };
             };
             /** @description Internal error */

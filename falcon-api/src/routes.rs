@@ -241,7 +241,8 @@ pub(crate) fn router() -> ApiRouter {
                 ])
                 .mount(kynos::routes![cameras::check_camera])
                 .mount(kynos::routes![search::search_events])
-                .mount(kynos::routes![talk::talk_to_camera]),
+                .mount(kynos::routes![talk::talk_to_camera])
+                .mount(kynos::routes![alerts::get_push_key]),
         )
         .mount(kynos::routes![system::version])
 }

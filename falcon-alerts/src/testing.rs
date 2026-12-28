@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_core::{
-    AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraDelivery, CameraGroupId,
-    CameraId, CameraWatch, Clock, DeliveryState, DueDelivery, PortError, ReplicaBacklog, UserId,
+    AlertAudience, AlertChannel, AlertChannelId, AlertDelivery, AlertDeliveryId, AlertNotification,
+    AlertOutbox, AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraDelivery,
+    CameraGroupId, CameraId, CameraWatch, Clock, DeliveryState, DueDelivery, PortError,
+    ReplicaBacklog, UserId,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -278,6 +279,15 @@ impl AlertOutbox for FakeStore {
                 None => d.state = DeliveryState::Failed,
             }
         });
+        Ok(())
+    }
+
+    async fn drop_channel(&self, id: AlertChannelId) -> Result<(), PortError> {
+        self.channels.lock().unwrap().retain(|c| c.id != id);
+        self.deliveries
+            .lock()
+            .unwrap()
+            .retain(|d| d.channel_id != id);
         Ok(())
     }
 

@@ -46,6 +46,13 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
     let cluster = crate::cluster::Cluster::alone();
     let (exports, export_workers) =
         wire_api::spawn_export_queue(&infra.media, &infra.repos, &cluster, &shutdown);
+    let push = Arc::new(crate::push_identity::PushIdentity::new(
+        infra.repos.push_identity.clone(),
+        testkit::envelope_over(
+            Some([7; 32]),
+            Arc::new(falcon_storage::MemoryDekStore::default()),
+        ),
+    ));
     let wire_alerts::Alerts {
         engine,
         handles: alert_workers,
@@ -54,6 +61,8 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
         &infra.repos,
         &clock,
         Arc::new(camera_stats.clone()),
+        push.clone(),
+        url::Url::parse("https://nvr.example").unwrap(),
         &shutdown,
     )
     .unwrap();
@@ -73,6 +82,7 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
         journal_feed: &journal_feed,
         exports: &exports,
         alerts: &alerts,
+        push: &push,
         disk_monitor: &None,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,
