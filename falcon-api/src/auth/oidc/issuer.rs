@@ -59,7 +59,11 @@ pub(super) struct Jwk {
 pub(super) struct Issuer {
     /// `auth.issuer` without a trailing slash: what accounts are linked to.
     pub configured: String,
+    /// For the requests that carry a code or a credential, which a redirect
+    /// would take along to wherever it points: it follows none.
     pub http: reqwest::Client,
+    /// For what the issuer publishes, which may be behind a redirect.
+    documents: reqwest::Client,
     ttl: Duration,
     metadata: Cached<Metadata>,
     keys: Cached<Jwks>,
@@ -71,10 +75,9 @@ impl Issuer {
             configured: issuer.as_str().trim_end_matches('/').to_owned(),
             http: reqwest::Client::builder()
                 .timeout(TIMEOUT)
-                // A redirected request would take a code or a credential
-                // along to wherever it points.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            documents: reqwest::Client::builder().timeout(TIMEOUT).build()?,
             ttl,
             metadata: Cached::default(),
             keys: Cached::default(),
@@ -124,7 +127,7 @@ impl Issuer {
 
     async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
         let response = self
-            .http
+            .documents
             .get(url)
             .send()
             .await
