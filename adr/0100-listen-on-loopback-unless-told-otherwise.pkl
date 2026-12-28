@@ -1,0 +1,28 @@
+amends "Adr.pkl"
+
+id = 100
+title = "Listen on loopback unless told otherwise"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "With no configuration both listeners were on every interface, so trying the binary offered them to the whole network. The operations listener asks for no sign-in."
+  "Falcon does not terminate TLS, so whatever reaches it from another machine should come through a proxy."
+}
+decision {
+  "`server.bind` defaults to `127.0.0.1:3000` and `server.ops_bind` to `127.0.0.1:9464`."
+  "The Helm chart, the Compose files and the example configuration name the addresses they listen on. In a container that is every interface, and what is published decides who can connect."
+  "The image sets no address. A variable there would silently override a mounted configuration file."
+}
+consequences {
+  "A bare server is reached from its own machine until `server.bind` is set."
+  "A container run without Compose or the chart, with a file that sets no address, cannot be reached though its health check passes. Its operator must set both addresses."
+}
+alternatives {
+  new {
+    option = "Also refuse requests with an unknown Host or Origin"
+    rejectedBecause =
+      "The API and streams need sign-in and cookie writes need a CSRF header (record 39). The proxy knows the hostnames, and a second list of them would refuse everyone when it is wrong."
+  }
+}
+issues { 184 }
+tags { "security"; "deploy" }

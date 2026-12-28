@@ -207,7 +207,7 @@ fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {
 
 #[test]
 fn wildcard_bind_without_public_origin_errors_naming_the_key() {
-    // Default bind is the wildcard `0.0.0.0:3000`; with no public_origin the
+    // A container binds the wildcard `0.0.0.0:3000`; with no public_origin the
     // http://{bind} fallback is unusable, so startup must refuse with a
     // message naming `server.public_origin`.
     let cfg = server_config("0.0.0.0:3000", None);

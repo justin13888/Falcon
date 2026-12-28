@@ -13,6 +13,8 @@
 # and description models the image leaves out (deploy/models.manifest.toml, adr/0055).
 
 [server]
+# Every interface: in a container, what is published decides who can connect.
+# Outside one, leave both out to listen on this machine alone.
 bind = "0.0.0.0:3000"
 ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0076)
 public_origin = "http://localhost:3000"
