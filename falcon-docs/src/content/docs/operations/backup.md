@@ -116,6 +116,7 @@ in that order. Then:
 | Power cut | the next start keeps what reached the disk | up to the open chunk, 60 s per camera, and database writes since the last checkpoint |
 | Footage store down | [fallbacks](../concepts/storage.md#stores), else chunks wait on the spool disk and are stored once it is back | nothing, until the spool disk is full |
 | Footage disk full | [eviction](../concepts/recording.md#when-the-disk-fills-up) | the oldest footage |
+| Spool or database disk full | an alert, if a rule asks for it; recording goes on by itself once there is room | what the cameras send until then |
 | Footage disk lost | `falcon store init`, then `falcon backup restore --footage-only` | nothing the replica holds |
 | Database corrupt | Falcon refuses to start | what is newer than your backup |
 | Server lost | restore from the replica | what had not reached it: the open chunk of each camera, 60 s, and seconds of copying; events and holds newer than the last snapshot |
