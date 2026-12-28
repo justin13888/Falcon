@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::api::{PAGE, body, print_fields, print_json, print_table, printable, sent};
 use super::args::{CameraChangeArgs, CamerasArgs, CamerasCommand, MotionSourceArg};
-use super::{block_on, session};
+use super::{block_on, coverage, session};
 use crate::args::TransportArg;
 
 /// Run `falcon cameras`.
@@ -75,6 +75,7 @@ async fn run(client: &Client, args: CamerasArgs) -> Result<()> {
             let camera = body(client.update_camera(id, update).await)?;
             report("updated", &camera, json)
         }
+        CamerasCommand::Coverage(args) => coverage::run(client, args, json).await,
         CamerasCommand::Remove { camera, yes } => {
             let camera = find(client, &camera).await?;
             let name = printable(&camera.name);
@@ -108,7 +109,7 @@ fn report(done: &str, camera: &Camera, json: bool) -> Result<()> {
 }
 
 /// Every camera the caller may see.
-async fn all(client: &Client) -> Result<Vec<Camera>> {
+pub(super) async fn all(client: &Client) -> Result<Vec<Camera>> {
     let mut cameras = Vec::new();
     for offset in (0..).step_by(PAGE as usize) {
         let page = ListCamerasParams::default().limit(PAGE).offset(offset);
