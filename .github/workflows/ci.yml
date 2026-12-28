@@ -1,25 +1,26 @@
-# Falcon CI, PR tier (adr/0026). The tiers nest: this workflow is the PR
+# Falcon CI, PR tier (adr/0102). The tiers nest: this workflow is the PR
 # tier; master.yml runs it in full and adds the master tier; release-pr.yml
 # runs master.yml and adds the release-PR tier; nightly.yml runs the
 # benchmarks. pr-title.yml checks the PR title, which master keeps.
 #
-# The `check`, `adr`, `commits`, `ci`, `docs-site` and `ui` jobs together
-# are `mise run check`, and `ui` adds `mise run ui:e2e`. mise.toml is the
-# contract, this file is its CI enactment, and they must not drift.
+# The gates are vibe-check's: vibe-check.toml says what each check is, and
+# `changes` which of them this change can reach. Together they are
+# `mise run check`. mise.toml is the contract, vibe-check.toml its CI
+# enactment, and they must not drift. `ui-screens` is `mise run ui:e2e`, a
+# plain job because Chromium's system libraries need root.
 #
-# On a pull request, the `changes` job skips the gate groups the change
+# On a pull request, the `changes` job leaves out the gate groups the change
 # cannot reach (.github/ci/changes.sh, asserted by `mise run ci:test`). A
 # skipped job counts as passed, so `pr-tier` is the one check to require.
 # Called with `full: true` (by master.yml), every group runs.
 #
-# Slots: a gate whose subject has not landed yet is a job keyed on a mise
-# task. It runs that task once mise.toml defines it, and until then passes
-# with a notice. The issue that lands the subject defines the task, with
-# its tools in the task's own `tools` table, and the slot activates. A slot
-# runs with auto-install off, as every mise job here does, and installs
-# exactly those tools (.github/ci/slot.sh, asserted by `mise run ci:test`).
-#
-#   openapi:check  OpenAPI document drift (the Kynos port)
+# Slots, in the other tiers' workflows: a gate whose subject has not landed
+# yet is a job keyed on a mise task. It runs that task once mise.toml defines
+# it, and until then passes with a notice. The issue that lands the subject
+# defines the task, with its tools in the task's own `tools` table, and the
+# slot activates. A slot runs with auto-install off, as every mise job does,
+# and installs exactly those tools (.github/ci/slot.sh, asserted by
+# `mise run ci:test`).
 name: ci
 
 on:
@@ -49,8 +50,11 @@ env:
   # all-features check + 30+ debug test binaries) exceeds that with debug
   # info enabled and kills the job mid-step with no log. CI needs green
   # tests, not debuggable binaries, so strip debug info from every profile.
+  # vibe-check hands checks only the variables it allows, so vibe-check.toml's
+  # [env] names all three.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # Which gate groups run. A release PR runs every gate through
@@ -62,9 +66,7 @@ jobs:
     outputs:
       rust: ${{ steps.groups.outputs.rust }}
       ui: ${{ steps.groups.outputs.ui }}
-      site: ${{ steps.groups.outputs.site }}
-      adr: ${{ steps.groups.outputs.adr }}
-      commits: ${{ steps.groups.outputs.commits }}
+      checks: ${{ steps.groups.outputs.checks }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,184 +90,58 @@ jobs:
             git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n' | bash .github/ci/changes.sh
           fi | tee -a "$GITHUB_OUTPUT"
 
-  check:
+  # Always runs: changes.sh names the checks of CI itself whatever changed.
+  # They take seconds, and a filter that wrongly skipped them would hide its
+  # own defect.
+  vibe-check:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      # `mise run` must not build every tool mise.toml pins; the step below
+      # installs the ones the tasks in vibe-check.toml use.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
     steps:
+      # vibe-check computes the merge base itself, so it needs the history.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       # Reclaim ~25 GB of preinstalled toolchains this job never uses —
       # see the disk note on CARGO_PROFILE_*_DEBUG above.
       - name: Free runner disk space
+        if: needs.changes.outputs.rust == 'true'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       # rust-toolchain.toml names the channel (stable); a bare install fetches
       # its latest release, so a stale runner-image stable is never used.
       - name: Install toolchain
+        if: needs.changes.outputs.rust == 'true'
         run: rustup toolchain install
       - name: Install nasm (openh264 source build)
+        if: needs.changes.outputs.rust == 'true'
         run: sudo apt-get update && sudo apt-get install -y nasm
-      - uses: Swatinem/rust-cache@v2
-      - name: rustfmt
-        run: cargo fmt --all --check
-      # No `-D warnings`: the workspace deliberately keeps hygiene lints at
-      # `warn` (root Cargo.toml [workspace.lints]); clippy's deny-by-default
-      # correctness lints still fail the build on real bugs.
-      - name: clippy
-        run: cargo clippy --workspace --all-targets
-      # `embed-ui` embeds the web app's build (adr/0022), so everything from
-      # here to the tests that turns it on needs one.
-      - uses: actions/setup-node@v4
+      # The same mise the vibe-check action installs.
+      - name: Install the tools the mise tasks use
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: falcon-server/ui/package-lock.json
+          version: 2026.11.14
+          install_args: actionlint aqua:koalaman/shellcheck aqua:nextest-rs/nextest/cargo-nextest bun github:convco/convco node pkl
+          cache: false
+      # `embed-ui` embeds the web app's build (adr/0022), so the checks that
+      # turn it on need one. node_modules goes because js.install would delete
+      # it while `cargo doc` walks it, which fails the build (mise.toml,
+      # `ui:install`).
       - name: build the web app
+        if: needs.changes.outputs.rust == 'true'
         working-directory: falcon-server/ui
-        run: npm ci && npm run build
-      # The feature union (`dev-noauth`, `embed-ui`, `mocks`) must compile
-      # together.
-      - name: check all features
-        run: cargo check --workspace --all-features
-      # nextest, not `cargo test`: the workspace's testing contract is
-      # process-per-test isolation (CLAUDE.md,
-      # docs/contributing/testing.md), and `cargo test` shares one process
-      # per test binary. A test that leaks static or thread-local state
-      # passes under `cargo test` and fails under the contract we actually claim to hold.
-      - uses: taiki-e/install-action@v2
+        run: npm ci && npm run build && rm -rf node_modules
+      # --no-cache: every gate runs. A result kept from an earlier run says
+      # nothing about today's runner image or PostgreSQL image.
+      - uses: getkono/vibe-check@e64013b0fd94cd5e3edbad9531cf13f2111bbc0f # v0.2.0
         with:
-          tool: cargo-nextest
-      - name: test
-        run: cargo nextest run --workspace
-      # `mise run test:embed-ui`.
-      - name: test the embedded web app
-        run: cargo nextest run -p falcon-server --features embed-ui -E 'test(ui::) or binary(smoke)'
-      # `mise run docs:check`. rustdoc warnings are how a broken intra-doc
-      # link is caught, and the doc corpus leans on those links heavily.
-      - name: docs
-        run: cargo doc --workspace --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
+          args: --no-cache ${{ needs.changes.outputs.checks }}
 
-  # Slot: `mise run openapi:check`, once the committed OpenAPI document and
-  # its drift task exist. Like every slot, it installs only the tools its
-  # task (and what that depends on) names (.github/ci/slot.sh).
-  openapi:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-      TASK: openapi:check
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install: false
-      - id: slot
-        run: bash .github/ci/slot.sh "$TASK"
-      - if: steps.slot.outputs.active == 'true'
-        name: Install toolchain
-        run: rustup toolchain install
-      - if: steps.slot.outputs.active == 'true'
-        name: Install nasm (openh264 source build)
-        run: sudo apt-get update && sudo apt-get install -y nasm
-      - if: steps.slot.outputs.active == 'true'
-        uses: Swatinem/rust-cache@v2
-      - if: steps.slot.outputs.active == 'true'
-        name: Install the task's tools
-        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
-      - if: steps.slot.outputs.active == 'true'
-        name: openapi:check
-        run: mise run "$TASK"
-
-  # Decision records (adr/): `mise run adr:check` and `mise run adr:test`,
-  # both part of `mise run check`. Only pkl and node are installed: the
-  # cargo tools in mise.toml would be built from source for nothing, and
-  # MISE_TASK_RUN_AUTO_INSTALL=false keeps `mise run` from installing them.
-  adr:
-    needs: changes
-    if: needs.changes.outputs.adr == 'true'
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: pkl node
-      - name: adr:check
-        run: mise run adr:check
-      - name: adr:test
-        run: mise run adr:test
-
-  # Commit-message rule (.convco, adr/0024): `mise run commits:test`, part of
-  # `mise run check`. Only convco is installed, for the reason the `adr` job
-  # gives; git is preinstalled on the runner, and the fixtures isolate their
-  # throwaway repository from its global configuration.
-  commits:
-    needs: changes
-    if: needs.changes.outputs.commits == 'true'
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: github:convco/convco
-      - name: commits:test
-        run: mise run commits:test
-
-  # CI itself (`mise run ci:test`, part of `mise run check`): actionlint
-  # over every workflow, shellcheck over the CI scripts and the nextest
-  # setup script, the path-filter and slot cases, the order `mise run check`
-  # gives its cargo tasks and the ops UI tasks
-  # (.github/ci/check_order_test.sh), the setup script against a stub
-  # container CLI (.config/nextest/postgres-server_test.sh), and the issue
-  # forms against GitHub's form schema
-  # (`mise run templates:check`, also part of `mise run check`). Unfiltered:
-  # it is seconds long, and a filter that wrongly skips this job would hide
-  # its own defect. Only actionlint, shellcheck and pkl are installed; jq
-  # and git are preinstalled on the runner.
-  ci:
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: actionlint aqua:koalaman/shellcheck pkl
-      - name: ci:test
-        run: mise run ci:test
-      - name: templates:check
-        run: mise run templates:check
-
-  # Docs site (falcon-docs/, adr/0028): `mise run site:test` and `mise run
-  # site:build`, both part of `mise run check`. The build is what Cloudflare
-  # Pages runs: it renders the decision records, compiles every mermaid
-  # diagram and fails on a dead internal link, so a docs change that would
-  # break the deployed site fails here first. bun runs the site; node runs
-  # the decision-record generator inside the build.
-  docs-site:
-    needs: changes
-    if: needs.changes.outputs.site == 'true'
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: bun node
-      - name: site:test
-        run: mise run site:test
-      - name: site:build
-        run: mise run site:build
-
-  # Web frontend: typecheck, unit tests, the
-  # production build, and the drift guard of its generated API types.
-  ui:
+  # `mise run ui:e2e`, with the libraries Chromium needs.
+  ui-screens:
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
@@ -281,26 +157,17 @@ jobs:
           cache-dependency-path: falcon-server/ui/package-lock.json
       - name: install (locked)
         run: npm ci
-      - name: svelte-check
-        run: npm run check
-      - name: vitest
-        run: npm test
       - name: build
         run: npm run build
-      # `mise run ui:e2e`, with the libraries Chromium needs.
       - name: install Chromium
         run: npx playwright install --with-deps --only-shell chromium
       - name: screens
         run: npm run e2e
-      # `mise run ui:gen-api:check`: the committed API types must be what
-      # openapi-typescript generates from falcon-api/openapi.json (adr/0002).
-      - name: API types drift guard
-        run: npm run gen:api && git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts
 
   # The tier's one required check: passes when every gate passed or was
   # skipped by a path filter, fails when any gate failed or was cancelled.
   pr-tier:
-    needs: [changes, check, openapi, adr, commits, ci, docs-site, ui]
+    needs: [changes, vibe-check, ui-screens]
     if: always()
     runs-on: ubuntu-latest
     steps:

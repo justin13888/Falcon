@@ -1,4 +1,4 @@
-# Falcon CI, release-PR tier (adr/0026): the release PR release-plz opens
+# Falcon CI, release-PR tier (adr/0102): the release PR release-plz opens
 # (release-plz.yml) runs everything. That is the master tier in full,
 # which runs the PR tier in full, plus the gates that formalise a release:
 # the images built for both architectures the release publishes, the

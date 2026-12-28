@@ -19,13 +19,16 @@ pkl = "0.33.0"
 hk = "2.13.0"
 "github:convco/convco" = "0.7.2"
 taplo = "0.10.0"
-# Supply-chain policy (deny.toml), run on the master CI tier (adr/0026).
+# Supply-chain policy (deny.toml), run on the master CI tier (adr/0102).
 "aqua:EmbarkStudios/cargo-deny" = "0.22.0"
 # Workflow and CI-script lint (`mise run ci:test`): actionlint checks job
 # graphs, expressions and inline scripts, the latter through shellcheck.
 actionlint = "1.7.12"
 "aqua:koalaman/shellcheck" = "0.11.0"
 biome = "2.6.8"
+# Runs CI's gates (vibe-check.toml, adr/0102): `vibe-check --check rust.fmt`
+# runs one as CI does. The release the workflows pin.
+"github:getkono/vibe-check" = "0.2.0"
 # The docs site (falcon-docs/, adr/0028) is built with bun, as Cloudflare
 # Pages builds it.
 bun = "1.4.3"
@@ -69,7 +72,7 @@ run = "cargo fmt --all"
 [tasks.lint]
 # No `-D warnings`: the workspace deliberately keeps hygiene lints at `warn`
 # (root Cargo.toml [workspace.lints]); clippy's deny-by-default correctness
-# lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
+# lints still fail on real bugs. Mirrors vibe-check.toml's `clippy`.
 description = "Clippy (deny-by-default correctness lints)"
 wait_for = ["ui:install", "ui:build"]
 run = "cargo clippy --workspace --all-targets"
@@ -86,10 +89,9 @@ run = "cargo llvm-cov nextest --workspace"
 env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."all-features"]
-# The CI `check` job's `cargo check --workspace --all-features`: every
-# feature must compile together. Without this task `mise run check` could not
-# predict that CI job, which is the drift ci.yml's header says must not
-# exist.
+# vibe-check.toml's `all-features`: every feature must compile together.
+# Without this task `mise run check` could not predict that CI check, which
+# is the drift ci.yml's header says must not exist.
 description = "Compile the feature union"
 wait_for = ["ui:install", "ui:build"]
 run = "cargo check --workspace --all-features"
@@ -203,16 +205,16 @@ description = "Commit-message rule fixtures: accepted, refused, comment strippin
 run = "bash commits/fixtures_test.sh"
 
 # --- CI path filters (.github/ci) -----------------------------------------
-# The PR tier skips gate groups a change cannot reach (adr/0026). The
+# The PR tier skips gate groups a change cannot reach (adr/0102). The
 # classifier is a script so CI and a developer run the same rule, and its
 # cases are a gate of their own, like the commit-message fixtures.
 
 [tasks."ci:changes"]
-description = "Print the PR-tier gate groups the changed paths on stdin reach"
+description = "Print the PR-tier gate groups the changed paths on stdin reach, and vibe-check's arguments for them"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation, `check` task order, the nextest PostgreSQL setup script"
+description = "CI: workflow and script lint, PR-tier path-filter cases, every configured check in a tier, slot activation, `check` task order, the nextest PostgreSQL setup script"
 # The setup script's test stubs the container CLI, so it runs where the
 # tests' Docker or Podman does not; unfiltered in CI like the rest of this
 # task.
@@ -245,7 +247,7 @@ description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), laun
 run = "hk install --mise"
 
 # --- Ops UI (falcon-server/ui) ------------------------------------------
-# These mirror the `ui` job in .github/workflows/ci.yml. They exist here
+# vibe-check.toml runs these in CI. They exist here
 # because `check` is the documented pre-handoff gate: without them a
 # frontend regression is invisible until CI runs, which is after the push
 # rather than before it.
@@ -277,7 +279,7 @@ run = "npm run build"
 description = "Ops UI screens in Chromium, on a phone's and a desktop's width (falcon-server/ui/e2e)"
 # Not part of `check`: Chromium needs system libraries that are not mise's to
 # install (`sudo npx playwright install-deps chromium` where missing). The
-# `ui` CI job runs it.
+# `ui-screens` CI job runs it.
 dir = "falcon-server/ui"
 depends = ["ui:build"]
 run = ["npx playwright install --only-shell chromium", "npm run e2e"]
@@ -285,7 +287,7 @@ run = ["npx playwright install --only-shell chromium", "npm run e2e"]
 # The web client's types are generated from the committed OpenAPI document
 # (adr/0002) and committed, so svelte-check and the build see them with no
 # generation step. The check regenerates them and fails when the committed
-# file differs, which is the drift guard the `ui` CI job runs. `git diff`
+# file differs, which is the drift guard CI runs. `git diff`
 # sees a changed file and `ls-files` a new one, and neither takes index.lock,
 # which `git add -N` would and another task of `check` may want;
 # autoRefreshIndex is off because `git diff` otherwise takes it whenever the
@@ -308,7 +310,7 @@ run = [
 ]
 
 # --- Docs site (falcon-docs) ---------------------------------------------
-# Mirror the `docs-site` job in .github/workflows/ci.yml. `docs` at the root
+# vibe-check.toml runs these in CI. `docs` at the root
 # is a symlink to falcon-docs/src/content/docs, so these build every page.
 
 [tasks."site:install"]
@@ -337,7 +339,7 @@ depends = ["site:install"]
 run = "bun run dev"
 
 # --- Helm chart (deploy/helm/falcon, adr/0041) ----------------------------
-# Master-tier gates (adr/0026), keyed by the `helm` slot in master.yml. Not
+# Master-tier gates (adr/0102), keyed by the `helm` slot in master.yml. Not
 # part of `check`: the PR tier carries no chart gate. Each names its own
 # tools, which the slot job installs and nothing else does.
 
