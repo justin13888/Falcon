@@ -32,9 +32,10 @@ use crate::wiring::{MotionGateDirectory, WiringError};
 /// keyframes (counted + degraded via `cv:keyframes:{id}` — never silent).
 pub(crate) const KEYFRAME_RING_CAPACITY: usize = 128;
 
-/// Bounded deadline when awaiting a removed / rebuilt camera's chain — the
-/// same figure as the process-wide shutdown drain.
-const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bounded deadline when awaiting a removed / rebuilt camera's chain. A
+/// stopping process stops them all together, within its own deadline
+/// (`wiring::shutdown::SHUTDOWN_TIMEOUT`).
+pub(crate) const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Everything a camera chain is built from. One instance, owned by the
 /// registry; the composition root fills it in during boot.

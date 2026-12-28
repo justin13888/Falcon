@@ -9,6 +9,7 @@
 
   import Toasts from "./components/Toasts.svelte";
   import { auth, logout, oidcConfigured } from "./lib/auth";
+  import { turnOffPush } from "./lib/push";
   import { followCameras } from "./lib/cameras";
   import { loadConfig } from "./lib/config";
   import { connectEvents, streamStatus } from "./lib/events";
@@ -105,6 +106,12 @@
     if (opened) void tick().then(() => main?.focus());
     opened = true;
   });
+
+  /** Whoever signs in here next is not to be shown this account's alerts. */
+  async function signOut() {
+    await turnOffPush().catch(() => {});
+    await logout();
+  }
 </script>
 
 <a class="skip" href="#main">Skip to the content</a>
@@ -148,7 +155,7 @@
       <span class="dim" title="auth.enabled = false">dev-noauth</span>
     {:else if $auth.phase === "authenticated"}
       {#if $auth.who}<span class="dim who">{$auth.who}</span>{/if}
-      <button onclick={() => void logout()}>Sign out</button>
+      <button onclick={() => void signOut()}>Sign out</button>
     {:else if $auth.phase === "pending"}
       <span class="dim">signing in…</span>
     {/if}

@@ -15,7 +15,7 @@ use crate::repositories::camera_lease::on_clock;
 use crate::repositories::hold::held_chunk;
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
-use crate::types::{Chunk, ChunkTier};
+use crate::types::{Chunk, ChunkTier, DeletionReason, FootageDeletion};
 
 /// Every `chunks` column, in the order `open` binds them; a macro so queries
 /// stay `&'static str` (`concat!`).
@@ -367,7 +367,20 @@ impl ChunkRepo for SqlxChunkRepo {
     }
 
     #[instrument(skip(self), fields(key))]
-    async fn delete(&self, key: &str) -> Result<(), DbError> {
-        self.delete_with_activity(key).await
+    async fn delete(&self, key: &str, reason: Option<DeletionReason>) -> Result<(), DbError> {
+        self.delete_with_activity(key, reason).await
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id))]
+    async fn deletions(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<FootageDeletion>, DbError> {
+        self.deletions_between(camera_id, from, to, limit, offset)
+            .await
     }
 }

@@ -9,6 +9,7 @@
 mod auth;
 mod camera_check;
 mod context;
+mod copies;
 mod discovery;
 mod error;
 mod host;
@@ -36,6 +37,7 @@ pub use context::{
     NoopCameraLifecycle, SettingsLifecycle, Snapshot, SnapshotError, SnapshotSource, StorageDisks,
     TalkError, Talkback, Talker,
 };
+pub use copies::Copies;
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::{ApiError, PROBLEM_BASE};
 pub use host::{

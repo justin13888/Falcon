@@ -31,8 +31,7 @@ use std::sync::Arc;
 use falcon_api::{Probes, StartupStep};
 use falcon_core::{
     BroadcastEventBus, CameraStats, EventBus, FalconConfig, GracefulShutdown, HealthSignal,
-    MetricsHandle, ObservabilityGuard, RuntimeSettings, WallClock, await_with_timeout,
-    spawn_supervised,
+    MetricsHandle, ObservabilityGuard, RuntimeSettings, WallClock, spawn_supervised,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
@@ -48,7 +47,7 @@ pub(crate) use wire_storage::{build_storage, spawn_replicators};
 
 use crate::signal;
 
-use shutdown::{DRAIN_TIMEOUT, drain};
+use shutdown::{SHUTDOWN_TIMEOUT, drain, drain_until};
 
 /// Decrypted recorded footage held in memory for its next viewer, for all
 /// cameras together: a minute of one 8 Mbit/s camera, several of a substream.
@@ -159,6 +158,10 @@ pub(crate) async fn run_server(
     // nor hides one (adr/0072).
     let camera_stats = CameraStats::new();
     let storage_writes = Arc::new(HealthSignal::new("storage:writes", event_bus.clone()));
+    let push = Arc::new(crate::push_identity::PushIdentity::new(
+        repos.push_identity.clone(),
+        crate::keys::envelope(&config, &repos),
+    ));
     // The alert workers subscribe before any camera or sweeper starts, so
     // they hear every review item and storage fault (adr/0072).
     let wire_alerts::Alerts {
@@ -169,6 +172,8 @@ pub(crate) async fn run_server(
         &repos,
         &clock,
         Arc::new(camera_stats.clone()),
+        push.clone(),
+        wire_api::resolve_public_origin(&config.server)?,
         &shutdown,
     )?;
     let hls_registry = HlsRegistry::new(FRAGMENT_CACHE_BYTES);
@@ -236,6 +241,7 @@ pub(crate) async fn run_server(
         journal_feed: &journal_feed,
         exports: &exports,
         alerts: &alert_engine,
+        push: &push,
         disk_monitor: &disk_monitor,
         camera_stats: &camera_stats,
         storage_writes: &storage_writes,
@@ -330,10 +336,11 @@ pub(crate) async fn run_server(
     slot.set(None);
     drop(reload_rx);
 
-    // Drain the supervised long-running tasks with a bounded deadline: wait up
-    // to 30s for the generation's cameras and analysis, the sweepers and the
-    // listeners to unwind. Stragglers are reported, not aborted — the
+    // Drain the supervised long-running tasks before one deadline: the
+    // generation's cameras and analysis, then the sweepers and the listeners
+    // in what is left of it. Stragglers are reported, not aborted — the
     // container runtime's SIGKILL is the hard deadline.
+    let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
     let mut handles = match runtime.into_running() {
         Some(generation) => generation.stop().await,
         None => Vec::new(),
@@ -358,7 +365,7 @@ pub(crate) async fn run_server(
     handles.push(journal_handle);
     handles.extend(export_handles);
     handles.extend(alert_handles);
-    let pending = await_with_timeout(handles, DRAIN_TIMEOUT).await;
+    let pending = drain_until(handles, deadline).await;
     if pending > 0 {
         warn!(
             pending,

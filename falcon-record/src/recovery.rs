@@ -243,7 +243,7 @@ async fn recover_one(
     let ends = kept.map(|s| fragment_end(s.started_at, s.duration_seconds));
     let Some(ended_at) = ends.max() else {
         // Nothing survived: the chunk goes, with whatever bytes it has.
-        chunks.delete(key).await?;
+        chunks.delete(key, None).await?;
         media.delete(&storage_key).await?;
         report.deleted += 1;
         counter!("falcon_recovery_chunks_total", "outcome" => "deleted").increment(1);

@@ -1,4 +1,4 @@
-# Baseline — 2026-07-16, AMD Ryzen 7 7800X3D (Linux 7.1.3, Fedora 44)
+# Baseline — 2026-07-16, 8-core x86-64 desktop CPU, Linux
 
 `cargo bench -p falcon-bench -- --quick` (criterion quick mode; treat as
 indicative, re-run without `--quick` for publishable numbers). Baselines are

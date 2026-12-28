@@ -21,6 +21,7 @@ use super::cameras::CameraPath;
 use super::require_camera;
 use crate::auth::{Permission, Principal};
 use crate::context::ApiContext;
+use crate::copies::{audit, audit_download};
 use crate::error::ApiError;
 use crate::security::{Caller, View, principal};
 use crate::types::{CreateExport, Export};
@@ -114,8 +115,9 @@ pub(crate) async fn camera_clip(
     Query(query): Query<ClipQuery>,
     conditions: Conditions,
 ) -> Result<Delivery<Mp4>, ApiError> {
+    let caller = principal(caller.into_inner());
     let camera_id = CameraId::from(path.camera_id);
-    require_camera(&principal(caller.into_inner()), camera_id)?;
+    require_camera(&caller, camera_id)?;
     check_range(
         query.from,
         query.to,
@@ -128,6 +130,8 @@ pub(crate) async fn camera_clip(
         to: query.to,
     };
     let clip = api.exports.clip(range).await.map_err(export_error)?;
+    let camera = ("camera", camera_id.to_string());
+    audit_download(&api, &caller, "clip.download", camera, range).await;
     deliver(clip, &conditions).await
 }
 
@@ -188,6 +192,8 @@ pub(crate) async fn create_export(
         .submit(caller.actor(), range, timelapse)
         .await
         .map_err(export_error)?;
+    let export = ("export", job.id.to_string());
+    audit(&api, &caller, "export.create", export, range).await;
     Ok(Accepted::new(Json(Export::from_job(job, origin(&api)))))
 }
 
@@ -271,6 +277,8 @@ pub(crate) async fn download_export(
         ExportState::Queued | ExportState::Running { .. } => Err("export is not ready".into()),
     };
     let clip = clip.map_err(ApiError::Conflict)?;
+    let export = ("export", job.id.to_string());
+    audit_download(&api, &caller, "export.download", export, job.range).await;
     deliver(clip, &conditions).await
 }
 

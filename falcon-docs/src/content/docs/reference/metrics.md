@@ -152,7 +152,7 @@ is in [Monitoring](../operations/monitoring.md).
 | `falcon_event_journal_dropped_total` | counter | `reason` | events missing from the journal: `lagged`, `append_failed` |
 | `falcon_alerts_notifications_total` | counter | `source` | notifications from a `rule`, `fault` or `test` |
 | `falcon_alerts_suppressed_total` | counter | `reason` | matching rules that stayed silent: `audience`, `cooldown`, `duplicate` |
-| `falcon_alerts_delivery_attempts_total` | counter | `channel`, `result` | deliveries: `delivered`, `retry`, `failed` |
+| `falcon_alerts_delivery_attempts_total` | counter | `channel`, `result` | deliveries: `delivered`, `retry`, `failed`, or `gone` when a browser has unsubscribed |
 | `falcon_alerts_evaluation_failures_total` | counter | | events whose rules could not be evaluated |
 | `falcon_alerts_lagged_events_total` | counter | | events alerts never saw |
 

@@ -17,8 +17,8 @@ use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Caller, View, principal};
 use crate::types::{
-    ActivityBucket, ActivitySeries, PlaybackGap, PlaybackRecording, PlaybackSegment,
-    PlaybackTimeline, Recording, Segment,
+    ActivityBucket, ActivitySeries, FootageDeletion, PlaybackGap, PlaybackRecording,
+    PlaybackSegment, PlaybackTimeline, Recording, Segment,
 };
 
 /// What `/recordings/{recording_id}` captures.
@@ -27,16 +27,16 @@ pub(crate) struct RecordingPath {
     pub recording_id: Uuid,
 }
 
-/// The window and page of a timeline.
+/// A window of a camera's footage, and a page of what is in it.
 #[derive(Debug, Schema, QueryParams)]
 pub(crate) struct TimelineQuery {
     /// Start of the window, inclusive.
     pub from: Timestamp,
     /// End of the window, exclusive; after `from`.
     pub to: Timestamp,
-    /// Segments to return: 50 when absent, at most 500.
+    /// Entries to return: 50 when absent, at most 500.
     pub limit: Option<u32>,
-    /// Segments to skip: 0 when absent.
+    /// Entries to skip: 0 when absent.
     pub offset: Option<u32>,
 }
 
@@ -221,6 +221,36 @@ pub(crate) async fn list_segments(
         .list_for_recording(path.recording_id.into(), page.limit(), page.offset())
         .await?;
     Ok(Json(rows.into_iter().map(Segment::from).collect()))
+}
+
+/// Lists what was deleted of a camera's footage from `[from, to)`, and why:
+/// one entry for each hour of footage and reason, oldest first. Footage
+/// lost any other way, as with its disk, is not known here.
+#[kynos::get("/cameras/{camera_id}/footage-deletions")]
+pub(crate) async fn footage_deletions(
+    caller: Scoped<Caller, View>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+    Query(query): Query<TimelineQuery>,
+) -> Result<Json<Vec<FootageDeletion>>, ApiError> {
+    let camera_id = CameraId::from(path.camera_id);
+    require_camera(&principal(caller.into_inner()), camera_id)?;
+    let TimelineQuery { from, to, .. } = query;
+    if from >= to {
+        return Err(ApiError::BadRequest(
+            "invalid range: from must be before to".into(),
+        ));
+    }
+    let page = Page {
+        limit: query.limit,
+        offset: query.offset,
+    };
+    let rows = api
+        .repositories
+        .chunks
+        .deletions(camera_id, from, to, page.limit(), page.offset())
+        .await?;
+    Ok(Json(rows.into_iter().map(FootageDeletion::from).collect()))
 }
 
 /// What footage a camera has in `[from, to)`: recording boundaries, segment

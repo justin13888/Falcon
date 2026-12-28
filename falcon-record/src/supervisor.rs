@@ -193,12 +193,19 @@ impl CameraSupervisor {
             };
             match started {
                 Ok((params, stream)) => {
-                    self.mark_state(CameraState::Healthy, None).await;
-                    health.recover(format!(
-                        "reconnected after {consecutive_failures} consecutive failures"
-                    ));
-                    consecutive_failures = 0;
-                    backoff.reset();
+                    // An open session proves nothing: a camera whose encoder
+                    // hung still answers PLAY. It is healthy from its first
+                    // video frame on.
+                    let (delivers, delivered) = tokio::sync::oneshot::channel();
+                    let mut delivers = Some(delivers);
+                    let stream: FrameStream = Box::pin(stream.inspect(move |frame| {
+                        if let Ok(frame) = frame
+                            && matches!(frame.kind, FrameKind::Video(_))
+                            && let Some(delivers) = delivers.take()
+                        {
+                            let _ = delivers.send(());
+                        }
+                    }));
                     let stream: FrameStream = match self.meter.clone() {
                         Some(meter) => {
                             meter.session_started();
@@ -252,12 +259,31 @@ impl CameraSupervisor {
                     // A panic in the recorder or the pull (a demuxer or
                     // muxer bug) fails this session alone: the camera
                     // reconnects and its neighbours never notice (adr/0054).
-                    let recorded =
-                        AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
-                            .catch_unwind()
-                            .await;
-                    pull_cancel.cancel();
-                    let pulled = pull.await;
+                    let recording = async {
+                        let recorded =
+                            AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
+                                .catch_unwind()
+                                .await;
+                        pull_cancel.cancel();
+                        // The pull owns the stream, so its end also answers
+                        // whether video ever came.
+                        (recorded, pull.await)
+                    };
+                    let delivery = async {
+                        if delivered.await.is_err() {
+                            return false;
+                        }
+                        self.mark_state(CameraState::Healthy, None).await;
+                        health.recover(format!(
+                            "video again after {consecutive_failures} consecutive failures"
+                        ));
+                        true
+                    };
+                    let ((recorded, pulled), delivered) = tokio::join!(recording, delivery);
+                    if delivered {
+                        consecutive_failures = 0;
+                        backoff.reset();
+                    }
                     if let Some(meter) = &self.meter {
                         meter.session_ended();
                     }
@@ -273,8 +299,14 @@ impl CameraSupervisor {
                         (Ok(recorded), _) => Ok(recorded),
                     };
                     match panicked {
-                        Ok(Ok(_recording_id)) => {
+                        Ok(Ok(_recording_id)) if delivered => {
                             info!("ingest ended cleanly; will reconnect");
+                        }
+                        // A shutdown ends a session early; it failed nothing.
+                        Ok(Ok(_recording_id)) if cancel.is_cancelled() => {}
+                        Ok(Ok(_recording_id)) => {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                            warn!(%consecutive_failures, "ingest ended without video; will retry");
                         }
                         Ok(Err(RecordError::Stream(StreamError::Shutdown))) => {
                             self.mark_state(CameraState::Disabled, Some("shutdown".into()))
@@ -1030,6 +1062,109 @@ mod tests {
             Ok(true),
             "the write queue dropped frames but the camera stayed healthy"
         );
+    }
+
+    /// A camera that takes every session and never sends video: each ends as
+    /// `ends` says, on a read timeout or cleanly.
+    struct SilentIngest {
+        camera_id: CameraId,
+        times_out: bool,
+    }
+
+    #[async_trait]
+    impl CameraIngest for SilentIngest {
+        fn camera_id(&self) -> CameraId {
+            self.camera_id
+        }
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            let (params, _) = SyntheticCameraIngest::new(self.camera_id).start().await?;
+            let end = self.times_out.then_some(Err(StreamError::Timeout {
+                phase: "read",
+                after: Duration::from_secs(30),
+            }));
+            Ok((params, Box::pin(futures::stream::iter(end))))
+        }
+    }
+
+    /// Keeps the delays it is asked to sleep, and sleeps none of them.
+    #[derive(Default)]
+    struct DelayClock {
+        delays: parking_lot::Mutex<Vec<Duration>>,
+    }
+
+    #[async_trait]
+    impl Clock for DelayClock {
+        fn now(&self) -> jiff::Timestamp {
+            jiff::Timestamp::now()
+        }
+        async fn sleep(&self, dur: Duration) {
+            self.delays.lock().push(dur);
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Opening a session is not delivering: a camera that takes every one
+    /// and sends no video is never healthy, becomes unhealthy after as many
+    /// as one that refuses them, and is asked ever less often.
+    #[tokio::test]
+    async fn a_camera_that_sends_no_video_becomes_unhealthy() {
+        for times_out in [true, false] {
+            let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+            let camera_id = CameraId::new();
+            let cams = SqlxCameraRepo::new(pool.clone());
+            insert_camera(&cams, camera_id).await;
+            let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(1024));
+            let mut events = bus.subscribe();
+            let store = Arc::new(OpendalStorage::memory().unwrap());
+            let recorder = small_chunk_recorder(&pool, camera_id, store, bus.clone()).await;
+            let clock = Arc::new(DelayClock::default());
+            let supervisor = CameraSupervisor::new(
+                SupervisorConfig {
+                    camera_id,
+                    unhealthy_after_failures: 4,
+                    ..SupervisorConfig::default()
+                },
+                Arc::new(SilentIngest {
+                    camera_id,
+                    times_out,
+                }),
+                recorder,
+                Arc::new(cams),
+                bus,
+                clock.clone(),
+            );
+            let cancel = CancellationToken::new();
+            let run = tokio::spawn({
+                let cancel = cancel.clone();
+                async move { supervisor.run(cancel).await }
+            });
+
+            let mut states = Vec::new();
+            let unhealthy = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(event) = events.next().await {
+                    if let EventPayload::CameraStateChanged(change) = event.payload {
+                        states.push(change.state);
+                        if change.state == CameraState::Unhealthy {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await;
+            cancel.cancel();
+            run.await.unwrap().unwrap();
+
+            assert!(
+                unhealthy.is_ok(),
+                "never unhealthy (times out: {times_out})"
+            );
+            assert!(!states.contains(&CameraState::Healthy), "{states:?}");
+            // Jittered over [d/2, d], so the third is at least the first's most.
+            let delays = clock.delays.lock().clone();
+            assert!(delays.get(2) >= Some(&Duration::from_secs(2)), "{delays:?}");
+        }
     }
 
     /// A camera whose first `start` panics, as a malformed DESCRIBE hitting

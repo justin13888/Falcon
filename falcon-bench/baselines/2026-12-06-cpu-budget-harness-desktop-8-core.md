@@ -1,4 +1,4 @@
-# Baseline — 2026-12-06, `cpu-budget` harness, AMD Ryzen 7 7800X3D (Linux 7.3.4, Fedora 45)
+# Baseline — 2026-12-06, `cpu-budget` harness, 8-core x86-64 desktop CPU, Linux
 
 The first run of the `cpu-budget` release gate
 ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)). **This is a

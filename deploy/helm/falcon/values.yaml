@@ -24,8 +24,9 @@ fullnameOverride: ""
 # deploy/falcon.example.toml). The chart sets these keys itself, through
 # FALCON_* variables that override the same keys here: server.bind,
 # server.ops_bind, server.public_origin, server.trusted_proxies,
-# cluster.replicas, cluster.advertise_host, and database.url when
-# `database.existingSecret` is set.
+# cluster.replicas, cluster.advertise_host, database.url when
+# `database.existingSecret` or `persistence.database` is set, and
+# storage.spool_dir when `persistence.spool` is.
 config: |
   [database]
   url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -87,6 +88,28 @@ persistence:
   accessModes: [ReadWriteOnce]
   size: 50Gi
   annotations: {}
+  # A claim of its own for the SQLite database, on an SSD: a full footage
+  # disk then cannot stop it (docs/operations/sizing.md). The chart sets
+  # database.url to it. Choose this at installation: on a server that has
+  # run, stop it and copy falcon.sqlite* over first
+  # (docs/getting-started/helm.md).
+  database:
+    enabled: false
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 10Gi
+    annotations: {}
+  # The same for the chunk spool, up to 300 MB for each camera; the chart
+  # sets storage.spool_dir to it. A server that has run may have left chunks
+  # in the old one.
+  spool:
+    enabled: false
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 10Gi
+    annotations: {}
 
 # Empty picks Recreate with a persistent volume (a ReadWriteOnce volume
 # cannot be attached to the old and new pod at once) and RollingUpdate
@@ -150,10 +173,14 @@ probes:
     timeoutSeconds: 3
     failureThreshold: 3
 
-resources: {}
-#  requests:
-#    cpu: "2"
-#    memory: 2Gi
+# Enough for a few cameras; raise it with their number
+# (docs/operations/sizing.md). No limits: over a memory limit the pod is
+# killed while it records, and under a CPU limit cameras are analysed less
+# often.
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
 
 serviceAccount:
   create: true
@@ -190,7 +217,9 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 topologySpreadConstraints: []
-terminationGracePeriodSeconds: 30
+# Longer than the 40 s a stopping server takes at most to store its last
+# footage, with time to empty the database's log.
+terminationGracePeriodSeconds: 60
 
 podDisruptionBudget:
   enabled: false
@@ -202,8 +231,8 @@ serviceMonitor:
   scrapeTimeout: 10s
   labels: {}
 
-# An ingress policy for Falcon's pods. Egress stays open: cameras, the
-# database, object storage and an OIDC issuer are wherever they are.
+# A policy for Falcon's pods. It does nothing unless the cluster's network
+# plugin enforces NetworkPolicy.
 networkPolicy:
   enabled: false
   # Peers allowed to the main port; empty allows every source, which is
@@ -216,3 +245,16 @@ networkPolicy:
   #  - namespaceSelector:
   #      matchLabels:
   #        kubernetes.io/metadata.name: monitoring
+  # Where Falcon may connect to, as NetworkPolicy egress rules; empty leaves
+  # it open. Name everything it uses: cameras, and any database, object
+  # storage, OIDC issuer, webhook, SMTP or push service. The release's own
+  # pods and DNS pods labelled `k8s-app: kube-dns` are always allowed.
+  egress: []
+  #  - to:                          # cameras: every port, for RTP over UDP
+  #      - ipBlock: { cidr: 192.0.2.0/24 }
+  #  - to:                          # HTTPS to the internet, not the LAN
+  #      - ipBlock:
+  #          cidr: 0.0.0.0/0
+  #          except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+  #    ports:
+  #      - { port: 443, protocol: TCP }

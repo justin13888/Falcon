@@ -174,8 +174,10 @@ proptest! {
     fn copies_of_one_object_fold_to_one(
         x in 0.0f32..200.0,
         y in 0.0f32..100.0,
-        w in 4.0f32..80.0,
-        h in 4.0f32..80.0,
+        // Any smaller, and copies jittered apart both ways share less than
+        // `CONTAINED` of their area.
+        w in 7.0f32..80.0,
+        h in 7.0f32..80.0,
         jitter in proptest::collection::vec((0.0f32..1.5, 0.0f32..1.5, 0.1f32..1.0), 1..6),
     ) {
         let found: Vec<_> = jitter

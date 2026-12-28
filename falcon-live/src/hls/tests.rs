@@ -340,7 +340,7 @@ async fn vod_range_over_deleted_footage_yields_gap_not_error() {
     // Retention deletes all of rec_a's chunks (the older recording).
     for seq in 0..2u64 {
         let key = format!("cameras/{camera_id}/segments/recording-{rec_a}/seg-{seq:08}.m4s");
-        chunks.delete(&key).await.unwrap();
+        chunks.delete(&key, None).await.unwrap();
     }
     let query = format!(
         "?start={}&end={}",

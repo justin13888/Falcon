@@ -140,6 +140,12 @@ impl OutboxWorker {
                     "failed"
                 }
             }
+            Outcome::Gone => {
+                self.outbox.drop_channel(d.channel.id).await?;
+                info!(alert_channel_id = %d.channel.id, channel = kind,
+                    "the browser's subscription has ended; its channel is removed");
+                "gone"
+            }
             Outcome::Reject(error) => {
                 self.outbox
                     .failed(d.delivery.id, attempts, None, error)
@@ -147,7 +153,7 @@ impl OutboxWorker {
                 "failed"
             }
         };
-        if result != "delivered" {
+        if !matches!(result, "delivered" | "gone") {
             warn!(alert_delivery_id = %d.delivery.id, channel = kind, attempts, ?outcome,
                 "alert delivery attempt failed");
         }

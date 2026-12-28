@@ -5,7 +5,11 @@ fn names_round_trip() {
     for mode in [ArmingMode::Home, ArmingMode::Away, ArmingMode::Off] {
         assert_eq!(ArmingMode::parse(mode.as_str()), Some(mode));
     }
-    for kind in [AlertChannelKind::Webhook, AlertChannelKind::UnifiedPush] {
+    for kind in [
+        AlertChannelKind::Webhook,
+        AlertChannelKind::UnifiedPush,
+        AlertChannelKind::WebPush,
+    ] {
         assert_eq!(AlertChannelKind::parse(kind.as_str()), Some(kind));
     }
     for state in [
@@ -40,4 +44,15 @@ fn audience_allows_its_cameras() {
     let only = AlertAudience::Only([a].into_iter().collect());
     assert!(only.allows(a) && !only.allows(b));
     assert!(AlertAudience::All.allows(b));
+}
+
+#[test]
+fn push_keys_survive_storage_and_are_not_printed() {
+    let keys = PushKeys {
+        p256dh: "BCVx-_".into(),
+        auth: "BTBZ".into(),
+    };
+    assert_eq!(PushKeys::from_secret(&keys.to_secret()), Some(keys.clone()));
+    assert_eq!(PushKeys::from_secret("topsecret"), None);
+    assert!(!format!("{keys:?}").contains("BTBZ"));
 }

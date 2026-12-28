@@ -12,7 +12,7 @@
 
 use bytes::Bytes;
 use falcon_core::CameraId;
-use tracing::instrument;
+use tracing::{instrument, warn};
 
 use super::{ChunkStore, spool_error};
 use crate::encryption::KeyScope;
@@ -77,6 +77,44 @@ impl ChunkStore {
         camera: CameraId,
         index: Bytes,
     ) -> Result<(), StorageError> {
+        let (offset, framed) = self.framed_index(key, camera, index).await?;
+        self.spool
+            .append(key, offset, framed)
+            .await
+            .map_err(spool_error)
+    }
+
+    /// End `camera`'s open chunk with `index` and [`seal`](Self::seal) it.
+    ///
+    /// A spool that has no room for the index does not stop this: the chunk
+    /// is then uploaded from memory, since only that makes room again.
+    #[instrument(skip(self, index), fields(key = %key, len = index.len()))]
+    pub async fn seal_with_index(
+        &self,
+        key: &StorageKey,
+        camera: CameraId,
+        index: Bytes,
+    ) -> Result<u64, StorageError> {
+        let (offset, framed) = self.framed_index(key, camera, index).await?;
+        let Err(refused) = self.spool.append(key, offset, framed.clone()).await else {
+            return self.seal(key).await;
+        };
+        let spooled = self.spool.read_all(key).await.map_err(spool_error)?;
+        let Some(chunk) = spooled.filter(|chunk| chunk.len() as u64 == offset) else {
+            return Err(spool_error(refused));
+        };
+        warn!(error = %refused, "the spool does not take a chunk's index; sealing from memory");
+        let body = Bytes::from([chunk, framed].concat());
+        self.seal_body(key, body).await
+    }
+
+    /// `index` as `camera`'s open chunk `key` holds it, and where.
+    async fn framed_index(
+        &self,
+        key: &StorageKey,
+        camera: CameraId,
+        index: Bytes,
+    ) -> Result<(u64, Bytes), StorageError> {
         let offset = self
             .spool
             .len(key)
@@ -95,10 +133,7 @@ impl ChunkStore {
         };
         let framed = frame(&stored)
             .ok_or_else(|| spool_error(std::io::Error::other("a chunk's index is over 4 GiB")))?;
-        self.spool
-            .append(key, offset, framed)
-            .await
-            .map_err(spool_error)
+        Ok((offset, framed))
     }
 
     /// The index `camera`'s sealed chunk of `size` bytes ends with, opened.

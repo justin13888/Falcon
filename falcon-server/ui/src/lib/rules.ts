@@ -51,6 +51,27 @@ export const emptyRule = (): RuleForm => ({
   quietTo: "07:00",
 });
 
+type Trigger = Schemas["AlertTrigger"];
+
+/** The faults to be told of from the start. Footage a full disk makes room by is none. */
+const FAULTS: Trigger[] = [
+  "camera_offline",
+  "camera_online",
+  "recording_gap",
+  "storage_failure",
+  "replication_lag",
+];
+
+/** The rule that tells of Falcon's own faults, whatever the arming mode. */
+export const faultRule = (): Schemas["AlertRuleInput"] =>
+  formToRule({ ...emptyRule(), name: "Faults", triggers: FAULTS });
+
+/** Whether some rule tells when a camera or the storage fails. */
+export const tellsOfFaults = (rules: Schemas["AlertRule"][]): boolean =>
+  (["camera_offline", "storage_failure"] as const).every((fault) =>
+    rules.some((rule) => rule.enabled && rule.triggers.includes(fault)),
+  );
+
 export function ruleToForm(rule: Schemas["AlertRule"]): RuleForm {
   const { quiet_hours: quiet } = rule;
   const empty = emptyRule();

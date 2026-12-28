@@ -267,13 +267,16 @@ impl CameraIngest for RetinaCameraIngest {
             // pts shares the video stream's origin.
             let mut first_secs: Option<f64> = None;
             let mut invalid_gate = InvalidFrameGate::new(max_invalid);
+            // Bound the time without video: a camera that keeps the TCP session
+            // open but stops sending (half-open connection, firewall state
+            // loss) is otherwise indistinguishable from a quiet stream. Only
+            // video moves the deadline: RTCP and audio go on where a camera's
+            // encoder has hung.
+            let mut deadline = tokio::time::Instant::now() + read_timeout;
             loop {
-                // Bound the silence between frames: a camera that keeps the
-                // TCP session open but stops sending (half-open connection,
-                // firewall state loss) is otherwise indistinguishable from a
-                // quiet stream. Dropping the `next()` future on expiry is
+                // Dropping the `next()` future on expiry is
                 // safe — retina's stream is poll-based and re-pollable.
-                let item = match tokio::time::timeout(read_timeout, demuxed.next()).await {
+                let item = match tokio::time::timeout_at(deadline, demuxed.next()).await {
                     Ok(Some(item)) => item,
                     // `None`: clean teardown by the camera. Ending the stream
                     // lets the supervisor reconnect with backoff.
@@ -283,6 +286,14 @@ impl CameraIngest for RetinaCameraIngest {
                         return;
                     }
                 };
+                // An item that is ready wins over a deadline that has passed,
+                // so a flood of anything else must not outrun it.
+                if matches!(item, Ok(CodecItem::AudioFrame(_) | CodecItem::Rtcp(_)))
+                    && tokio::time::Instant::now() >= deadline
+                {
+                    yield Err(timeout_error(camera_id, "read", read_timeout));
+                    return;
+                }
                 match item {
                     Ok(CodecItem::VideoFrame(vf)) if vf.stream_id() == video_i => {
                         // A malformed access unit is skipped, not fatal: one
@@ -335,6 +346,9 @@ impl CameraIngest for RetinaCameraIngest {
                             is_keyframe,
                             received_at: Timestamp::now(),
                         });
+                        // From when the next is asked for: a slow reader is
+                        // not a silent camera.
+                        deadline = tokio::time::Instant::now() + read_timeout;
                     }
                     Ok(CodecItem::AudioFrame(af))
                         if audio_stream.is_some_and(|(i, _)| af.stream_id() == i) =>
