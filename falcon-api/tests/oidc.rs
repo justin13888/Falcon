@@ -82,6 +82,18 @@ async fn wrong_audience_is_rejected() {
     assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
+/// A token that says nothing of who it is for is for nobody.
+#[tokio::test]
+async fn a_token_without_an_audience_is_rejected() {
+    let issuer = MockIssuer::start().await;
+    let verifier = verifier_for(&issuer.issuer_url(), "falcon");
+    let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
+        .claim("aud", serde_json::Value::Null)
+        .sign();
+    let refused = verifier.verify(&token).await.unwrap_err();
+    assert_eq!(refused.reason, AuthFailureReason::MissingClaim);
+}
+
 #[tokio::test]
 async fn wrong_issuer_is_rejected() {
     let issuer = MockIssuer::start().await;
