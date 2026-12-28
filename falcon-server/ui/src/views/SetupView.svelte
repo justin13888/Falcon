@@ -3,8 +3,11 @@
   // exists. The operator pastes the one-time token the server logged at
   // startup and chooses the first admin's credentials; on success the UI
   // signs straight in as that admin. The server enforces every rule; the
-  // two checks here only save a round trip.
-  import { completeSetup } from "../lib/auth";
+  // two checks here only save a round trip. An account can as well come from
+  // the identity provider, where the server has one.
+  import { auth, completeSetup, loginWithIssuer } from "../lib/auth";
+
+  let { oidc }: { oidc: boolean } = $props();
 
   /** Mirrors falcon-api's `MIN_PASSWORD_CHARS`; the server is authoritative. */
   const MIN_PASSWORD_CHARS = 8;
@@ -84,8 +87,17 @@
       />
     </label>
     <button type="submit" class="primary" disabled={busy}>{busy ? "Creating…" : "Create admin and sign in"}</button>
-    {#if failure !== null}<p class="error" role="alert">{failure}</p>{/if}
   </form>
+  {#if oidc}
+    <button type="button" onclick={loginWithIssuer} disabled={busy}>
+      Sign in with your identity provider
+    </button>
+  {/if}
+  {#if failure !== null}
+    <p class="error" role="alert">{failure}</p>
+  {:else if $auth.detail}
+    <p class="error" role="alert">{$auth.detail}</p>
+  {/if}
 </section>
 
 <style>

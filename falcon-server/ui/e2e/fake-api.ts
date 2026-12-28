@@ -583,6 +583,8 @@ export class FakeApi {
   #signInAtIssuer(query: URLSearchParams): string {
     if (this.oidcFailure !== null) return `/ui?sign_in_error=${this.oidcFailure}`;
     this.signedIn = true;
+    // An account exists now.
+    this.setupRequired = false;
     return query.get("return_to") ?? "/ui";
   }
 

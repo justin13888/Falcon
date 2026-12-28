@@ -25,6 +25,9 @@ server logs while there is no account. Of several servers sharing a database,
 any one's token works on all. When nobody can sign in any more, the same command
 makes another admin.
 
+With [OIDC](#oidc), somebody who signs in with the role `admin` is one too. Any
+first account closes setup: if it is no admin, use the command.
+
 ## Sign-in
 
 - Sessions last 30 days (`auth.session_ttl`), however much they are used, and

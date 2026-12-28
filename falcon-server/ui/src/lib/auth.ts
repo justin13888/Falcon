@@ -160,10 +160,10 @@ function toLoginForm(reason: string): string {
  * be signed in), then the session cookie via `GET /api/me`. Returns false
  * when neither applies and an interactive login is needed.
  */
-async function probeSession(): Promise<boolean> {
+async function probeSession(failure?: string): Promise<boolean> {
   const setup = await apiFetch("GET", "/api/setup");
   if (setup.ok && ((await setup.json()) as { required?: boolean }).required === true) {
-    store.set({ phase: "setup" });
+    store.set({ phase: "setup", ...(failure ? { detail: failure } : {}) });
     return true;
   }
   const me = await apiFetch("GET", "/api/me");
@@ -236,8 +236,8 @@ export async function logout(): Promise<void> {
 /**
  * Boot-time initialisation: dev-noauth skips login entirely. Otherwise
  * first-run setup wins when no account exists, then a session cookie that is
- * still valid, and the login form is the fallback, saying `failure` if a
- * sign-in at the identity provider just ended with one.
+ * still valid, and the login form is the fallback. Setup and the form say
+ * `failure` if a sign-in at the identity provider just ended with one.
  */
 export async function initAuth(config: FalconUiConfig, failure?: string): Promise<void> {
   cfg = config;
@@ -247,7 +247,7 @@ export async function initAuth(config: FalconUiConfig, failure?: string): Promis
   }
   store.set({ phase: "pending" });
   try {
-    if (await probeSession()) return;
+    if (await probeSession(failure)) return;
   } catch (e) {
     store.set({ phase: "error", detail: `Cannot reach the server: ${String(e)}` });
     return;

@@ -219,7 +219,7 @@
         <AccountView />
       {/if}
     {:else if $auth.phase === "setup"}
-      <SetupView />
+      <SetupView oidc={build.oidc} />
     {:else if $auth.phase === "unauthenticated" || $auth.phase === "error"}
       <LoginView oidc={build.oidc} localAccounts={build.localAccounts} />
     {/if}

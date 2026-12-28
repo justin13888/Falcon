@@ -39,6 +39,22 @@ test("first-run setup makes the first account and signs in", async ({ page, api 
   await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
 });
 
+test("first-run setup leaves the way in through the identity provider open", async ({
+  page,
+  api,
+}) => {
+  [api.setupRequired, api.signedIn, api.oidc] = [true, false, true];
+  api.oidcFailure = "denied";
+  await page.goto("/ui");
+  const button = page.getByRole("button", { name: "Sign in with your identity provider" });
+  await button.click();
+  await expect(page.getByRole("alert")).toContainText("did not let you in");
+  await settled(page);
+  api.oidcFailure = null;
+  await button.click();
+  await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
+});
+
 test("signing in opens the page that was asked for, and signing out closes it", async ({
   page,
   api,
