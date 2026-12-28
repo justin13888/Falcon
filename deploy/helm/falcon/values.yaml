@@ -190,7 +190,9 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 topologySpreadConstraints: []
-terminationGracePeriodSeconds: 30
+# Longer than the 40 s a stopping server takes at most to store its last
+# footage, with time to empty the database's log.
+terminationGracePeriodSeconds: 60
 
 podDisruptionBudget:
   enabled: false
