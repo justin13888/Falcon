@@ -79,8 +79,9 @@ struct Issuer {
     server: Arc<MockServer>,
 }
 
-struct Endpoint(Arc<Mutex<State>>, fn(&mut State, &Request) -> Answer);
 type Answer = Result<ResponseTemplate, String>;
+type Handler = fn(&mut State, &Request) -> Answer;
+struct Endpoint(Arc<Mutex<State>>, Handler);
 
 impl Respond for Endpoint {
     fn respond(&self, request: &Request) -> ResponseTemplate {
@@ -301,7 +302,7 @@ impl Issuer {
             wrong: Wrong::default(),
             count: 0,
         }));
-        let endpoints: [(&str, &str, fn(&mut State, &Request) -> Answer); 4] = [
+        let endpoints: [(&str, &str, Handler); 4] = [
             ("GET", "/.well-known/openid-configuration", State::discovery),
             ("GET", "/jwks", |_, _| {
                 Ok(ResponseTemplate::new(200).set_body_json(testkit::jwks()))
