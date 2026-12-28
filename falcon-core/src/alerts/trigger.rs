@@ -85,8 +85,9 @@ pub struct CameraDelivery {
     /// How long ago its last video frame came; `None` when none has since
     /// it began running.
     pub last_frame_ago: Option<Duration>,
-    /// End of its newest stored footage; `None` likewise.
-    pub last_footage_at: Option<Timestamp>,
+    /// How long ago footage of it was last stored; `None` likewise. An age,
+    /// like the others, as the clock may have been stepped since.
+    pub last_footage_ago: Option<Duration>,
 }
 
 /// Watches the cameras this process runs.

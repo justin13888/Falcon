@@ -162,6 +162,8 @@ struct State {
     /// When the last video frame came, in this session or an earlier one.
     last_frame: Option<Instant>,
     footage_end: Option<Timestamp>,
+    /// When footage was last stored.
+    footage_stored: Option<Instant>,
     /// Minutes in which a gap ended, oldest first.
     gaps: VecDeque<GapMinute>,
     decodes: VecDeque<(Instant, Duration)>,
@@ -275,6 +277,7 @@ impl CameraMeter {
             .unwrap_or(start);
         let minute = self.second(now) / 60;
         let mut state = self.state.lock();
+        state.footage_stored = Some(now);
         let (previous, tolerance) = match state.footage_end.replace(end) {
             Some(previous) => (previous, GAP_TOLERANCE),
             // The first footage closes the gap a snapshot reported open.
@@ -311,7 +314,9 @@ impl CameraMeter {
             camera_id,
             running_for: now.saturating_duration_since(self.epoch),
             last_frame_ago: state.last_frame.map(|at| now.saturating_duration_since(at)),
-            last_footage_at: state.footage_end,
+            last_footage_ago: state
+                .footage_stored
+                .map(|at| now.saturating_duration_since(at)),
         }
     }
 
@@ -461,6 +466,10 @@ mod tests {
         meter.session_ended();
         meter.frame_at(meter.epoch + secs(25.0), 10, false);
         assert_eq!(ago(30.0).last_frame_ago, Some(secs(10.0)));
+        assert_eq!(ago(30.0).last_footage_ago, None);
+        // Whatever time of day it is of.
+        meter.footage_at(meter.epoch + secs(27.0), Timestamp::UNIX_EPOCH, secs(2.0));
+        assert_eq!(ago(30.0).last_footage_ago, Some(secs(3.0)));
 
         let watched = |stats: &CameraStats| {
             stats

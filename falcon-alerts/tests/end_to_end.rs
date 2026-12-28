@@ -60,7 +60,7 @@ impl CameraWatch for TestCamera {
                     .try_into()
                     .unwrap(),
             ),
-            last_footage_at: None,
+            last_footage_ago: None,
         }]
     }
 }

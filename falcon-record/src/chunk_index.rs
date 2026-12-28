@@ -130,7 +130,7 @@ pub fn footage_of_index(
             "it names another recording's init segment",
         ));
     }
-    let (Some(first), Some(last)) = (index.fragments.first(), index.fragments.last()) else {
+    let Some(first) = index.fragments.first() else {
         return Err(IndexError::Contradicts("it names no fragment"));
     };
     // A gap is no fault: a fragment whose row could not be written leaves
@@ -158,7 +158,11 @@ pub fn footage_of_index(
         return Err(IndexError::Contradicts("its fragments are past its end"));
     }
     let started_at = first.started_at;
-    let ended_at = fragment_end(last.started_at, last.seconds);
+    let ends = index.fragments.iter();
+    let ended_at = ends
+        .map(|f| fragment_end(f.started_at, f.seconds))
+        .max()
+        .unwrap_or(started_at);
     let segments = index.fragments.into_iter().map(|fragment| Segment {
         id: fragment.id,
         recording_id: index.recording,
