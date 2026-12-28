@@ -394,7 +394,7 @@ done
 description = "End-to-end against mediamtx: the camera doctor's ffmpeg-published fixtures (adr/0048)"
 # Needs ffmpeg (with libx264 and libx265) on PATH. The cases are #[ignore]d
 # in `mise run test`, which has neither tool; this runs only them.
-tools = { "github:bluenviron/mediamtx" = "1.22.1" }
+tools = { "github:bluenviron/mediamtx" = "1.22.1", "aqua:nextest-rs/nextest/cargo-nextest" = "latest" }
 run = "cargo nextest run -p falcon-cli --test doctor_fixtures --run-ignored only"
 
 [tasks."e2e:live"]
