@@ -15,6 +15,7 @@
 mod api;
 mod args;
 mod cameras;
+mod coverage;
 mod export;
 mod session;
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use args::{
     LoginArgs, MotionSourceArg, RemoteArgs, TlsArgs, UsersArgs, UsersCommand,
 };
 pub use cameras::cameras;
+pub use coverage::CoverageArgs;
 pub use export::export;
 pub use session::{login, logout, password};
 pub use users::users;

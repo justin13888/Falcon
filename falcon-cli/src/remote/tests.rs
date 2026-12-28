@@ -2,6 +2,7 @@
 
 use eyre::eyre;
 use falcon_client::Client;
+use jiff::Timestamp;
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -9,6 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::api::{body, fields, printable, table};
 use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs, TlsArgs};
 use super::cameras::{addition, find, update};
+use super::coverage::{CoverageArgs, coverage, floored, measure, run};
 use super::export::Destination;
 use super::session::{Session, credential, in_clear, load, save};
 use super::tls::{ClientFiles, TlsFiles};
@@ -379,26 +381,28 @@ fn a_download_appears_whole_or_not_at_all() {
     assert!(open("missing/clip.mp4", false).is_err());
 }
 
+/// A camera as the API answers with it.
+fn camera(id: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "name": name, "url": "rtsp://cam.lan/main", "transport": "tcp",
+        "state": "healthy", "state_detail": null,
+        "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+        "settings": {
+            "substream_url": null, "onvif_url": null, "onvif_events": false,
+            "motion_source": "luma", "onvif_motion_hold_seconds": 5.0,
+            "onvif_max_alarm_seconds": 300.0, "segment_duration_seconds": 2.0,
+            "llhls": true, "part_duration_seconds": 0.5, "motion_sensitivity": 0.02,
+            "motion_luma_threshold": 25, "motion_cooldown_seconds": 5.0,
+            "detection_enabled": true, "face_enabled": true, "talkback_enabled": false
+        },
+        "has_credentials": false, "zones": [], "masks": []
+    })
+}
+
 /// A server from before names were unique (adr/0089) may answer with two
 /// cameras of one name. Picking either could delete the wrong footage.
 #[tokio::test]
 async fn a_name_an_older_server_gives_two_cameras_picks_neither() {
-    let camera = |id: &str, name: &str| {
-        serde_json::json!({
-            "id": id, "name": name, "url": "rtsp://cam.lan/main", "transport": "tcp",
-            "state": "healthy", "state_detail": null,
-            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
-            "settings": {
-                "substream_url": null, "onvif_url": null, "onvif_events": false,
-                "motion_source": "luma", "onvif_motion_hold_seconds": 5.0,
-                "onvif_max_alarm_seconds": 300.0, "segment_duration_seconds": 2.0,
-                "llhls": true, "part_duration_seconds": 0.5, "motion_sensitivity": 0.02,
-                "motion_luma_threshold": 25, "motion_cooldown_seconds": 5.0,
-                "detection_enabled": true, "face_enabled": true, "talkback_enabled": false
-            },
-            "has_credentials": false, "zones": [], "masks": []
-        })
-    };
     let (a, b, c) = (
         "0192f7b8-7c80-7000-8000-0000000000a1",
         "0192f7b8-7c80-7000-8000-0000000000a2",
@@ -463,4 +467,130 @@ fn an_export_is_verified_with_the_manifest_beside_it() {
         refused.to_string().contains("not the one exported"),
         "{refused}"
     );
+}
+
+const DOOR: &str = "0192f7b8-7c80-7000-8000-0000000000a1";
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// A server with the camera `DOOR`, whose footage is 2 s segments from the
+/// start of the camera's life to 01:00, without those from 00:30 to 00:31.
+/// It answers as the real one does: segments by their start, `limit` at most.
+async fn recording_server() -> (MockServer, Client) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cameras"))
+        .respond_with(ResponseTemplate::new(200).set_body_json([camera(DOOR, "Door")]))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/cameras/{DOOR}/timeline")))
+        .respond_with(|request: &wiremock::Request| {
+            let query = |name: &str| {
+                let mut pairs = request.url.query_pairs();
+                pairs.find(|(k, _)| k == name).unwrap().1.into_owned()
+            };
+            let (from, to) = (at(&query("from")), at(&query("to")));
+            let limit: usize = query("limit").parse().unwrap();
+            let begin = at("2026-12-01T00:00:00Z").as_second();
+            let segments: Vec<_> = (0..1800)
+                .filter(|n| !(900..930).contains(n))
+                .map(|n| (n, Timestamp::from_second(begin + n * 2).unwrap()))
+                .filter(|(_, start)| (from..to).contains(start))
+                .take(limit)
+                .map(|(n, start)| {
+                    serde_json::json!({
+                        "segment_id": DOOR, "sequence": n, "started_at": start,
+                        "duration_seconds": 2.0, "size_bytes": 1, "is_keyframe_aligned": true
+                    })
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "camera_id": DOOR, "from": from, "to": to, "gaps": [],
+                "segment_count": segments.len(), "has_more": segments.len() == limit,
+                "vod_playlist_url": "https://falcon.example.com/streams/x/vod.m3u8",
+                "recordings": [{
+                    "recording_id": DOOR, "started_at": from, "ended_at": null,
+                    "status": "active", "segments": segments
+                }]
+            }))
+        })
+        .mount(&server)
+        .await;
+    let client = Client::new(&server.uri())
+        .unwrap()
+        .with_bearer_auth("falcon_s_x".into());
+    (server, client)
+}
+
+#[tokio::test]
+async fn coverage_adds_up_every_page_and_finds_the_gap() {
+    let (_server, client) = recording_server().await;
+    let door = find(&client, "Door").await.unwrap();
+    // From before the camera was added, which does not count against it.
+    let (from, to) = (at("2026-11-30T12:00:00Z"), at("2026-12-01T01:00:00Z"));
+    let found = measure(&client, &door, from, to).await.unwrap().unwrap();
+    assert_eq!(found.from, at("2026-12-01T00:00:00Z"));
+    assert!((found.recorded_seconds - 3540.0).abs() < 1e-6, "{found:?}");
+    assert_eq!(found.gaps.len(), 1, "{found:?}");
+    assert_eq!(found.gaps[0].from, at("2026-12-01T00:30:00Z"));
+    assert_eq!(found.gaps[0].to, at("2026-12-01T00:31:00Z"));
+
+    // A range that begins and ends inside a segment has no gap at either end.
+    let (from, to) = (at("2026-12-01T00:10:01Z"), at("2026-12-01T00:20:01Z"));
+    let whole = measure(&client, &door, from, to).await.unwrap().unwrap();
+    assert!((whole.percent - 100.0).abs() < 1e-9, "{whole:?}");
+
+    let before = measure(&client, &door, from, at("2026-12-01T00:00:00Z")).await;
+    assert_eq!(before.unwrap(), None);
+}
+
+#[tokio::test]
+async fn coverage_fails_a_camera_below_the_minimum() {
+    let (_server, client) = recording_server().await;
+    let args = |to: &str, min: f64| CoverageArgs {
+        camera: None,
+        from: Some(at("2026-12-01T00:00:00Z")),
+        to: Some(at(to)),
+        hours: 24,
+        min: Some(min),
+    };
+    // 59 of 60 minutes is 98.3%.
+    let hour = "2026-12-01T01:00:00Z";
+    run(&client, args(hour, 98.0), false).await.unwrap();
+    let error = run(&client, args(hour, 99.0), false).await.unwrap_err();
+    assert!(error.to_string().contains("Door"), "{error}");
+}
+
+#[test]
+fn coverage_is_not_rounded_up_to_whole() {
+    assert_eq!(floored(100.0), "100.000%");
+    assert_eq!(floored(99.99999), "99.999%");
+}
+
+proptest::proptest! {
+    /// Against counting each second, for segments that overlap, repeat, come
+    /// in any order and reach past both ends of the range.
+    #[test]
+    fn coverage_counts_each_second_once(
+        spans in proptest::collection::vec((0_i64..160, 0_i64..30), 0..20),
+    ) {
+        let second = |s: i64| Timestamp::from_second(s).unwrap();
+        let (from, to) = (30, 130);
+        let recorded = |s: i64| spans.iter().any(|(start, len)| (*start..start + len).contains(&s));
+        let found = coverage(
+            second(from),
+            second(to),
+            spans.iter().map(|(start, len)| (second(*start), second(start + len))).collect(),
+        );
+        let count = (from..to).filter(|s| recorded(*s)).count();
+        proptest::prop_assert!((found.recorded_seconds - count as f64).abs() < 1e-6);
+        for gap in &found.gaps {
+            let (start, end) = (gap.from.as_second(), gap.to.as_second());
+            proptest::prop_assert!(end - start > 1);
+            proptest::prop_assert!(!(start..end).any(recorded));
+        }
+    }
 }

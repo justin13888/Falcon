@@ -34,6 +34,7 @@ These use the API, with the rights of the account that signed in.
 | --- | --- |
 | `login NAME --server URL`, `logout` | begin and end a session |
 | `cameras list`, `show`, `add`, `update`, `remove` | manage cameras. `remove` deletes the footage too, and needs `--yes` |
+| `cameras coverage [CAMERA] [--hours 24] [--min PERCENT]` | [how much was recorded](../operations/monitoring.md#prove-that-it-records), and the gaps |
 | `users list`, `show`, `create`, `update`, `delete`, `sign-out`, `grant`, `revoke` | manage accounts and the cameras they see |
 | `export create CAMERA --from TIME --to TIME [--output FILE]` | cut a clip. `--speed` or `--duration` makes a timelapse |
 | `export list`, `show`, `download`, `delete` | manage export jobs |

@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use url::Url;
 use uuid::Uuid;
 
+use super::coverage::CoverageArgs;
 use crate::args::{RoleArg, TransportArg};
 
 /// Arguments for `falcon login`.
@@ -119,6 +120,8 @@ pub enum CamerasCommand {
         #[command(flatten)]
         changes: CameraChangeArgs,
     },
+    /// Measure how much of a time range was recorded, and list the gaps.
+    Coverage(CoverageArgs),
     /// Remove a camera and delete everything it recorded.
     Remove {
         #[arg(value_name = "CAMERA")]
