@@ -3,6 +3,9 @@ title: "High availability"
 status: draft
 ---
 
+**Experimental.** Running several servers is built and tested in CI, but not
+proven over time. A stable release covers one server.
+
 Several Falcon servers can share one PostgreSQL database and one object store.
 [Helm](../getting-started/helm.md#high-availability) sets this up. SQLite
 serves one server.

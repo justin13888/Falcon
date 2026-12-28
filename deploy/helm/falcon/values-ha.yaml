@@ -5,6 +5,9 @@
 #     --set masterKey.existingSecret=falcon-master-key \
 #     --set publicOrigin=https://falcon.example.com
 #
+# EXPERIMENTAL: several replicas are built and tested in CI, but not proven
+# over time. One replica (values.yaml alone) is what a stable release covers.
+#
 # N replicas on PostgreSQL and S3-compatible object storage. Each camera is
 # recorded by one of them, and another takes it over within
 # cluster.lease_ttl when that one is lost. PostgreSQL has to be highly
