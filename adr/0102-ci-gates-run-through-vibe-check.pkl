@@ -25,7 +25,9 @@ decision {
 consequences {
   "A developer runs one CI check as CI does: `vibe-check --check rust.fmt`."
   "One runner runs the PR tier's checks, the cargo ones in turn, so a pull request that reaches every group waits longer than when each group had its own."
-  "Each tier's vibe-check job caches about 4 GB of build output, of the 10 GB GitHub keeps for a repository, so a rarely used entry is evicted and its next run is cold."
+  "vibe-check's action caches about 4.5 GB, `target` included, for each selection of checks and set of lockfiles, whatever the selection builds; GitHub keeps 10 GB for a repository."
+  "A pull request saves its own copy, which no other can use, unless master has one for the same selection and lockfiles. Master runs every group, so a Rust-only or docs-only pull request saves one."
+  "Master's two vibe-check jobs take about 9 GB, so one such pull request overruns the 10 GB. GitHub then evicts the entries used longest ago, master's included, and a run that needed one is cold: slower, with the same verdict."
   "Adding a check takes an entry in vibe-check.toml and its id in changes.sh or master.yml."
   "vibe-check is before 1.0 and its configuration may change between minor releases; an upgrade is a change to review here."
   "A pushed commit whose message breaks the rule fails the PR tier, where before only the pre-push hook refused it."
@@ -49,7 +51,7 @@ alternatives {
   new {
     option = "One vibe-check job for each gate group"
     rejectedBecause =
-      "Each job saves its own copy of the build cache, which overruns the 10 GB GitHub keeps."
+      "Each job saves its own copy of the build cache, so one run of a tier would overrun the 10 GB GitHub keeps."
   }
 }
 supersedes = 26
