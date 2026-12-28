@@ -1,4 +1,4 @@
-//! The disks a recorder writes to fill up, and have room again.
+//! The disks a recorder writes to fill up or turn read-only, and recover.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,9 +21,12 @@ struct Rig {
 
 impl Rig {
     async fn new(spool: Spool) -> Self {
+        Self::over(Arc::new(OpendalStorage::memory().unwrap()), spool).await
+    }
+
+    async fn over(storage: Arc<dyn Storage>, spool: Spool) -> Self {
         let camera_id = CameraId::new();
         let (pool, _) = setup(camera_id).await;
-        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let media = Arc::new(ChunkStore::new(storage, spool));
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
@@ -163,4 +166,46 @@ async fn a_full_database_loses_nothing_it_had_taken() {
     assert!(rig.chunks.list_open(10).await.unwrap().is_empty());
     assert!(rig.media.spooled().await.unwrap().is_empty());
     assert!(rig.playable().await > during);
+}
+
+/// A failing disk is often remounted read-only. What it holds still plays,
+/// what was recorded meanwhile waits in the spool, playable too, and is
+/// stored once the disk takes writes again.
+#[tokio::test]
+async fn a_read_only_store_loses_nothing_it_was_to_be_given() {
+    let disk = Arc::new(CountingStorage::new());
+    let mut rig = Rig::over(disk.clone(), Spool::memory()).await;
+    assert!(rig.session().await);
+    let before = rig.playable().await;
+    assert!(before > 0);
+    rig.told();
+
+    // While a camera records, so that its recording has begun.
+    let turned = async {
+        while rig.media.spooled().await.unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        disk.read_only.store(true, Ordering::SeqCst);
+    };
+    let (recorded, ()) = tokio::join!(rig.session(), turned);
+    assert!(!recorded, "a chunk could not be stored");
+    assert_eq!(rig.told(), [HealthStatus::Degraded]);
+    let during = rig.playable().await;
+    assert!(during > before, "{during} of {before}");
+    assert_eq!(rig.chunks.list_open(10).await.unwrap().len(), 1);
+
+    assert!(!rig.session().await, "nor can another recording begin");
+    assert_eq!(rig.playable().await, during);
+    assert_eq!(rig.told(), [], "it was said once");
+
+    disk.read_only.store(false, Ordering::SeqCst);
+    let (media, chunks, segments) = (&rig.media, &*rig.chunks, &*rig.segments);
+    crate::retry_unowned_chunks(media, chunks, segments)
+        .await
+        .unwrap();
+    assert!(rig.chunks.list_open(10).await.unwrap().is_empty());
+    assert!(rig.media.spooled().await.unwrap().is_empty());
+    assert_eq!(rig.playable().await, during);
+    assert!(rig.session().await, "it takes writes again");
+    assert_eq!(rig.told(), [HealthStatus::Up]);
 }

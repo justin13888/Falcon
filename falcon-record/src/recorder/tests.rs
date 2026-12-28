@@ -179,10 +179,35 @@ async fn the_cursor_is_cleared_when_the_recording_ends() {
 }
 
 /// A backend that counts writes: each `put` is one durability point (a
-/// file fsync plus a directory fsync on the filesystem backend).
+/// file fsync plus a directory fsync on the filesystem backend). It refuses
+/// them, and deletions, while it is `read_only`.
 struct CountingStorage {
     inner: OpendalStorage,
     puts: std::sync::atomic::AtomicUsize,
+    read_only: std::sync::atomic::AtomicBool,
+}
+
+impl CountingStorage {
+    fn new() -> Self {
+        Self {
+            inner: OpendalStorage::memory().unwrap(),
+            puts: Default::default(),
+            read_only: Default::default(),
+        }
+    }
+
+    /// What a disk that was remounted read-only answers a change with.
+    fn writable(&self) -> Result<(), falcon_storage::StorageError> {
+        if !self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(falcon_storage::StorageError::Backend {
+            backend: self.name().into(),
+            source: falcon_storage::BackendError::Io(std::io::Error::from(
+                std::io::ErrorKind::ReadOnlyFilesystem,
+            )),
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -197,6 +222,7 @@ impl Storage for CountingStorage {
         content_type: falcon_storage::ContentType,
     ) -> Result<(), falcon_storage::StorageError> {
         self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.writable()?;
         self.inner.put(key, body, content_type).await
     }
     async fn get(&self, key: &StorageKey) -> Result<Bytes, falcon_storage::StorageError> {
@@ -211,6 +237,7 @@ impl Storage for CountingStorage {
         self.inner.get_range(key, offset, len).await
     }
     async fn delete(&self, key: &StorageKey) -> Result<(), falcon_storage::StorageError> {
+        self.writable()?;
         self.inner.delete(key).await
     }
     async fn head(
@@ -240,10 +267,7 @@ impl Storage for CountingStorage {
 async fn a_recording_costs_one_write_per_chunk_not_per_segment() {
     let camera_id = CameraId::new();
     let (pool, _) = setup(camera_id).await;
-    let backend = Arc::new(CountingStorage {
-        inner: OpendalStorage::memory().unwrap(),
-        puts: std::sync::atomic::AtomicUsize::new(0),
-    });
+    let backend = Arc::new(CountingStorage::new());
     let media = Arc::new(ChunkStore::new(backend.clone(), Spool::memory()));
     let chunk_duration = Duration::from_millis(200);
     let cfg = RecorderConfig {
