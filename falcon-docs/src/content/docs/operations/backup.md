@@ -120,6 +120,7 @@ in that order. Then:
 | Database corrupt | Falcon refuses to start | what is newer than your backup |
 | Server lost | restore from the replica | what had not reached it: the open chunk of each camera, 60 s, and seconds of copying; events and holds newer than the last snapshot |
 | Footage altered | it does not open | that footage |
+| Server clock wrong or stepped | footage keeps the time the clock showed: a step back gives two stretches for the same time, one forward leaves a hole | nothing |
 
 Crash recovery was measured with 5 forced kills under load, on a fast desktop:
 ready again in 0.05 s, with nothing lost but the open segment. **Power cuts
