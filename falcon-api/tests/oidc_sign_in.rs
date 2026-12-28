@@ -574,10 +574,12 @@ async fn an_answer_that_does_not_hold_is_refused() {
         json!({ "nonce": "another" }),
         json!({ "nonce": null }),
         json!({ "aud": "another" }),
+        json!({ "aud": null }),
         json!({ "aud": [CLIENT, "another"] }),
         json!({ "aud": [CLIENT, "another"], "azp": "another" }),
         json!({ "azp": "another" }),
         json!({ "iss": "https://evil.example" }),
+        json!({ "iss": null }),
         json!({ "exp": now - 60 }),
         json!({ "exp": null }),
         json!({ "iat": now + 60 }),
@@ -681,6 +683,17 @@ async fn only_new_sign_ins_wait_for_an_issuer_that_is_down() {
 
     s.issuer.state.lock().wrong.down = true;
     s.me(&session).await;
+}
+
+/// Anybody may begin a sign-in, and each costs a row and a request to the
+/// issuer, so one client cannot begin them without end.
+#[tokio::test]
+async fn sign_ins_begun_by_one_client_are_limited() {
+    let s = Server::start(Client::Key, AuthSettings::default()).await;
+    for _ in 0..100 {
+        assert!(s.begin("").await.1.is_some());
+    }
+    assert_eq!(s.begin("").await.0, "/ui?sign_in_error=throttled");
 }
 
 /// Somebody whose account is disabled here stays out, whatever the issuer

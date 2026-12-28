@@ -272,7 +272,7 @@ pub(crate) async fn setup(
     // stands in only where no client address is known.
     let keys = match RequestMeta::current().client_ip {
         Some(ip) => vec![LimitKey::Client(ip)],
-        None => vec![LimitKey::Setup],
+        None => vec![LimitKey::Unknown],
     };
     guarded(&api.auth, &keys, create_first_admin(&api, body)).await
 }

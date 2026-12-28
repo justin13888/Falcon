@@ -199,14 +199,15 @@ async fn start(
     client: &OidcSignIn,
     return_to: &str,
 ) -> Result<(String, String), Ended> {
-    if let Some(ip) = RequestMeta::current().client_ip {
-        // Never refunded: it counts beginnings, not failures.
-        let _begun = api
-            .auth
-            .begun()
-            .begin(&[LimitKey::Client(ip)], Instant::now())
-            .map_err(|_| Ended::Throttled)?;
-    }
+    // Never refunded: it counts beginnings, not failures.
+    let from = RequestMeta::current()
+        .client_ip
+        .map_or(LimitKey::Unknown, LimitKey::Client);
+    let _begun = api
+        .auth
+        .begun()
+        .begin(&[from], Instant::now())
+        .map_err(|_| Ended::Throttled)?;
     let started = client.begin().await?;
     let now = Timestamp::now();
     let login = OidcLogin {

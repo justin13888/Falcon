@@ -21,9 +21,9 @@ pub enum LimitKey {
     User(String),
     /// The client address the host resolved.
     Client(IpAddr),
-    /// First-run setup from a client whose address is unknown; setup has no
-    /// username, and a known address is counted as [`Self::Client`].
-    Setup,
+    /// Every client whose address is unknown, where there is no username to
+    /// count: at first-run setup, and as sign-ins at the OIDC issuer begin.
+    Unknown,
 }
 
 /// A guess [`LoginLimiter::begin`] admitted and counted.
