@@ -43,5 +43,5 @@ The 70% is for [the target](../operations/sizing.md#cpu-and-memory). Measure it
 there before a stable release, on cores nothing else uses, and add a baseline:
 
 ```bash
-FALCON_BENCH_ARGS="--cpus 16-19" mise run bench:cpu-budget
+BENCH_ARGS="--cpus 16-19" mise run bench:cpu-budget
 ```

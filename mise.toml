@@ -370,7 +370,7 @@ tools = { "github:bluenviron/mediamtx" = "1.22.1" }
 run = [
     "cargo build --release -p falcon-server --features dev-noauth",
     "target/release/falcon models fetch --dir target/models",
-    "FALCON_BENCH_YOLO_MODEL=\"${FALCON_BENCH_YOLO_MODEL:-target/models/yolo11n.onnx}\" cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon ${FALCON_BENCH_ARGS:-}",
+    "FALCON_BENCH_YOLO_MODEL=\"${FALCON_BENCH_YOLO_MODEL:-target/models/yolo11n.onnx}\" cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon ${BENCH_ARGS:-}",
 ]
 
 [tasks.fuzz]

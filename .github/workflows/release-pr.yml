@@ -97,7 +97,9 @@ jobs:
       # The hosted runner is slower than the target, and its four CPUs also
       # run the cameras: this catches a regression, and the 70% of adr/0101
       # is measured by hand.
-      FALCON_BENCH_ARGS: --max-cpu 90
+      # Not FALCON_*: the server refuses a variable of that name it does
+      # not know, in every job here.
+      BENCH_ARGS: --max-cpu 90
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
