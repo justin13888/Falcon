@@ -19,6 +19,7 @@ use falcon_core::{AuthConfig, Backoff};
 use jiff::Timestamp;
 use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
+use serde_json::Value;
 use tracing::{debug, info, instrument, warn};
 
 use super::failure::{AuthFailureReason, AuthRejection};
@@ -164,19 +165,20 @@ impl OidcVerifier {
         use AuthFailureReason as Reason;
         let claims = self.decode(token, client_id).await?;
         let refuse = |reason| Err(AuthRejection::because(reason));
-        let Some(issued_at) = claims.iat else {
+        // A number, fractions included (RFC 7519, section 2).
+        let Some(issued_at) = claims.rest.get("iat").and_then(Value::as_f64) else {
             return refuse(Reason::MissingClaim);
         };
-        let now = Timestamp::now().as_second();
-        if issued_at > now.saturating_add_unsigned(self.clock_skew_secs) {
+        let now = Timestamp::now().as_duration().as_secs_f64();
+        if issued_at > now + Duration::from_secs(self.clock_skew_secs).as_secs_f64() {
             return refuse(Reason::NotYetValid);
         }
-        if claims.nonce.as_deref() != Some(nonce) {
+        if claims.rest.get("nonce").and_then(Value::as_str) != Some(nonce) {
             return refuse(Reason::BadNonce);
         }
         // A token for several clients says which of them asked for it.
-        let several = matches!(&claims.aud, serde_json::Value::Array(all) if all.len() > 1);
-        match claims.azp.as_deref() {
+        let several = matches!(&claims.aud, Value::Array(all) if all.len() > 1);
+        match claims.rest.get("azp").filter(|azp| !azp.is_null()) {
             Some(party) if party != client_id => return refuse(Reason::BadAudience),
             None if several => return refuse(Reason::BadAudience),
             _ => {}
@@ -234,13 +236,13 @@ fn from_jwt_error(err: &jsonwebtoken::errors::Error, kid: String) -> AuthRejecti
 
 /// The roles claim as strings: an array keeps its string members, a lone
 /// string is one role, anything else is none.
-fn roles_of(claim: Option<&serde_json::Value>) -> Vec<String> {
+fn roles_of(claim: Option<&Value>) -> Vec<String> {
     match claim {
-        Some(serde_json::Value::Array(values)) => values
+        Some(Value::Array(values)) => values
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),
-        Some(serde_json::Value::String(role)) => vec![role.clone()],
+        Some(Value::String(role)) => vec![role.clone()],
         _ => Vec::new(),
     }
 }
@@ -254,16 +256,14 @@ struct JwtClaims {
     )]
     iss: String,
     #[serde(default)]
-    aud: serde_json::Value,
-    iat: Option<i64>,
-    nonce: Option<String>,
-    azp: Option<String>,
+    aud: Value,
     email: Option<String>,
     name: Option<String>,
     preferred_username: Option<String>,
-    /// Every other claim, so the roles claim can be any name.
+    /// Every other claim, so the roles claim can be any name, and what only
+    /// an ID token is checked for refuses no bearer token.
     #[serde(flatten)]
-    rest: serde_json::Map<String, serde_json::Value>,
+    rest: serde_json::Map<String, Value>,
 }
 
 fn jwk_to_decoding_key(key: &Jwk) -> Result<DecodingKey, jsonwebtoken::errors::Error> {
