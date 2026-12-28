@@ -122,8 +122,10 @@ pub(super) fn parse_hevc_sps(sps: &[u8]) -> Option<HevcSpsInfo> {
         2 => (2, 1), // 4:2:2
         _ => (1, 1), // monochrome / 4:4:4
     };
-    let width = pic_width_in_luma_samples.checked_sub(sub_w * (crop_l.checked_add(crop_r)?))?;
-    let height = pic_height_in_luma_samples.checked_sub(sub_h * (crop_t.checked_add(crop_b)?))?;
+    let width =
+        pic_width_in_luma_samples.checked_sub(crop_l.checked_add(crop_r)?.checked_mul(sub_w)?)?;
+    let height =
+        pic_height_in_luma_samples.checked_sub(crop_t.checked_add(crop_b)?.checked_mul(sub_h)?)?;
 
     Some(HevcSpsInfo {
         general_profile_space,
