@@ -1,10 +1,12 @@
 //! RTSP ingest over the `retina` client.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use falcon_core::{CameraConfig, CameraId, CameraPassword, IngestConfig, RtspTransport};
+use falcon_core::{
+    CameraConfig, CameraId, CameraMeter, CameraPassword, IngestConfig, RtspTransport,
+};
 use falcon_media::nal::{access_unit_is_keyframe, avc_to_annex_b};
 use falcon_media::{
     AudioCodec, AudioParameters, FrameKind, MediaFrame, StreamError, StreamParameters,
@@ -18,8 +20,10 @@ use tracing::{debug, instrument, warn};
 use url::Url;
 
 use super::failure::{InvalidFrameGate, InvalidFrameVerdict, map_stream_error, timeout_error};
-use super::tracks::{select_audio_stream, stream_parameters_from_video, supported_video_codec};
-use super::{CameraIngest, FrameStream, USER_AGENT, build_credentials};
+use super::tracks::{
+    select_audio_stream, since_first, stream_parameters_from_video, supported_video_codec,
+};
+use super::{CameraIngest, FrameStream, USER_AGENT, build_credentials, camera_clock};
 
 /// Production ingest for `rtsp://` cameras, built on the pure-Rust `retina`
 /// RTSP/RTP client. Constructed lazily: `new` captures URL, credentials, and
@@ -53,6 +57,8 @@ pub struct RetinaCameraIngest {
     ///
     /// [`with_audio`]: Self::with_audio
     audio_enabled: bool,
+    /// Told of the camera's clock.
+    meter: Option<Arc<CameraMeter>>,
 }
 
 impl RetinaCameraIngest {
@@ -71,6 +77,7 @@ impl RetinaCameraIngest {
             transport: config.transport,
             ingest_cfg: IngestConfig::default(),
             audio_enabled: false,
+            meter: None,
         }
     }
 
@@ -80,6 +87,12 @@ impl RetinaCameraIngest {
     #[must_use]
     pub fn with_audio(mut self, enabled: bool) -> Self {
         self.audio_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
+        self.meter = Some(meter);
         self
     }
 
@@ -256,6 +269,7 @@ impl CameraIngest for RetinaCameraIngest {
         let demuxed = playing.demuxed().map_err(|e| map_stream_error(&e))?;
 
         let camera_id = self.camera_id;
+        let meter = self.meter.clone();
         let read_timeout = self.ingest_cfg.read_timeout;
         let max_invalid = self.ingest_cfg.max_consecutive_invalid_frames;
         let frames = async_stream::stream! {
@@ -328,15 +342,7 @@ impl CameraIngest for RetinaCameraIngest {
                         };
                         invalid_gate.on_valid();
                         let is_keyframe = access_unit_is_keyframe(codec, &payload);
-                        let secs = vf.timestamp().elapsed_secs();
-                        let rel = match first_secs {
-                            Some(f) => (secs - f).max(0.0),
-                            None => {
-                                first_secs = Some(secs);
-                                0.0
-                            }
-                        };
-                        let pts = Duration::from_secs_f64(rel);
+                        let pts = since_first(&mut first_secs, vf.timestamp().elapsed_secs());
                         yield Ok(MediaFrame {
                             payload,
                             kind: FrameKind::Video(codec),
@@ -356,15 +362,7 @@ impl CameraIngest for RetinaCameraIngest {
                         let Some((_, audio_codec)) = audio_stream else {
                             continue;
                         };
-                        let secs = af.timestamp().elapsed_secs();
-                        let rel = match first_secs {
-                            Some(f) => (secs - f).max(0.0),
-                            None => {
-                                first_secs = Some(secs);
-                                0.0
-                            }
-                        };
-                        let pts = Duration::from_secs_f64(rel);
+                        let pts = since_first(&mut first_secs, af.timestamp().elapsed_secs());
                         yield Ok(MediaFrame {
                             payload: Bytes::copy_from_slice(af.data()),
                             kind: FrameKind::Audio(audio_codec),
@@ -376,6 +374,9 @@ impl CameraIngest for RetinaCameraIngest {
                             is_keyframe: false,
                             received_at: Timestamp::now(),
                         });
+                    }
+                    Ok(CodecItem::Rtcp(packet)) if packet.stream_id() == video_i => {
+                        camera_clock::report(meter.as_deref(), &packet);
                     }
                     // Frames from streams that were not SETUP are ignored.
                     Ok(_) => continue,

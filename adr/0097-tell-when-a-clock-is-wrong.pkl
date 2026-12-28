@@ -1,0 +1,36 @@
+amends "Adr.pkl"
+
+id = 97
+title = "Tell when the server's clock steps and how far each camera's is off"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Footage is stamped with the server's wall clock as it arrives. Nothing noticed a clock that stepped, so a false time could not be told from a true one afterwards."
+  "The time a camera draws on its picture is its own. Whoever compares it with Falcon's has to know how far apart the two clocks are."
+}
+decision {
+  "Each second the server compares how far the wall clock and the monotonic clock moved. A difference of half a second or more is a step: it is logged, counted in `falcon_clock_steps_total`, and published as the health component `clock`."
+  "Every step is an event of its own that says how far, which way and to what time, so the history of health events lists them. The component is up again after 10 minutes without one."
+  "A clock that is slewed is not a step: the most a time service slews it by is a sixth of that. A clock that is steadily wrong is not noticed, since a server has nothing to compare it with; the docs say to watch NTP's own offset."
+  "A camera's clock is read from the RTCP sender reports beside its video, which need no ONVIF and no extra connection. The camera-health API shows its offset."
+  "A camera that is over a year off has no clock, because the RTP standard lets it count from its own start."
+  "Neither is an alert. Footage keeps its server time, and none is corrected."
+}
+consequences {
+  "The offset includes the network's delay and any wait before the report is read, so it is good to a fraction of a second."
+  "A server that slept or was paused reads as a step forward, which for its footage it is."
+  "A step of less than half a second goes unnoticed."
+}
+alternatives {
+  new {
+    option = "Ask an NTP server for the offset"
+    rejectedBecause =
+      "It duplicates the time service on the host, needs a way out of the network, and trusts an unauthenticated answer."
+  }
+  new {
+    option = "ONVIF GetSystemDateAndTime"
+    rejectedBecause = "It answers in whole seconds, and only for cameras with ONVIF configured."
+  }
+}
+issues { 166 }
+tags { "recording"; "api" }

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 pub use speaker::{Backchannel, Heard, SpeakerCamera};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -72,6 +73,9 @@ impl Drop for RtspCamera {
     }
 }
 
+/// How often sender reports are sent, and how far ahead their clock is.
+type Reports = (Duration, SignedDuration);
+
 impl RtspCamera {
     /// Serve what is sent on `frames`, a stream with these parameter sets
     /// (bare NAL units).
@@ -84,7 +88,8 @@ impl RtspCamera {
 
     /// As [`start`](Self::start), and once a session's video has begun, send
     /// an RTCP sender report every `every`, whether or not video follows: a
-    /// camera whose encoder hung while its RTSP server lives on.
+    /// camera whose encoder hung while its RTSP server lives on. The reports
+    /// say that its clock is `ahead` of ours.
     ///
     /// # Panics
     /// Panics when no loopback port can be bound.
@@ -93,15 +98,16 @@ impl RtspCamera {
         pps: &[u8],
         frames: broadcast::Sender<Arc<AccessUnit>>,
         every: Duration,
+        ahead: SignedDuration,
     ) -> Self {
-        Self::start_with(sps, pps, frames, Some(every)).await
+        Self::start_with(sps, pps, frames, Some((every, ahead))).await
     }
 
     async fn start_with(
         sps: &[u8],
         pps: &[u8],
         frames: broadcast::Sender<Arc<AccessUnit>>,
-        reports: Option<Duration>,
+        reports: Option<Reports>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -155,7 +161,7 @@ async fn serve(
     port: u16,
     sdp: String,
     frames: broadcast::Receiver<Arc<AccessUnit>>,
-    reports: Option<Duration>,
+    reports: Option<Reports>,
 ) -> std::io::Result<()> {
     socket.set_nodelay(true)?;
     let (read, write) = socket.into_split();
@@ -258,7 +264,7 @@ async fn read_request(
 async fn play(
     write: Arc<Mutex<OwnedWriteHalf>>,
     mut frames: broadcast::Receiver<Arc<AccessUnit>>,
-    reports: Option<Duration>,
+    reports: Option<Reports>,
 ) -> std::io::Result<()> {
     let mut sequence = 0u16;
     let mut started = false;
@@ -266,8 +272,9 @@ async fn play(
     loop {
         let next = tokio::select! {
             next = frames.recv() => next,
-            () = report_due(reports), if started => {
-                write.lock().await.write_all(&sender_report(rtp_time)).await?;
+            ahead = report_due(reports), if started => {
+                let report = sender_report(rtp_time, ahead);
+                write.lock().await.write_all(&report).await?;
                 continue;
             }
         };
@@ -300,20 +307,28 @@ async fn play(
     }
 }
 
-/// Waits until a sender report is due: never, without an interval.
-async fn report_due(every: Option<Duration>) {
-    match every {
-        Some(every) => tokio::time::sleep(every).await,
+/// Waits until a sender report is due: never, without an interval. Returns
+/// how far ahead the camera's clock is.
+async fn report_due(reports: Option<Reports>) -> SignedDuration {
+    match reports {
+        Some((every, ahead)) => {
+            tokio::time::sleep(every).await;
+            ahead
+        }
         None => std::future::pending().await,
     }
 }
 
 /// An RTCP sender report (RFC 3550 section 6.4.1) without report blocks, on
 /// the interleaved channel after the video's.
-fn sender_report(rtp_time: u32) -> Vec<u8> {
+fn sender_report(rtp_time: u32, ahead: SignedDuration) -> Vec<u8> {
+    let at = Timestamp::now() + ahead;
+    let seconds = u32::try_from(at.as_second() + 2_208_988_800).unwrap();
+    let fraction = (i64::from(at.subsec_nanosecond()) << 32) / 1_000_000_000;
     let mut wire = vec![b'$', 1, 0, 28, 0x80, 200, 0, 6];
     wire.extend_from_slice(&[0, 0, 0, 1]);
-    wire.extend_from_slice(&[0; 8]);
+    wire.extend_from_slice(&seconds.to_be_bytes());
+    wire.extend_from_slice(&u32::try_from(fraction).unwrap().to_be_bytes());
     wire.extend_from_slice(&rtp_time.to_be_bytes());
     wire.extend_from_slice(&[0; 8]);
     wire
@@ -405,8 +420,9 @@ mod tests {
         ];
         let pps = [0x68, 0xcb, 0x83, 0xcb, 0x20];
         let (tx, _) = broadcast::channel(64);
+        let every = Duration::from_millis(50);
         let camera =
-            RtspCamera::start_reporting(&sps, &pps, tx.clone(), Duration::from_millis(50)).await;
+            RtspCamera::start_reporting(&sps, &pps, tx.clone(), every, SignedDuration::ZERO).await;
         let mut cfg = crate::synthetic_camera_config(falcon_core::CameraId::new());
         cfg.url = camera.url().parse().unwrap();
         let ingest_cfg = IngestConfig {
@@ -453,6 +469,48 @@ mod tests {
             "{ended:?}"
         );
         drop(tx);
+    }
+
+    /// A camera's meter learns how far off its clock is.
+    #[tokio::test]
+    async fn sender_reports_tell_the_cameras_clock() {
+        let sps = [
+            0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0xa0, 0x3d, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x18, 0x32, 0x48,
+        ];
+        let pps = [0x68, 0xcb, 0x83, 0xcb, 0x20];
+        let (tx, _) = broadcast::channel(64);
+        let (every, behind) = (Duration::from_millis(20), SignedDuration::from_secs(-90));
+        let camera = RtspCamera::start_reporting(&sps, &pps, tx.clone(), every, behind).await;
+        let mut cfg = crate::synthetic_camera_config(falcon_core::CameraId::new());
+        cfg.url = camera.url().parse().unwrap();
+        let meter = falcon_core::CameraStats::new().track(cfg.id);
+        let ingest = falcon_ingest::construct_camera_ingest(&cfg, &IngestConfig::default(), false)
+            .unwrap()
+            .metered(meter.clone());
+        let sender = tokio::spawn(async move {
+            for i in 0u32.. {
+                let _ = tx.send(Arc::new(AccessUnit {
+                    nals: vec![vec![0x65, 1, 2]],
+                    is_keyframe: true,
+                    rtp_time: i * 3_000,
+                }));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let (_, mut frames) = ingest.start().await.unwrap();
+        let ahead = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                frames.next().await.unwrap().unwrap();
+                if let Some(ahead) = meter.snapshot().clock_ahead {
+                    break ahead;
+                }
+            }
+        });
+        // To within how late a loaded machine reads the report.
+        let late = behind - ahead.await.expect("no report reached the meter");
+        assert!(late.abs() < SignedDuration::from_secs(5), "{late:?}");
+        sender.abort();
     }
 
     #[test]

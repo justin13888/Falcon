@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::CameraConfig;
+use falcon_core::{CameraConfig, CameraMeter};
 use url::Url;
 
 use crate::ingest::{CameraIngest, RetinaCameraIngest, SyntheticCameraIngest};
@@ -67,6 +67,17 @@ pub fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 pub enum BuiltCameraIngest {
     Retina(RetinaCameraIngest),
     Synthetic(SyntheticCameraIngest),
+}
+
+impl BuiltCameraIngest {
+    /// Type-erased, telling `meter` of the camera's clock where it has one.
+    #[must_use]
+    pub fn metered(self, meter: Arc<CameraMeter>) -> Arc<dyn CameraIngest> {
+        match self {
+            Self::Retina(ingest) => Arc::new(ingest.with_meter(meter)),
+            Self::Synthetic(ingest) => Arc::new(ingest),
+        }
+    }
 }
 
 /// Build the camera's ingest per the selection matrix. `rtsp://` cameras get

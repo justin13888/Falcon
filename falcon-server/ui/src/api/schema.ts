@@ -3455,6 +3455,14 @@ export interface components {
              *     for the camera.
              */
             analysis_rate?: components["schemas"]["AnalysisRate"] | null;
+            /**
+             * Format: double
+             * @description Seconds the camera's own clock is ahead of the server's, negative
+             *     when behind, to within the network's delay. Footage is stamped with
+             *     the server's; the camera's is what it draws on the picture. Null when
+             *     the camera is not connected, says no time, or is over a year off.
+             */
+            clock_offset_seconds?: number | null;
         };
         /** @description One filesystem storage root. */
         StorageDisk: {

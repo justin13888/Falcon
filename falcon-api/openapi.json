@@ -39509,6 +39509,14 @@
               }
             ],
             "description": "How often frames are analysed; null while analysis is not running\nfor the camera."
+          },
+          "clock_offset_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Seconds the camera's own clock is ahead of the server's, negative\nwhen behind, to within the network's delay. Footage is stamped with\nthe server's; the camera's is what it draws on the picture. Null when\nthe camera is not connected, says no time, or is over a year off."
           }
         },
         "type": "object",

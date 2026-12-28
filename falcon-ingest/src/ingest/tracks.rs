@@ -1,5 +1,7 @@
 //! Choosing the streams to play, and their codec parameters.
 
+use std::time::Duration;
+
 use bytes::Bytes;
 use falcon_core::CameraId;
 use falcon_media::nal::parse_avcc_parameter_sets;
@@ -172,4 +174,10 @@ pub(super) fn stream_parameters_from_video(
         framerate,
         audio: None,
     }
+}
+
+/// How long after the session's first frame one stamped `secs` comes. That
+/// frame sets `first`.
+pub(super) fn since_first(first: &mut Option<f64>, secs: f64) -> Duration {
+    Duration::from_secs_f64((secs - *first.get_or_insert(secs)).max(0.0))
 }

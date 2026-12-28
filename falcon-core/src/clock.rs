@@ -4,11 +4,14 @@
 //! `tokio::time::sleep`). Tests use `testkit::TestClock`, which lets callers
 //! advance time deterministically.
 
+mod watch;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+pub use watch::ClockWatch;
 
 /// Source of the current time, both wall-clock and monotonic.
 ///

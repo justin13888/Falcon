@@ -37,7 +37,7 @@ pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use camera_stats::{
     AnalysisRate, CameraMeter, CameraSnapshot, CameraStats, GapSummary, LatencySummary, StreamRate,
 };
-pub use clock::{Clock, WallClock};
+pub use clock::{Clock, ClockWatch, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,
     ClusterConfig, ConfigImport, DatabaseConfig, DescriptionConfig, DetectionConfig,

@@ -4,6 +4,7 @@
 //! implementations are picked at startup by `falcon-server` based on the
 //! camera's URL scheme. Test code uses [`SyntheticCameraIngest`].
 
+mod camera_clock;
 mod failure;
 mod rtsp;
 mod synthetic;
