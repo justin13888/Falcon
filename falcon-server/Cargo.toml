@@ -82,6 +82,8 @@ falcon-db = { workspace = true, features = ["mocks"] }
 # The end-to-end smoke test calls the REST API through the generated client
 # (adr/0002).
 falcon-client = { workspace = true }
+# The edge that asks the CLI for a client certificate (adr/0099).
+tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true
