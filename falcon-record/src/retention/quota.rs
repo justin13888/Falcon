@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use falcon_core::{CameraId, RecordingSettings};
-use falcon_db::ChunkTier;
+use falcon_db::{ChunkTier, DeletionReason};
 use metrics::counter;
 
 use super::delete::Deletion;
@@ -65,7 +65,7 @@ impl RetentionSweeper {
                     requeue_promoted(&mut queue, chunk, complete);
                     continue;
                 }
-                match self.delete_logged(&chunk).await {
+                match self.delete_logged(&chunk, DeletionReason::Quota).await {
                     Deletion::Deleted => {}
                     // Held since it was listed; still counted, and not
                     // listed again.

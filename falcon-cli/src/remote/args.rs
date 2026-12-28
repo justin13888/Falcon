@@ -26,6 +26,29 @@ pub struct LoginArgs {
     /// world-readable.
     #[arg(long, value_name = "VAR")]
     pub password_env: Option<String>,
+
+    #[command(flatten)]
+    pub tls: TlsArgs,
+}
+
+/// How to reach a server whose edge asks for a client certificate, or has
+/// one of a private CA. `falcon login` saves the paths with the session, for
+/// the commands after it; the files must stay where they are.
+#[derive(Debug, Default, Args)]
+pub struct TlsArgs {
+    /// A PEM file with the client certificate to present, and any
+    /// intermediate ones.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub client_cert: Option<PathBuf>,
+
+    /// A PEM file with the client certificate's private key, unencrypted.
+    /// Without it the key is read from the certificate's file.
+    #[arg(long, global = true, value_name = "FILE", requires = "client_cert")]
+    pub client_key: Option<PathBuf>,
+
+    /// A PEM file of CA certificates to trust beside the system's.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub ca_cert: Option<PathBuf>,
 }
 
 /// Which server a command talks to, as whom, and how it answers.
@@ -44,6 +67,9 @@ pub struct RemoteArgs {
     /// Print the API's JSON instead of text for reading.
     #[arg(long, global = true)]
     pub json: bool,
+
+    #[command(flatten)]
+    pub tls: TlsArgs,
 }
 
 /// Arguments for `falcon cameras`.

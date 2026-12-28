@@ -575,3 +575,65 @@ async fn arming_is_read_by_viewers_and_set_by_operators() {
         assert_eq!(status(&res), 400, "{bad}");
     }
 }
+
+/// A browser needs the server's key to subscribe, and what it gives back is
+/// kept to its own push service and to whoever signed in there last.
+#[tokio::test]
+async fn a_browser_is_added_by_its_subscription() {
+    use support::push::{KEY, SERVICE};
+
+    let h = Harness::new().await;
+    let key: Value = h
+        .client
+        .get("/api/alerts/push-key")
+        .bearer(VIEWER)
+        .send()
+        .await
+        .json();
+    assert_eq!(key, json!({ "public_key": KEY }));
+
+    let keys = json!({ "p256dh": "BCVx", "auth": "BTBZ" });
+    let add = async |who: &str, kind: &str, url: &str, keys: Value| {
+        let body = json!({ "name": "iPhone", "kind": kind, "url": url, "keys": keys });
+        let request = h
+            .client
+            .post("/api/alerts/channels")
+            .bearer(who)
+            .json(&body);
+        request.send().await
+    };
+    let phone = format!("{SERVICE}abc");
+    add(VIEWER, "web_push", "https://10.0.0.5/", keys.clone())
+        .await
+        .assert_status(400);
+    add(VIEWER, "web_push", &phone, Value::Null)
+        .await
+        .assert_status(400);
+    add(
+        VIEWER,
+        "unified_push",
+        "https://ntfy.example/up",
+        keys.clone(),
+    )
+    .await
+    .assert_status(400);
+
+    let list = async |who: &str| -> Vec<Value> {
+        let request = h.client.get("/api/alerts/channels").bearer(who);
+        request.send().await.json()
+    };
+    // Subscribing again replaces the channel.
+    for _ in 0..2 {
+        let added = add(VIEWER, "web_push", &phone, keys.clone()).await;
+        added.assert_status(201);
+        let added: Value = added.json();
+        assert_eq!(added["secret"], Value::Null, "the keys are not shown");
+        assert_eq!(list(VIEWER).await, vec![added["channel"].clone()]);
+    }
+    // The same phone, handed to somebody else.
+    add(ADMIN, "web_push", &phone, keys)
+        .await
+        .assert_status(201);
+    assert!(list(VIEWER).await.is_empty());
+    assert_eq!(list(ADMIN).await.len(), 1);
+}

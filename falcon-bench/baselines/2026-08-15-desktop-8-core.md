@@ -1,7 +1,7 @@
-# Baseline — 2026-08-15, AMD Ryzen 7 7800X3D (Linux 7.1.4, Fedora 44)
+# Baseline — 2026-08-15, 8-core x86-64 desktop CPU, Linux
 
 `crash-recovery` scenario run; micro-bench and remaining e2e numbers
-are unchanged from `2026-07-16-ryzen-7800x3d.md`. Baselines are per-machine
+are unchanged from `2026-07-16-desktop-8-core.md`. Baselines are per-machine
 and hand-recorded ([benchmarks](../../docs/contributing/benchmarks.md)).
 
 ## `crash-recovery`

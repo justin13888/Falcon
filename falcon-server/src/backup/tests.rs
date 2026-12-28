@@ -261,7 +261,7 @@ impl Server {
     async fn expire(&self, chunk: &str) {
         let key = StorageKey::new(chunk).unwrap();
         self.media.delete(&key).await.unwrap();
-        self.repos.chunks.delete(chunk).await.unwrap();
+        self.repos.chunks.delete(chunk, None).await.unwrap();
     }
 
     async fn snapshot(&self) {

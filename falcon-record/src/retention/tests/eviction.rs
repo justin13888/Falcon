@@ -223,6 +223,9 @@ async fn event_footage_goes_last_and_each_camera_is_told_of_its_own() {
     assert_eq!(sweeper.evict_at(now()).await.unwrap(), 4);
     assert_eq!(survivors(&f, &ours).await, [false, false, true, false]);
     assert_eq!(survivors(&f, &theirs).await, [false]);
+    let evicted = falcon_db::DeletionReason::Evicted;
+    assert_eq!(f.deleted(a.0).await, [(evicted, 3)]);
+    assert_eq!(f.deleted(b.0).await, [(evicted, 1)]);
 
     let told = published(&mut events);
     let health: Vec<_> = told

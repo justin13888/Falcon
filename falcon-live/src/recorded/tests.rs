@@ -64,7 +64,7 @@ async fn a_cached_segment_is_served_while_its_row_allows() {
     assert_eq!(elsewhere.segment_bytes(recording, 0).await.unwrap(), None);
 
     SqlxChunkRepo::new(footage.pool.clone())
-        .delete(&key)
+        .delete(&key, None)
         .await
         .unwrap();
     assert_eq!(recorded.segment_bytes(recording, 0).await.unwrap(), None);

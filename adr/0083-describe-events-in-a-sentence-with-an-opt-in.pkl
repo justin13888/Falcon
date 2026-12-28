@@ -14,7 +14,7 @@ decision {
   "`descriptions.enabled`, off by default, writes one English sentence for each review item, from its thumbnail (ADR 0065). It is experimental, and the settings, API and web app say so or that the text may be wrong."
   "The model is SmolVLM-256M-Instruct by Hugging Face, in the 8-bit ONNX files they publish: `smolvlm-vision`, `smolvlm-embeddings`, `smolvlm-decoder` and `smolvlm-vocabulary`, 261 MB, pinned by commit. They are not bundled and are fetched by name."
   "Its license, Apache-2.0, is one the AGPL accepts. It runs on the ONNX Runtime the image ships, 1.23.2, with nothing added."
-  "Accepted at 1.3 s on one thread of a Ryzen 9 7900X for a description and a peak of 680 MB of memory, measured by `falcon-vision/examples/describe_picture.rs` on 24 pictures."
+  "Accepted at 1.3 s on one thread of a 12-core desktop CPU for a description and a peak of 680 MB of memory, measured by `falcon-vision/examples/describe_picture.rs` on 24 pictures."
   "Nobody is named. The model is given the picture and nothing Falcon knows of it, no face match, plate or camera name. It can only write lowercase words and the marks of a sentence, so capitals, digits and quoted text cannot be copied off a sign or a jersey."
   "The model is asked one fixed question, its answer is begun for it, and the likeliest token is always taken. One sentence is kept, of 40 tokens at most, so the same picture on the same machine gets the same text."
   "One worker describes what has no description, newest first, on one thread, and rests three times as long as each took: at most a quarter of a core. It is the worker of ADR 0081, made to serve both, and with several servers only the leader's runs."

@@ -1,5 +1,5 @@
 # git-cliff configuration: CHANGELOG.md is generated from Conventional
-# Commits, never written by hand (adr/0027-release-model.pkl).
+# Commits, never written by hand (adr/0093-a-github-app-opens-the-release-pr.pkl).
 #
 # Two readers share this file: `git-cliff -o CHANGELOG.md` regenerates the
 # whole changelog locally, and release-plz (release-plz.toml) renders the

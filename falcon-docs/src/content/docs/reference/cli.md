@@ -48,6 +48,10 @@ falcon export create "Front door" --from 2026-12-01T08:00:00Z \
 - `--server URL` and `--token-env VAR` take the place of a session, for scripts
   and OIDC accounts.
 - The session is in `~/.config/falcon/session.json`.
+- If the server's edge [asks for a client certificate](../operations/reverse-proxy.md#client-certificates),
+  sign in with `--client-cert FILE --client-key FILE`, and with
+  `--ca-cert FILE` if a private CA signed the edge's own. All are PEM. The
+  session remembers where the files are, so later commands need no flags.
 
 ## Finding and testing cameras
 

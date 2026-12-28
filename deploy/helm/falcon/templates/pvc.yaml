@@ -1,23 +1,27 @@
-{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+{{- $p := .Values.persistence }}
+{{- range $name, $claim := dict "data" $p "database" $p.database "spool" $p.spool }}
+{{- if and $claim.enabled (not $claim.existingClaim) }}
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "falcon.fullname" . }}-data
+  name: {{ include "falcon.fullname" $ }}-{{ $name }}
   labels:
-    {{- include "falcon.labels" . | nindent 4 }}
+    {{- include "falcon.labels" $ | nindent 4 }}
   annotations:
     # Recordings and the database outlive the release.
     helm.sh/resource-policy: keep
-    {{- with .Values.persistence.annotations }}
+    {{- with $claim.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   accessModes:
-    {{- toYaml .Values.persistence.accessModes | nindent 4 }}
-  {{- with .Values.persistence.storageClass }}
+    {{- toYaml $claim.accessModes | nindent 4 }}
+  {{- with $claim.storageClass }}
   storageClassName: {{ . | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.persistence.size | quote }}
+      storage: {{ $claim.size | quote }}
+{{- end }}
 {{- end }}

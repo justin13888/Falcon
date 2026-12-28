@@ -241,7 +241,7 @@ async fn recover_one(
 
     let Some(last) = recovered.kept.checked_sub(1).and_then(|i| index.get(i)) else {
         // Nothing survived: the chunk goes, with whatever bytes it has.
-        chunks.delete(key).await?;
+        chunks.delete(key, None).await?;
         media.delete(&storage_key).await?;
         report.deleted += 1;
         counter!("falcon_recovery_chunks_total", "outcome" => "deleted").increment(1);

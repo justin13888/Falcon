@@ -14,7 +14,9 @@ mod notifications;
 mod rules;
 
 pub(crate) use arming::{get_arming, set_arming};
-pub(crate) use channels::{create_alert_channel, delete_alert_channel, list_alert_channels};
+pub(crate) use channels::{
+    create_alert_channel, delete_alert_channel, get_push_key, list_alert_channels,
+};
 pub(crate) use notifications::{get_alert_notification, list_alert_notifications, send_test_alert};
 pub(crate) use rules::{
     create_alert_rule, delete_alert_rule, get_alert_rule, list_alert_rules, update_alert_rule,

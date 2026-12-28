@@ -189,6 +189,8 @@ metric() {
   ip="$(k -n "$ns" get pod "$1" -o jsonpath='{.status.podIP}')"
   get "$ns" "http://$ip:9464/metrics" | awk -v name="$2" '$1 ~ "^" name { n += $NF } END { print n + 0 }'
 }
+# records POD: it has recorded a frame.
+records() { (($(metric "$1" falcon_recorder_frames_recorded_total) > 0)); }
 ha_pods() { k -n "$ns" get pod -l app.kubernetes.io/instance=ha -o jsonpath='{.items[*].metadata.name}'; }
 # leases: how many cameras each replica holds, sorted, as PostgreSQL has it.
 leases() {
@@ -212,8 +214,7 @@ TOML
 done | k -n "$ns" exec -i deploy/ha-falcon -- falcon config import /dev/stdin
 eventually "the replicas do not hold one camera each" leases_are "1 1"
 for pod in $(ha_pods); do
-  records() { (($(metric "$pod" falcon_recorder_frames_recorded_total) > 0)); }
-  eventually "$pod records nothing" records
+  eventually "$pod records nothing" records "$pod"
 done
 
 step "HA: a killed replica's camera is taken over within the lease"
@@ -228,8 +229,7 @@ unowned() {
      WHERE l.camera_id = c.id AND l.expires_at > extract(epoch from now()) * 1000)"
 }
 [[ $(unowned) == 0 ]] || die "a camera has no owner after the lease ended"
-records() { (($(metric "$survivor" falcon_recorder_frames_recorded_total) > 0)); }
-eventually "the survivor records nothing" records
+eventually "the survivor records nothing" records "$survivor"
 k -n "$ns" rollout status deploy/ha-falcon --timeout=5m
 eventually "not back to one camera each" leases_are "1 1"
 

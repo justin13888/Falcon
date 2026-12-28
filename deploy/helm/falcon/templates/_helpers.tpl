@@ -53,6 +53,12 @@ applied.
 {{- if and (gt $replicas 1) .Values.persistence.enabled (has "ReadWriteOnce" .Values.persistence.accessModes) }}
 {{- fail "replicaCount > 1 cannot share a ReadWriteOnce data volume. Set persistence.enabled: false (values-ha.yaml) and keep the database and storage outside the pod." }}
 {{- end }}
+{{- if and (or .Values.persistence.database.enabled .Values.persistence.spool.enabled) (or (gt $replicas 1) (not .Values.persistence.enabled)) }}
+{{- fail "persistence.database and persistence.spool are for one replica with persistence.enabled: true." }}
+{{- end }}
+{{- if and .Values.persistence.database.enabled .Values.database.existingSecret }}
+{{- fail "persistence.database holds the SQLite database, and database.existingSecret names another: set one." }}
+{{- end }}
 {{- if and .Values.masterKey.enabled (not .Values.masterKey.existingSecret) (not .Values.masterKey.value) }}
 {{- fail "masterKey: set masterKey.existingSecret (a Secret holding `falcon generate-key` output) or masterKey.value. Set masterKey.enabled: false only with storage encryption disabled in config." }}
 {{- end }}

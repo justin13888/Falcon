@@ -18,6 +18,7 @@ use url::{Host, Url};
 use super::api::{describe, printable, status};
 use super::args::{LoginArgs, RemoteArgs};
 use super::block_on;
+use super::tls::TlsFiles;
 
 /// Longest any one request may take, a download apart.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,6 +30,9 @@ pub(super) struct Session {
     pub(super) server: Url,
     /// The bearer token.
     pub(super) token: String,
+    /// The certificates it is reached with.
+    #[serde(default)]
+    pub(super) tls: TlsFiles,
 }
 
 /// Run `falcon login`.
@@ -39,20 +43,15 @@ pub(super) struct Session {
 /// the sign-in, or the session cannot be saved.
 pub fn login(args: &LoginArgs) -> Result<()> {
     let file = session_file()?;
-    let server = match &args.server {
-        Some(server) => server.clone(),
-        // An unreadable file is about to be replaced.
-        None => {
-            load(&file)
-                .ok()
-                .flatten()
-                .ok_or_else(|| {
-                    eyre!("which server? Pass --server, e.g. https://falcon.example.com")
-                })?
-                .server
-        }
-    };
-    let client = client(&server)?;
+    // An unreadable file is about to be replaced.
+    let last = load(&file).ok().flatten();
+    let server = args
+        .server
+        .clone()
+        .or_else(|| last.as_ref().map(|last| last.server.clone()))
+        .ok_or_else(|| eyre!("which server? Pass --server, e.g. https://falcon.example.com"))?;
+    let tls = TlsFiles::chosen(&args.tls, saved_tls(last.as_ref(), &server))?;
+    let client = client(&server, &tls)?;
     let password = password(args.password_env.as_deref())?;
     block_on(async {
         let request = falcon_client::types::Login::from(LoginRequired {
@@ -74,6 +73,7 @@ pub fn login(args: &LoginArgs) -> Result<()> {
             &Session {
                 server: server.clone(),
                 token,
+                tls,
             },
         )?;
         println!(
@@ -97,7 +97,8 @@ pub fn logout() -> Result<()> {
         println!("not signed in");
         return Ok(());
     };
-    let client = client(&session.server)?.with_bearer_auth(SecretString::from(session.token));
+    let client =
+        client(&session.server, &session.tls)?.with_bearer_auth(SecretString::from(session.token));
     block_on(async {
         match client.logout().await {
             Ok(_) => Ok(()),
@@ -119,43 +120,61 @@ pub fn logout() -> Result<()> {
 /// A client signed in as `args` say.
 pub(super) fn connect(args: &RemoteArgs) -> Result<Client> {
     let session = session_file().and_then(|file| load(&file));
-    let (server, token) = credential(args, session)?;
-    Ok(client(&server)?.with_bearer_auth(SecretString::from(token)))
+    let Session { server, token, tls } = credential(args, session)?;
+    Ok(client(&server, &tls)?.with_bearer_auth(SecretString::from(token)))
 }
 
-/// The server `args` name and the token to send it. `session` is used, and
-/// has to be readable, only where `args` leave something out.
-pub(super) fn credential(
-    args: &RemoteArgs,
-    session: Result<Option<Session>>,
-) -> Result<(Url, String)> {
+/// The server `args` name, the token to send it and the certificates to
+/// reach it with. `session` has to be readable only where `args` leave out
+/// the server or the token.
+pub(super) fn credential(args: &RemoteArgs, session: Result<Option<Session>>) -> Result<Session> {
     let Some(var) = &args.token_env else {
-        let Session { server, token } = session?.ok_or_else(|| {
+        let session = session?.ok_or_else(|| {
             eyre!("not signed in: run `falcon login --server URL USERNAME`, or pass --server and --token-env")
         })?;
         if let Some(wanted) = &args.server {
             ensure!(
-                same_server(wanted, &server),
-                "signed in to {server}, not {wanted}: run `falcon login --server {wanted} USERNAME`, \
-                 or pass --token-env"
+                same_server(wanted, &session.server),
+                "signed in to {}, not {wanted}: run `falcon login --server {wanted} USERNAME`, \
+                 or pass --token-env",
+                session.server
             );
         }
-        return Ok((server, token));
+        return Ok(Session {
+            tls: TlsFiles::chosen(&args.tls, session.tls)?,
+            ..session
+        });
     };
     let token = std::env::var(var)
         .wrap_err_with(|| format!("--token-env names {var}, which is not set"))?
         .trim()
         .to_owned();
     ensure!(!token.is_empty(), "--token-env names {var}, which is empty");
-    let server = match &args.server {
-        Some(server) => server.clone(),
+    let (server, saved) = match &args.server {
+        Some(server) => (
+            server.clone(),
+            saved_tls(session.ok().flatten().as_ref(), server),
+        ),
         None => {
-            session?
-                .ok_or_else(|| eyre!("--token-env needs --server when not signed in"))?
-                .server
+            let session =
+                session?.ok_or_else(|| eyre!("--token-env needs --server when not signed in"))?;
+            (session.server, session.tls)
         }
     };
-    Ok((server, token))
+    Ok(Session {
+        server,
+        token,
+        tls: TlsFiles::chosen(&args.tls, saved)?,
+    })
+}
+
+/// The certificates `session` was saved with, if `server` is its server: a
+/// certificate names its holder, and is not shown to another.
+fn saved_tls(session: Option<&Session>, server: &Url) -> TlsFiles {
+    session
+        .filter(|session| same_server(&session.server, server))
+        .map(|session| session.tls.clone())
+        .unwrap_or_default()
 }
 
 /// Whether two addresses name one server, a trailing slash apart.
@@ -164,7 +183,7 @@ fn same_server(a: &Url, b: &Url) -> bool {
 }
 
 /// An unauthenticated client for `server`.
-fn client(server: &Url) -> Result<Client> {
+fn client(server: &Url, tls: &TlsFiles) -> Result<Client> {
     ensure!(
         matches!(server.scheme(), "http" | "https"),
         "--server must be an http or https URL"
@@ -176,9 +195,7 @@ fn client(server: &Url) -> Result<Client> {
     if in_clear(server) {
         eprintln!("warning: {server} is not https: anyone on the way can read what is sent");
     }
-    Ok(Client::new(server.as_str())
-        .map_err(|e| eyre!("{}", describe(&e)))?
-        .with_timeout(Some(REQUEST_TIMEOUT)))
+    Ok(tls.connect(server)?.with_timeout(Some(REQUEST_TIMEOUT)))
 }
 
 /// Whether requests to `server` cross a network unencrypted.

@@ -542,3 +542,58 @@ async fn an_unknown_export_is_not_found() {
         .await
         .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
 }
+
+/// Who took a copy of which footage is audited: once for a download however
+/// many ranges it is fetched in, and not when it is refused.
+#[tokio::test]
+async fn copies_of_footage_are_audited() {
+    let (h, camera) = with_footage().await;
+    let job = submit(&h, camera, VIEWER, SIX_HOURS).await;
+    let id = id_of(&job);
+    let clip = clip_path(camera, FROM, TEN_MIN);
+    let export = format!("/api/exports/{id}/download");
+    h.client
+        .get(&export)
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_status(409);
+    h.exports.finish(id);
+    for path in [&clip, &export] {
+        for range in ["bytes=0-99", "bytes=100-199", "bytes=0-99"] {
+            let get = h.client.get(path).bearer(VIEWER).header("range", range);
+            get.send().await.assert_status(206);
+        }
+    }
+    h.client
+        .get(&clip)
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_status(200);
+
+    let log = h.client.get("/api/audit-log").bearer(ADMIN).send().await;
+    let log: Vec<Value> = log.json();
+    let entries: Vec<_> = log
+        .iter()
+        .rev()
+        .map(|e| {
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            assert_eq!(e["footage"]["camera_id"], camera.to_string());
+            let to: jiff::Timestamp = e["footage"]["to"].as_str().unwrap().parse().unwrap();
+            (text(&e["action"]), text(&e["resource_id"]), to)
+        })
+        .collect();
+    let at = |t: &str| t.parse::<jiff::Timestamp>().unwrap();
+    let (id, camera) = (id.to_string(), camera.to_string());
+    assert_eq!(
+        entries,
+        [
+            ("export.create".to_owned(), id.clone(), at(SIX_HOURS)),
+            ("clip.download".to_owned(), camera.clone(), at(TEN_MIN)),
+            ("export.download".to_owned(), id, at(SIX_HOURS)),
+            ("clip.download".to_owned(), camera, at(TEN_MIN)),
+        ]
+    );
+    assert_ne!(log[0]["actor"], log[2]["actor"]);
+}
