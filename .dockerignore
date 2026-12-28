@@ -18,7 +18,12 @@ falcon-server/ui/e2e/
 .github/
 *.md
 
-# Local state that has no business in an image build.
+# Local state that has no business in an image build: a private
+# configuration, and footage and databases from running Falcon here.
+falcon.local.toml
+**/data/
+**/recordings/
+tmp/
 *.db
 *.db-shm
 *.db-wal
