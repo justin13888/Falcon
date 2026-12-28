@@ -11,8 +11,8 @@
 //! The config enables OIDC auth pointed at a `testkit::MockIssuer` (a
 //! `wiremock`-backed discovery + JWKS endpoint). Auth-on is deliberate: a plain
 //! `cargo test` build has no `dev-noauth` feature, and the server refuses to
-//! start with `auth.enabled = false` unless that feature is compiled in, so a
-//! reachable issuer is what lets the default build boot. The probes are
+//! start with `auth.enabled = false` unless that feature is compiled in; the
+//! issuer is what signs the bearer token the test calls the API with. The probes are
 //! unauthenticated, so no token is needed to probe liveness.
 
 #![cfg(unix)]
@@ -289,7 +289,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     );
     let ui_body = ui.text().await.unwrap();
     assert!(ui_body.contains("Falcon"), "ui body");
-    // The shell carries the injected static PKCE config, not the build-time
+    // The shell carries the injected static config, not the build-time
     // placeholder.
     assert!(
         !ui_body.contains("__FALCON_UI_CONFIG__"),
@@ -304,11 +304,10 @@ async fn server_boots_serves_livez_and_shuts_down() {
         .await
         .expect("ui asset request");
     assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
-    // SPA fallback: a deep link under /ui — the PKCE callback route included —
-    // resolves to the app shell with 200 on a hard load, and no axum handler
-    // parses the authorization code.
+    // SPA fallback: a deep link under /ui resolves to
+    // the app shell with 200 on a hard load.
     let deep = client
-        .get(format!("http://{bind}/ui/auth/callback?code=x&state=y"))
+        .get(format!("http://{bind}/ui/cameras/x?at=y"))
         .send()
         .await
         .expect("spa deep link request");

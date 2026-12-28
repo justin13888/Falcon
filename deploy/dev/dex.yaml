@@ -5,42 +5,25 @@ storage:
 
 web:
   http: 0.0.0.0:5556
-  # CORS for the browser PKCE token exchange: the SPA
-  # POSTs the authorization code + code_verifier to /dex/token directly from
-  # the operator's browser, which is a cross-origin request from Falcon's
-  # origin. Dev stack only — production IdPs list their real frontend origin.
-  allowedOrigins:
-    - http://localhost:3000
-    - http://127.0.0.1:3000
 
 oauth2:
   skipApprovalScreen: true
 
-# To OIDC, Falcon is only a resource server: it *verifies* bearer JWTs and
-# never runs an OAuth flow, so it exposes no /oidc/callback and no
-# server-side code exchange. Tokens are obtained HERE and presented to Falcon
-# as `Authorization: Bearer <token>`.
+# Falcon is a confidential client: its server trades the code for the tokens
+# and gives the browser its own session. dex takes no client key, so this one
+# has a secret (`auth.client_secret`, set in compose.yaml).
 #
-# The `falcon-web` client is public (no secret — PKCE replaces it) and serves
-# both browser paths:
-#   - the first-party frontend's Authorization Code + PKCE flow: the
-#     redirect URI is the SPA's static /ui/auth/callback route, served by
-#     Falcon's SPA fallback — JavaScript consumes the code; no axum handler ever sees it;
-#   - the device flow (RFC 8628, at /dex/device/code) for CLIs and scripts —
-#     device flow needs no redirect URI.
-#
-# Browser reachability note: the issuer URL is http://dex:5556/dex (tokens
-# carry it as `iss`, and Falcon resolves discovery against it inside the
-# compose network). For the browser login to work from the host, `dex` must
-# resolve there too — add `127.0.0.1 dex` to /etc/hosts; port 5556 is
-# published by compose.
+# The issuer URL is http://dex:5556/dex: Falcon asks it inside the compose
+# network, and the browser is sent there. For the sign-in to work from the
+# host, `dex` must resolve there too: add `127.0.0.1 dex` to /etc/hosts. Port
+# 5556 is published by compose. dex's static users have no groups, so whoever
+# signs in is a viewer until an admin changes it.
 staticClients:
-  - id: falcon-web
-    public: true
-    name: Falcon Web
+  - id: falcon
+    secret: dev-only-secret
+    name: Falcon
     redirectURIs:
-      - http://localhost:3000/ui/auth/callback
-      - http://127.0.0.1:3000/ui/auth/callback
+      - http://localhost:3000/api/auth/oidc/callback
 
 # `staticPasswords` is only honored when the password DB is enabled; without
 # this flag dex v2.40 fails validation at startup and restart-loops.
