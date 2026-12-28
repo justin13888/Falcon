@@ -1,14 +1,14 @@
 <script lang="ts">
   // App shell: header, navigation, the routed view and the source offer. Data
   // sections mount only once the auth store settles (`disabled` under
-  // dev-noauth, `authenticated` after a password sign-in or PKCE), so their
+  // dev-noauth, `authenticated` once somebody signed in), so their
   // first requests carry a credential when one is required. Until then `main`
   // shows first-run setup or the sign-in form in place of every route, so the
   // URL the user opened is the one they land on once signed in.
   import { tick } from "svelte";
 
   import Toasts from "./components/Toasts.svelte";
-  import { auth, logout, oidcConfigured } from "./lib/auth";
+  import { auth, logout } from "./lib/auth";
   import { turnOffPush } from "./lib/push";
   import { followCameras } from "./lib/cameras";
   import { loadConfig } from "./lib/config";
@@ -44,7 +44,6 @@
   const buildLabel = $derived(
     [build.version && `v${build.version}`, build.revision].filter(Boolean).join(" \u00b7 "),
   );
-  const oidc = oidcConfigured(build);
 
   const ready = $derived($auth.phase === "authenticated" || $auth.phase === "disabled");
   const user = $derived($me?.id ?? $me?.username);
@@ -222,7 +221,7 @@
     {:else if $auth.phase === "setup"}
       <SetupView />
     {:else if $auth.phase === "unauthenticated" || $auth.phase === "error"}
-      <LoginView {oidc} />
+      <LoginView oidc={build.oidc} localAccounts={build.localAccounts} />
     {/if}
   </main>
 </div>

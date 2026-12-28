@@ -3,7 +3,6 @@
   import { onMount } from "svelte";
 
   import { api, ok, type Schemas } from "../lib/api";
-  import { apiHeaders, token } from "../lib/auth";
   import { cameraName } from "../lib/cameras";
   import { bytes, dateTime, duration, percent } from "../lib/format";
   import { Task } from "../lib/task.svelte";
@@ -44,23 +43,6 @@
 
   const fileName = (job: Schemas["Export"]) =>
     `${$cameraName(job.camera_id)} ${job.from.slice(0, 19).replaceAll(":", "-")}.mp4`;
-
-  /** A link the browser follows cannot carry a bearer token, so the file is fetched with it. */
-  async function save(event: MouseEvent, url: string, name: string) {
-    const bearer = token();
-    if (bearer === null) return;
-    event.preventDefault();
-    await acting.run(async () => {
-      const response = await fetch(url, { headers: apiHeaders("GET", bearer, false) });
-      if (!response.ok) throw new Error(`The download failed (HTTP ${response.status}).`);
-      const file = URL.createObjectURL(await response.blob());
-      const anchor = document.createElement("a");
-      anchor.href = file;
-      anchor.download = name;
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(file), 60_000);
-    });
-  }
 </script>
 
 <div class="page">
@@ -97,7 +79,6 @@
                 class="button primary"
                 href={job.download_url}
                 download={fileName(job)}
-                onclick={(event) => void save(event, job.download_url ?? "", fileName(job))}
               >
                 Download
               </a>
@@ -108,8 +89,6 @@
                 href={job.manifest_url}
                 download={`${fileName(job)}.manifest.json`}
                 title="A signed statement of what the file is, to check it with later"
-                onclick={(event) =>
-                  void save(event, job.manifest_url ?? "", `${fileName(job)}.manifest.json`)}
               >
                 Manifest
               </a>

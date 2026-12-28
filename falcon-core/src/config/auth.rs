@@ -63,7 +63,9 @@ pub struct AuthConfig {
     /// Maximum allowed clock skew when validating `iat`/`exp` claims.
     #[serde(with = "humantime_serde_compat")]
     pub clock_skew: Duration,
-    /// The public client the web app signs in as, in the browser.
+    /// No longer used, since the server signs in and not the browser
+    /// (adr/0103). Accepted with a warning, and to be removed.
+    #[serde(skip_serializing)]
     pub browser_client_id: Option<String>,
 }
 
@@ -184,7 +186,7 @@ impl Default for AuthConfig {
             roles_claim: "roles".to_string(),
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
-            browser_client_id: Some("falcon-web".to_string()),
+            browser_client_id: None,
         }
     }
 }

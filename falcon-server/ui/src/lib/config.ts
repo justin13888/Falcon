@@ -1,17 +1,14 @@
 // Static frontend configuration, served as part of the app shell: the server
 // replaces the `falcon-config` meta placeholder with HTML-escaped JSON at
-// startup. The frontend never asks Falcon for issuer metadata — it fetches the
-// issuer's own discovery document itself (auth.ts).
+// startup.
 
 export interface FalconUiConfig {
   /** `auth.enabled`: false is the dev-noauth path — skip login entirely. */
   authEnabled: boolean;
-  /** `auth.issuer`: OIDC issuer URL (null under dev-noauth). */
-  issuer: string | null;
-  /** `auth.audience`: the audience Falcon verifies (null under dev-noauth). */
-  audience: string | null;
-  /** `auth.browser_client_id`: the public OIDC client id for browser PKCE. */
-  clientId: string | null;
+  /** `auth.local_accounts`: whether a username and password sign anyone in. */
+  localAccounts: boolean;
+  /** Whether the server signs people in at an identity provider. */
+  oidc: boolean;
   /** Running build's version — part of the AGPL-3.0 s13 source offer. */
   version: string | null;
   /** Exact commit, when the build recorded one; null otherwise. */
@@ -42,9 +39,8 @@ export function parseConfig(raw: string): FalconUiConfig {
     const parsed = JSON.parse(raw) as Partial<FalconUiConfig>;
     return {
       authEnabled: parsed.authEnabled === true,
-      issuer: str(parsed.issuer),
-      audience: str(parsed.audience),
-      clientId: str(parsed.clientId),
+      localAccounts: parsed.localAccounts !== false,
+      oidc: parsed.oidc === true,
       version: str(parsed.version),
       revision: str(parsed.revision),
       license: str(parsed.license),
@@ -65,9 +61,8 @@ export function loadConfig(): FalconUiConfig {
 /** The shape used whenever the shell carried no usable config. */
 const EMPTY: FalconUiConfig = {
   authEnabled: false,
-  issuer: null,
-  audience: null,
-  clientId: null,
+  localAccounts: true,
+  oidc: false,
   version: null,
   revision: null,
   license: null,

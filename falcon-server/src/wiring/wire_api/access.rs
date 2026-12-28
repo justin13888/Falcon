@@ -54,6 +54,12 @@ pub(in crate::wiring) async fn authenticator(
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<(Authn, Option<JoinHandle<()>>)> {
     let (auth, server) = (&config.auth, &config.server);
+    if auth.browser_client_id.is_some() {
+        warn!(
+            "auth.browser_client_id is no longer used and will be removed: the server signs in \
+             now, as auth.client_id with auth.client_key or auth.client_secret"
+        );
+    }
     let mut oidc: Option<Arc<dyn TokenVerifier>> = None;
     let mut sign_in = None;
     let mut discovery = None;

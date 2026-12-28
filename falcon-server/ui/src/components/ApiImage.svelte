@@ -1,28 +1,22 @@
 <script lang="ts">
   // A picture the API serves, fetched only once it is on screen.
-  import { type ImageSource, imageSource } from "../lib/images";
   import { whileVisible } from "../lib/visible";
 
   let { path, alt }: { path: string; alt: string } = $props();
 
-  let source = $state.raw<ImageSource | null>(null);
+  let shown = $state(false);
   let failed = $state(false);
 
   function load() {
-    if (source !== null) return;
-    imageSource(path).then(
-      (loaded) => (source = loaded),
-      () => (failed = true),
-    );
+    shown = true;
   }
-  $effect(() => () => source?.release());
 </script>
 
 <div class="picture" {@attach whileVisible(load)}>
   {#if failed}
     <span class="dim">No picture</span>
-  {:else if source !== null}
-    <img src={source.url} {alt} onerror={() => (failed = true)} />
+  {:else if shown}
+    <img src={path} {alt} onerror={() => (failed = true)} />
   {/if}
 </div>
 

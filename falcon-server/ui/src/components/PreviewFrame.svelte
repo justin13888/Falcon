@@ -2,7 +2,7 @@
   // One frame cut out of a preview sheet, above the point of the timeline it
   // belongs to. Placed by SVG attributes, as the CSP allows no style
   // attribute.
-  import { type ImageSource, imageSource, stillPath } from "../lib/images";
+  import { stillPath } from "../lib/images";
   import type { PreviewTile } from "../lib/timeline";
 
   let {
@@ -16,41 +16,19 @@
   const across = $derived(tile?.preview.tiles.width ?? 80);
   const down = $derived(tile?.preview.tiles.height ?? 0);
   const left = $derived(Math.min(Math.max(0, centre - across / 2), Math.max(0, width - across)));
-  const id = $derived(tile?.preview.id);
   const rows = $derived(
     tile ? Math.ceil(tile.preview.tiles.offsets_ms.length / tile.preview.tiles.columns) : 0,
   );
   const columns = $derived(
     tile ? Math.min(tile.preview.tiles.columns, tile.preview.tiles.offsets_ms.length) : 0,
   );
-
-  let sheet = $state.raw<ImageSource | null>(null);
-  $effect(() => {
-    if (id === undefined) return;
-    let current = true;
-    let loaded: ImageSource | null = null;
-    imageSource(stillPath(id)).then(
-      (source) => {
-        loaded = source;
-        if (current) sheet = source;
-        else source.release();
-      },
-      // The time alone is shown then.
-      () => {},
-    );
-    return () => {
-      current = false;
-      sheet = null;
-      loaded?.release();
-    };
-  });
 </script>
 
 <svg {width} height={down + CAPTION} viewBox="0 0 {width} {down + CAPTION}">
-  {#if tile !== null && sheet !== null}
+  {#if tile !== null}
     <svg x={left} width={across} height={down}>
       <image
-        href={sheet.url}
+        href={stillPath(tile.preview.id)}
         x={-tile.column * across}
         y={-tile.row * down}
         width={columns * across}

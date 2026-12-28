@@ -1,6 +1,7 @@
 // Server-sent events, parsed from the text of a stream (WHATWG HTML 9.2).
-// `EventSource` cannot carry the bearer token of an OIDC sign-in, so
-// lib/events.ts reads the stream with `fetch` and this does the rest.
+// `EventSource` does not say why a stream was refused, which is how an ended
+// session shows, so lib/events.ts reads it with `fetch` and this does the
+// rest.
 
 export interface SseMessage {
   id: string | null;

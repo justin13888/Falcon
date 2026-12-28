@@ -1,8 +1,8 @@
 // The one typed client every screen calls (adr/0002). A middleware gives each
-// request the credentials lib/auth.ts holds and hands it a 401, so a screen
+// request the CSRF header and hands lib/auth.ts a 401, so a screen
 // deals only in the spec's own types and in `ApiError`.
 import { type components, createFalconClient } from "../api/client";
-import { apiHeaders, failureMessage, onUnauthorized, type Problem, token } from "./auth";
+import { apiHeaders, failureMessage, onUnauthorized, type Problem } from "./auth";
 
 export type Schemas = components["schemas"];
 
@@ -16,7 +16,7 @@ export const api = createFalconClient({
 api.use({
   onRequest({ request }) {
     // openapi-fetch sets the content type of the body it serialised.
-    for (const [name, value] of Object.entries(apiHeaders(request.method, token(), false))) {
+    for (const [name, value] of Object.entries(apiHeaders(request.method, false))) {
       request.headers.set(name, value);
     }
     return request;

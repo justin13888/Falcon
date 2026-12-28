@@ -4,9 +4,8 @@ import { parseConfig } from "./config";
 
 const FULL = {
   authEnabled: true,
-  issuer: "https://issuer.example",
-  audience: "falcon",
-  clientId: "falcon-web",
+  localAccounts: false,
+  oidc: true,
   version: "0.1.0",
   revision: "cd66a09",
   license: "AGPL-3.0-only",
@@ -27,12 +26,12 @@ describe("parseConfig", () => {
     expect(cfg.sourceUrl).toBe("https://github.com/justin13888/Falcon");
   });
 
-  it("still parses the auth fields it always carried", () => {
+  it("parses the ways to sign in, passwords unless they are off", () => {
     const cfg = parseConfig(JSON.stringify(FULL));
     expect(cfg.authEnabled).toBe(true);
-    expect(cfg.issuer).toBe("https://issuer.example");
-    expect(cfg.audience).toBe("falcon");
-    expect(cfg.clientId).toBe("falcon-web");
+    expect([cfg.localAccounts, cfg.oidc]).toEqual([false, true]);
+    const bare = parseConfig(JSON.stringify({ authEnabled: true }));
+    expect([bare.localAccounts, bare.oidc]).toEqual([true, false]);
   });
 
   // The footer says "this build recorded no revision" rather than rendering
