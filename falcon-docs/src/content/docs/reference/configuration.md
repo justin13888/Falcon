@@ -165,7 +165,7 @@ load) are rolled back and refused with 422.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `connect_timeout` | `10s` | for each step of connecting |
-| `read_timeout` | `30s` | silence before reconnecting |
+| `read_timeout` | `30s` | time without video before reconnecting |
 | `max_consecutive_invalid_frames` | `30` | malformed frames before reconnecting |
 
 None may be 0.

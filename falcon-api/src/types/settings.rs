@@ -61,7 +61,7 @@ pub struct UpdateSettings {
 pub struct IngestSettings {
     /// Budget for each RTSP setup phase. Positive.
     pub connect_timeout_seconds: f64,
-    /// Silence after which a session is torn down. Positive.
+    /// Time without video after which a session is torn down. Positive.
     pub read_timeout_seconds: f64,
     /// Malformed access units tolerated in a row. At least 1.
     pub max_consecutive_invalid_frames: u32,

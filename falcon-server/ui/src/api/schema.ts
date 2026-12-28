@@ -2489,7 +2489,7 @@ export interface components {
             connect_timeout_seconds: number;
             /**
              * Format: double
-             * @description Silence after which a session is torn down. Positive.
+             * @description Time without video after which a session is torn down. Positive.
              */
             read_timeout_seconds: number;
             /**
