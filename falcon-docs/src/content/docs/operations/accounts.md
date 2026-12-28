@@ -67,6 +67,8 @@ client_secret = { source = "env", var = "OIDC_CLIENT_SECRET" }
 
 The first sign-in creates an account, which sees no camera until granted one.
 The claim sets the role at every sign-in, and can take it from the last admin.
+A claim that names none of the three leaves the role as it was, so to take
+`admin` away, put `viewer` there.
 
 - **Removing somebody** at the provider ends their access when their session
   does, within `auth.oidc_session_ttl`. Disable their account to end it now, and
