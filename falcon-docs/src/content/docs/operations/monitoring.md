@@ -34,6 +34,56 @@ metrics are [listed](../reference/metrics.md).
 | `falcon_clock_steps_total` rising | footage around each step has a false time; [see](backup.md) |
 | `falcon_task_restarts_total` rising | something keeps crashing |
 
+## Notice when the server is gone
+
+A server that is off sends no alert. Have it report to a checker elsewhere,
+such as a hosted cron monitor, which alerts you when the reports stop. Put the
+address the checker gives you in a Secret, then, for a release named `falcon`:
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: falcon-heartbeat }
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 50
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: heartbeat
+              image: docker.io/curlimages/curl:8.17.0
+              env:
+                - name: PING_URL
+                  valueFrom: { secretKeyRef: { name: falcon-heartbeat, key: url } }
+              command: [sh, -c]
+              args:
+                - >-
+                  curl -fsS -m 10 -o /dev/null http://falcon:9464/readyz &&
+                  curl -fsS -m 10 -o /dev/null "$PING_URL"
+```
+
+Let the checker wait 5 minutes, so that an upgrade raises no alarm. Test it by
+scaling Falcon to 0.
+
+## Prove that it records
+
+The [command line](../reference/cli.md#from-any-machine) adds up the stored
+segments, whatever Falcon says of its own health:
+
+```bash
+falcon cameras coverage --hours 24 --min 99.9
+```
+
+It lists each gap longer than a second, and fails when a camera is below
+`--min`. Footage that was deleted counts as a gap, so measure within your
+retention. So does the time a camera was meant to be off.
+
 ## Health in the API
 
 | | |

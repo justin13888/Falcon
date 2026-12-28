@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::api::{body, fields, printable, table};
 use super::args::{CameraChangeArgs, DestinationArgs, MotionSourceArg, RemoteArgs, TlsArgs};
 use super::cameras::{addition, find, update};
-use super::coverage::{CoverageArgs, coverage, floored, measure, run};
+use super::coverage::{CoverageArgs, Gap, coverage, floored, measure, run};
 use super::export::Destination;
 use super::session::{Session, credential, in_clear, load, save};
 use super::tls::{ClientFiles, TlsFiles};
@@ -534,9 +534,11 @@ async fn coverage_adds_up_every_page_and_finds_the_gap() {
     let found = measure(&client, &door, from, to).await.unwrap().unwrap();
     assert_eq!(found.from, at("2026-12-01T00:00:00Z"));
     assert!((found.recorded_seconds - 3540.0).abs() < 1e-6, "{found:?}");
-    assert_eq!(found.gaps.len(), 1, "{found:?}");
-    assert_eq!(found.gaps[0].from, at("2026-12-01T00:30:00Z"));
-    assert_eq!(found.gaps[0].to, at("2026-12-01T00:31:00Z"));
+    let gap = Gap {
+        from: at("2026-12-01T00:30:00Z"),
+        to: at("2026-12-01T00:31:00Z"),
+    };
+    assert_eq!(found.gaps, [gap]);
 
     // A range that begins and ends inside a segment has no gap at either end.
     let (from, to) = (at("2026-12-01T00:10:01Z"), at("2026-12-01T00:20:01Z"));
