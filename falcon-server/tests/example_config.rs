@@ -129,12 +129,18 @@ enabled = true
 session_ttl = "720h"
 login_max_failures = 5
 login_window = "15m"
+local_accounts = false
 issuer = "https://auth.example.com/realms/falcon"
-audience = "falcon"
+client_id = "falcon"
+oidc_session_ttl = "24h"
+audience = "falcon-api"
 roles_claim = "roles"
 jwks_cache_ttl = "10m"
 clock_skew = "30s"
-browser_client_id = "falcon-web"
+
+[auth.client_key]
+source = "file"
+path = "/secrets/oidc-key"
 "#;
 
 /// Every section `falcon config import` reads, live at once: the runtime

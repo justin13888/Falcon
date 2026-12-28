@@ -108,10 +108,9 @@ var = "FALCON_MASTER_KEY"
 
 # Falcon keeps its own accounts (docs/operations/accounts.md): create the first
 # admin with `falcon admin create`, or with the one-time setup token the server
-# logs on a first start with no accounts. OIDC sign-in is optional: set
-# `issuer` and `audience` together to accept tokens from YOUR identity
-# provider as well. The development stack (deploy/dev/) sets both via
-# FALCON_AUTH__ISSUER/__AUDIENCE to point at its bundled dex.
+# logs on a first start with no accounts. OIDC sign-in is optional. The
+# development stack (deploy/dev/) points it at its bundled dex through
+# FALCON_AUTH__ variables.
 #
 # Dev-only escape hatch: `enabled = false` makes every credential the
 # synthetic admin, but only boots on binaries built with
@@ -122,11 +121,13 @@ enabled = true
 session_ttl = "720h"   # a sign-in lasts 30 days
 login_max_failures = 5 # failed sign-ins per window before a lockout...
 login_window = "15m"   # ...counted per username and per client address
+# Sign people in at an issuer. Register {public_origin}/api/auth/oidc/callback
+# there as the redirect URI, and the public key that Falcon logs as it starts.
 # issuer = "https://auth.example.com/realms/falcon"
-# audience = "falcon"
+# client_id = "falcon"
+# client_key = { source = "file", path = "/secrets/oidc-key" } # openssl genpkey -algorithm ed25519
+# client_secret = { source = "env", var = "OIDC_CLIENT_SECRET" } # instead, if it takes no key
+# local_accounts = false    # the issuer is the only way in
+# oidc_session_ttl = "24h"  # a sign-in there lasts a day; the role is read at each
+# audience = "falcon"       # `aud` of its tokens the API accepts; default client_id
 # roles_claim = "roles"     # claim naming viewer / operator / admin
-# Public OIDC client id for the web frontend's browser PKCE login
-# (docs/operations/accounts.md). Not a secret; register it at the IdP as a public
-# client with PKCE required and {public_origin}/ui/auth/callback as an
-# allowed redirect URI. Default:
-# browser_client_id = "falcon-web"

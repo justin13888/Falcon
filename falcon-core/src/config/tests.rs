@@ -1798,32 +1798,105 @@ fn unparseable_trusted_proxy_entry_is_a_startup_validation_error() {
     });
 }
 
-/// Half an OIDC configuration is refused at load, naming both keys:
-/// an issuer without an audience would accept any client's token.
+/// The error `[auth]` with `keys` is refused with, or `None` if it loads.
+fn auth_refusal(keys: &str) -> Option<String> {
+    let mut refusal = None;
+    Jail::expect_with(|jail| {
+        jail.create_file("config.toml", &format!("[auth]\n{keys}\n"))?;
+        refusal = FalconConfig::load(Some(Path::new("config.toml")))
+            .err()
+            .map(|e| {
+                assert!(matches!(e, ConfigError::Validation(_)), "{e:?}");
+                e.to_string()
+            });
+        Ok(())
+    });
+    refusal
+}
+
+const ISSUER: &str = r#"issuer = "https://auth.example.com""#;
+const CLIENT: &str = r#"client_id = "falcon""#;
+const KEY: &str = r#"client_key = { source = "file", path = "/secrets/oidc-key" }"#;
+const SECRET: &str = r#"client_secret = { source = "env", var = "OIDC_SECRET" }"#;
+
+/// Half an OIDC configuration is refused at load, naming the keys: an
+/// issuer without an audience would accept any client's token.
 #[test]
-fn oidc_audience_without_issuer_errors_at_load() {
+fn half_an_oidc_configuration_is_refused_at_load() {
+    for (keys, named) in [
+        (vec![r#"audience = "falcon""#], "set auth.issuer too"),
+        (vec![CLIENT, KEY], "set auth.issuer too"),
+        (vec![ISSUER], "auth.issuer needs auth.client_id"),
+        (vec![ISSUER, CLIENT], "auth.client_id needs a credential"),
+        (vec![ISSUER, CLIENT, KEY, SECRET], "one of them"),
+        (
+            vec![ISSUER, r#"audience = "falcon""#, SECRET],
+            "neither without auth.client_id",
+        ),
+        (vec!["local_accounts = false"], "the only way in"),
+        (
+            vec!["local_accounts = false", ISSUER, r#"audience = "falcon""#],
+            "the only way in",
+        ),
+        (vec![r#"oidc_session_ttl = "0s""#], "auth.oidc_session_ttl"),
+    ] {
+        let refusal = auth_refusal(&keys.join("\n")).unwrap_or_default();
+        assert!(refusal.contains(named), "{keys:?}: {refusal}");
+    }
+    for keys in [
+        vec![ISSUER, r#"audience = "falcon""#],
+        vec![ISSUER, CLIENT, KEY],
+        vec![ISSUER, CLIENT, SECRET, "local_accounts = false"],
+    ] {
+        assert_eq!(auth_refusal(&keys.join("\n")), None, "{keys:?}");
+    }
+}
+
+/// The client id stands in for an audience nobody named, and the key the
+/// browser used to sign in with is still accepted.
+#[test]
+fn oidc_client_configuration_loads() {
     Jail::expect_with(|jail| {
         jail.create_file(
             "config.toml",
-            r#"
-                    [auth]
-                    enabled = true
-                    audience = "falcon"
-                "#,
+            &format!("[auth]\n{ISSUER}\n{CLIENT}\n{KEY}\nbrowser_client_id = \"falcon-web\"\n"),
         )?;
-        let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
-        assert!(
-            matches!(err, ConfigError::Validation(_)),
-            "expected validation error, got {err:?}"
+        let auth = FalconConfig::load(Some(Path::new("config.toml")))
+            .unwrap()
+            .auth;
+        assert!(auth.oidc_sign_in() && auth.local_accounts);
+        assert_eq!(auth.token_audience(), Some("falcon"));
+        assert_eq!(auth.oidc_session_ttl, Duration::from_secs(86_400));
+        assert_eq!(auth.browser_client_id.as_deref(), Some("falcon-web"));
+        // The environment may name the other source.
+        jail.set_env("FALCON_AUTH__CLIENT_KEY__SOURCE", "env");
+        jail.set_env("FALCON_AUTH__CLIENT_KEY__VAR", "OIDC_CLIENT_KEY");
+        let auth = FalconConfig::load(Some(Path::new("config.toml")))
+            .unwrap()
+            .auth;
+        assert_eq!(
+            auth.client_key,
+            Some(SecretSource::Env {
+                var: "OIDC_CLIENT_KEY".into()
+            })
         );
-        let msg = err.to_string();
-        assert!(
-            msg.contains(
-                "auth.issuer and auth.audience enable OIDC together: set both, or neither \
-                 for local accounts only"
-            ),
-            "auth error must name both keys, got: {msg}"
-        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_client_credential_is_read_from_its_source() {
+    Jail::expect_with(|jail| {
+        jail.create_file("key", " secret\n")?;
+        jail.create_file("blank", "\n")?;
+        jail.set_env("OIDC_SECRET", "from-env");
+        let file = |path: &str| SecretSource::File { path: path.into() }.read();
+        let env = |var: &str| SecretSource::Env { var: var.into() }.read();
+        assert_eq!(file("key").unwrap(), "secret");
+        assert_eq!(env("OIDC_SECRET").unwrap(), "from-env");
+        assert!(file("blank").unwrap_err().contains("blank is empty"));
+        assert!(file("gone").unwrap_err().contains("the file gone"));
+        assert!(env("OIDC_GONE").unwrap_err().contains("OIDC_GONE"));
         Ok(())
     });
 }
