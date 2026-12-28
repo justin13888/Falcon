@@ -87,7 +87,7 @@ pub(crate) async fn seal_indexed(
     if let Some(footage) = chunks.footage(key.as_str()).await?
         && let Some(index) = encode(&footage)?
     {
-        media.append_index(key, camera, index).await?;
+        return Ok(media.seal_with_index(key, camera, index).await?);
     }
     Ok(media.seal(key).await?)
 }

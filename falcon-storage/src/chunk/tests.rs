@@ -554,3 +554,36 @@ async fn append_without_begin_is_not_found() {
         .unwrap_err();
     assert!(matches!(err, StorageError::NotFound { .. }), "{err:?}");
 }
+
+/// A chunk sealed from a spool too full for its index is, byte for byte in
+/// the clear and as readable when sealed, the one sealed from a spool with
+/// room; and it has left the spool.
+#[tokio::test]
+async fn a_chunk_is_sealed_whole_from_a_full_spool() {
+    for encrypted in [false, true] {
+        let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let room = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+        let spool = Spool::memory_with_room(room.clone());
+        let mut store = ChunkStore::new(backend.clone(), spool);
+        if encrypted {
+            store = store.with_encryption(Arc::new(Envelope::new(
+                Arc::new(StaticVault),
+                Arc::new(MemoryDekStore::default()),
+            )));
+        }
+        let fragments = [vec![1; 100], vec![2; 50]];
+        let ranges = write_chunk(&store, &fragments).await;
+        room.store(ranges[1].end(), std::sync::atomic::Ordering::Relaxed);
+        let index = Bytes::from_static(b"what the database says");
+        let size = store.seal_with_index(&key(), camera(), index.clone()).await;
+        let size = size.unwrap();
+        assert!(store.spooled().await.unwrap().is_empty());
+        assert_eq!(backend.get(&key()).await.unwrap().len() as u64, size);
+        let read = store.read_index(&key(), camera(), size).await.unwrap();
+        assert_eq!(read, Some(index));
+        for (range, fragment) in ranges.into_iter().zip(fragments) {
+            let read = store.read_fragment(&key(), camera(), range).await.unwrap();
+            assert_eq!(read, fragment);
+        }
+    }
+}

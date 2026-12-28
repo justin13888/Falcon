@@ -259,11 +259,11 @@ async fn deleting_a_chunk_deletes_the_rows_only_it_covered(pool: Pool) {
     f.fill(0..7).await;
     f.repo.settle(at(1000)).await.unwrap();
 
-    f.chunks.delete(&first).await.unwrap();
+    f.chunks.delete(&first, None).await.unwrap();
     assert_eq!(buckets(&f.repo, f.camera).await, [3, 4, 5, 6]);
-    f.chunks.delete(&first).await.unwrap();
+    f.chunks.delete(&first, None).await.unwrap();
     assert_eq!(buckets(&f.repo, f.camera).await, [3, 4, 5, 6]);
-    f.chunks.delete(&second).await.unwrap();
+    f.chunks.delete(&second, None).await.unwrap();
     assert!(buckets(&f.repo, f.camera).await.is_empty());
     assert_eq!(buckets(&f.repo, other.camera).await.len(), 7);
 }
@@ -278,7 +278,7 @@ async fn rows_kept_for_an_open_chunk_are_judged_again_when_it_seals(pool: Pool) 
     f.fill(0..7).await;
     f.repo.settle(at(1000)).await.unwrap();
 
-    f.chunks.delete(&later).await.unwrap();
+    f.chunks.delete(&later, None).await.unwrap();
     assert_eq!(f.repo.settle(at(1000)).await.unwrap(), 0, "all may be its");
     assert_eq!(buckets(&f.repo, f.camera).await, [0, 1, 2, 3, 4, 5, 6]);
 
@@ -318,7 +318,7 @@ async fn settling_and_deleting_leave_exactly_the_covered_rows(pool: Pool) {
             }
             if *delete && !kept.is_empty() {
                 let (key, ..) = kept.remove(0);
-                f.chunks.delete(&key).await.unwrap();
+                f.chunks.delete(&key, None).await.unwrap();
             }
             if *seal == 0 && !open.is_empty() {
                 let chunk = open.remove(0);

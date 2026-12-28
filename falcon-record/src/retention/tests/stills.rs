@@ -129,7 +129,7 @@ async fn a_preview_goes_in_the_sweep_that_deletes_its_footage() {
 
     // Disk-pressure eviction or anything else that deletes footage takes
     // the preview with it.
-    f.chunks.delete(&chunk.0.storage_key).await.unwrap();
+    f.chunks.delete(&chunk.0.storage_key, None).await.unwrap();
     sweeper.sweep_at(now()).await.unwrap();
     assert!(!f.has(&shown).await);
 }

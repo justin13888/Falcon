@@ -459,7 +459,7 @@ async fn footage_deleted_since_was_still_recorded(pool: Pool) {
     };
     rig.segments.insert(&later).await.unwrap();
     assert!(me.fail_abandoned(short).await.unwrap());
-    chunks.delete("later").await.unwrap();
+    chunks.delete("later", None).await.unwrap();
     let key = short.to_string();
     rig.segments.delete_for_chunk_from(&key, 10).await.unwrap();
     assert_eq!(rig.state(short).await, failed_at(rig.end_of(2)));

@@ -30,9 +30,9 @@ analysed, on an Intel Core i5-6500: 4 cores, no GPU.**
 within 2 s, no gaps in the footage.
 
 What has been measured is a run without real detection, on 4 cores of a much
-faster Ryzen 7 7800X3D: decoding, motion and recording for 8 such cameras took
+faster 8-core desktop CPU: decoding, motion and recording for 8 such cameras took
 14% of the 4 cores and 155 MiB of memory
-(`falcon-bench/baselines/2026-12-06-cpu-budget-harness-ryzen-7800x3d.md`).
+(`falcon-bench/baselines/2026-12-06-cpu-budget-harness-desktop-8-core.md`).
 
 - **Recording costs little.** Falcon neither decodes nor re-encodes what it
   records.

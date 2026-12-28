@@ -278,7 +278,29 @@ impl Pool {
         };
         let pool = Self::connect(&cfg).await?;
         pool.migrate().await?;
+        // The database goes with its last connection, and the pool closes
+        // one whose query was cancelled. This one stays until the process
+        // ends.
+        if let Inner::Sqlite(sqlite) = &pool.inner {
+            std::mem::forget(sqlite.acquire().await?.detach());
+        }
         Ok(pool)
+    }
+
+    /// For tests of a full disk: whether a pool from
+    /// [`connect_in_memory_for_tests`](Self::connect_in_memory_for_tests)
+    /// is refused more pages than it has.
+    pub async fn set_full_for_tests(&self, full: bool) -> Result<(), DbError> {
+        if let Inner::Sqlite(pool) = &self.inner {
+            // Below its size, the limit is its size.
+            let pages = if full { 1 } else { 1 << 30 };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA max_page_count = {pages}"
+            )))
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -411,6 +433,23 @@ mod tests {
         let err = Pool::connect(&cfg).await.unwrap_err();
         assert!(matches!(err, DbError::UnsupportedUrl { .. }), "{err}");
         assert!(!err.to_string().contains("s3cret"), "{err}");
+    }
+
+    /// sqlx closes a connection whose query was cancelled, and an in-memory
+    /// database goes with its last one: a test that cancels work then found
+    /// no tables.
+    #[tokio::test]
+    async fn an_in_memory_database_outlives_its_connections() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let Inner::Sqlite(sqlite) = &pool.inner else {
+            unreachable!()
+        };
+        sqlite.acquire().await.unwrap().close().await.unwrap();
+        let cameras: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM cameras")
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(cameras, (0,));
     }
 
     #[tokio::test]

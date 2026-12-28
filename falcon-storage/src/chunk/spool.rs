@@ -10,20 +10,28 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 
 use crate::storage::StorageKey;
 
-type MemoryEntries = Mutex<HashMap<String, Vec<u8>>>;
+type Entries = HashMap<String, Vec<u8>>;
+
+/// A spool in memory, and how many bytes it takes in all.
+struct Memory {
+    entries: Mutex<Entries>,
+    room: Arc<AtomicU64>,
+}
 
 /// Every critical section below leaves the map consistent, so a panic in
 /// another holder does not make it unusable.
-fn lock(map: &MemoryEntries) -> MutexGuard<'_, HashMap<String, Vec<u8>>> {
-    map.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(memory: &Memory) -> MutexGuard<'_, Entries> {
+    memory
+        .entries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The subdirectory of the configured spool directory that the spool owns.
@@ -42,7 +50,7 @@ pub struct Spool {
 #[derive(Clone)]
 enum SpoolInner {
     Dir(Arc<PathBuf>),
-    Memory(Arc<MemoryEntries>),
+    Memory(Arc<Memory>),
 }
 
 impl std::fmt::Debug for Spool {
@@ -79,8 +87,16 @@ impl Spool {
     /// never anything to recover.
     #[must_use]
     pub fn memory() -> Self {
+        Self::memory_with_room(Arc::new(AtomicU64::new(u64::MAX)))
+    }
+
+    /// A spool in memory that is full at `room` bytes, for tests of a full
+    /// disk.
+    #[must_use]
+    pub fn memory_with_room(room: Arc<AtomicU64>) -> Self {
+        let entries = Mutex::default();
         Self {
-            inner: SpoolInner::Memory(Arc::new(Mutex::new(HashMap::new()))),
+            inner: SpoolInner::Memory(Arc::new(Memory { entries, room })),
         }
     }
 
@@ -161,11 +177,15 @@ impl Spool {
                 })
                 .await
             }
-            SpoolInner::Memory(map) => {
-                let mut map = lock(map);
+            SpoolInner::Memory(memory) => {
+                let mut map = lock(memory);
+                let held: usize = map.values().map(Vec::len).sum();
                 let entry = map
                     .get_mut(key.as_str())
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                if (held + bytes.len()) as u64 > memory.room.load(Ordering::Relaxed) {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
                 if entry.len() as u64 != offset {
                     return Err(io::Error::other(format!(
                         "spool entry {key} is {} bytes, expected {offset}",

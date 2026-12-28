@@ -2,11 +2,12 @@
 //! adapter the composition root hands `falcon-alerts`, so the rule engine
 //! and the outbox worker never depend on this crate.
 
+use crate::DbError;
 use async_trait::async_trait;
 use falcon_core::{
-    AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraGroupId, CameraId,
-    DueDelivery, PortError, ReplicaBacklog, UserId,
+    AlertAudience, AlertChannel, AlertChannelId, AlertDelivery, AlertDeliveryId, AlertNotification,
+    AlertOutbox, AlertRule, AlertRuleId, AlertStore, AlertTrigger, ArmingState, CameraGroupId,
+    CameraId, DueDelivery, PortError, ReplicaBacklog, UserId,
 };
 use jiff::Timestamp;
 
@@ -142,6 +143,13 @@ impl AlertOutbox for Repositories {
             .failed(id, attempts, retry_at, error)
             .await
             .map_err(PortError::new)
+    }
+
+    async fn drop_channel(&self, id: AlertChannelId) -> Result<(), PortError> {
+        match self.alert_channels.delete(id).await {
+            Ok(()) | Err(DbError::NotFound { .. }) => Ok(()),
+            Err(e) => Err(PortError::new(e)),
+        }
     }
 
     async fn prune_before(&self, cutoff: Timestamp) -> Result<u64, PortError> {

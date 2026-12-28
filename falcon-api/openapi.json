@@ -5478,7 +5478,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Segments to return: 50 when absent, at most 500.",
+            "description": "Entries to return: 50 when absent, at most 500.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -5490,7 +5490,7 @@
           {
             "name": "offset",
             "in": "query",
-            "description": "Segments to skip: 0 when absent.",
+            "description": "Entries to skip: 0 when absent.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -22976,7 +22976,7 @@
         ]
       },
       "post": {
-        "summary": "Adds a channel for the caller's notifications: a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once.",
+        "summary": "Adds a channel for the caller's notifications: a browser's push subscription, a UnifiedPush endpoint, or, with the `admin` permission, a webhook. A webhook's signing secret is generated here and answered once. A browser belongs to whoever added it last.",
         "operationId": "create_alert_channel",
         "requestBody": {
           "content": {
@@ -32140,6 +32140,342 @@
         ]
       }
     },
+    "/api/cameras/{camera_id}/footage-deletions": {
+      "get": {
+        "summary": "Lists what was deleted of a camera's footage from `[from, to)`, and why: one entry for each hour of footage and reason, oldest first. Footage lost any other way, as with its disk, is not known here.",
+        "operationId": "footage_deletions",
+        "parameters": [
+          {
+            "name": "camera_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start of the window, inclusive.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the window, exclusive; after `from`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries to return: 50 when absent, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4294967295.0,
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Entries to skip: 0 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4294967295.0,
+              "minimum": 0.0,
+              "format": "uint32"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request; Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            },
+                            "errors": {
+                              "items": {
+                                "properties": {
+                                  "pointer": {
+                                    "type": "string",
+                                    "format": "json-pointer"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object",
+                                "required": [
+                                  "pointer",
+                                  "detail"
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/bad-request"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FootageDeletion"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "view"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "view"
+            ]
+          }
+        ]
+      }
+    },
     "/api/faces/sightings": {
       "get": {
         "summary": "Lists the faces seen, newest first, whether or not anybody was recognised by them. Each tracked person has one sighting.",
@@ -34748,6 +35084,246 @@
         ]
       }
     },
+    "/api/alerts/push-key": {
+      "get": {
+        "summary": "The key a browser subscribes with (`applicationServerKey`), before it is added as a `web_push` channel.",
+        "operationId": "get_push_key",
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge the client must answer, per RFC 9110 section 11.6.1.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "about:blank"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Sent when the credential lacks a required scope, per RFC 6750 section 3.1.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer error=\"insufficient_scope\""
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable; Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How long to wait before retrying, in seconds or as an HTTP-date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "about:blank"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "https://falcon.justinchung.net/problems/unavailable"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/bad-request"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/not-found"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/conflict"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/unprocessable"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "https://falcon.justinchung.net/problems/internal"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": [
+              "view"
+            ]
+          },
+          {
+            "SessionCookie": [
+              "view"
+            ]
+          }
+        ]
+      }
+    },
     "/version": {
       "get": {
         "summary": "The running build, its licence, and where to get its source.",
@@ -36943,6 +37519,29 @@
         ],
         "description": "A device that answered a WS-Discovery probe, as it described itself.\nNot enriched with identity or stream URIs: that needs ONVIF credentials\nthe API has no safe way to take (`falcon discover` resolves them\nlocally)."
       },
+      "AuditedFootage": {
+        "properties": {
+          "camera_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "camera_id",
+          "from",
+          "to"
+        ],
+        "description": "A camera's footage over `[from, to)`."
+      },
       "AuditEntry": {
         "properties": {
           "id": {
@@ -36968,6 +37567,17 @@
               "string",
               "null"
             ]
+          },
+          "footage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditedFootage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The footage it was of, for a copy that was made of some."
           }
         },
         "type": "object",
@@ -38366,7 +38976,8 @@
         "type": "string",
         "enum": [
           "webhook",
-          "unified_push"
+          "unified_push",
+          "web_push"
         ],
         "description": "How a channel delivers."
       },
@@ -38400,6 +39011,22 @@
         ],
         "description": "Where a user's notifications are delivered. Its secret is never shown\nagain after creation."
       },
+      "PushSubscriptionKeys": {
+        "properties": {
+          "p256dh": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "description": "The `keys` of a browser's `PushSubscription`, base64url."
+      },
       "CreateAlertChannel": {
         "properties": {
           "name": {
@@ -38412,7 +39039,18 @@
           },
           "url": {
             "type": "string",
-            "description": "An absolute `http` or `https` URL, at most 2048 characters."
+            "description": "An absolute `http` or `https` URL, at most 2048 characters. For\n`web_push`, the subscription's `endpoint`."
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PushSubscriptionKeys"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `web_push`, and only for it."
           }
         },
         "type": "object",
@@ -38439,7 +39077,7 @@
         "required": [
           "channel"
         ],
-        "description": "A channel just created. A webhook's `secret` signs its deliveries and is\nshown here once; a UnifiedPush channel has none."
+        "description": "A channel just created. A webhook's `secret` signs its deliveries and is\nshown here once; other channels have none to show."
       },
       "DeliveryState": {
         "type": "string",
@@ -39412,6 +40050,59 @@
         ],
         "description": "Where the activity is in a range of a camera's time, for drawing a heat\nstrip along its timeline."
       },
+      "DeletionReason": {
+        "type": "string",
+        "enum": [
+          "discarded",
+          "expired",
+          "quota",
+          "evicted"
+        ],
+        "description": "Why footage was deleted: its mode does not keep it (`discarded`), its\ndays were over (`expired`), its camera was over its quota (`quota`), or\nthe store was filling up (`evicted`)."
+      },
+      "FootageDeletion": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/DeletionReason"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start of the earliest footage deleted."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the latest. Some in between may have been kept."
+          },
+          "chunks": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "How many chunks, of about a minute each."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the last of it was deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "from",
+          "to",
+          "chunks",
+          "size_bytes",
+          "deleted_at"
+        ],
+        "description": "What was deleted of one hour of a camera's footage for one reason."
+      },
       "UnassignedFace": {
         "properties": {
           "id": {
@@ -39699,6 +40390,19 @@
           "still"
         ],
         "description": "A thumbnail, and how well it matches what was searched for."
+      },
+      "PushKey": {
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "description": "The `applicationServerKey`, base64url. It never changes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "public_key"
+        ],
+        "description": "What a browser subscribes to this server's alerts with."
       },
       "BuildIdentity": {
         "properties": {

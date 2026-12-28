@@ -177,3 +177,106 @@ async fn an_unreachable_endpoint_is_retried() {
         "{got:?}"
     );
 }
+
+struct OneKey(Arc<crate::ServerKey>);
+
+#[async_trait]
+impl ServerKeySource for OneKey {
+    async fn server_key(&self) -> Result<Arc<crate::ServerKey>, falcon_core::PortError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A sender to browsers, and a delivery to one.
+fn to_a_browser(url: &str) -> (HttpSender, DueDelivery) {
+    let key = crate::ServerKey::from_pkcs8(&crate::ServerKey::generate().unwrap()).unwrap();
+    let app = Url::parse("https://nvr.example/").unwrap();
+    let sender = HttpSender::new()
+        .unwrap()
+        .with_browsers(Arc::new(OneKey(Arc::new(key))), app);
+    let mut due = due(AlertChannelKind::WebPush, url.to_owned());
+    let keys = falcon_core::PushKeys {
+        p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+        auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+    };
+    due.channel.secret = Some(keys.to_secret());
+    (sender, due)
+}
+
+#[tokio::test]
+async fn a_browser_is_sent_a_signed_message_nobody_else_can_read() {
+    let endpoint = "https://web.push.apple.com/QOabc";
+    let (sender, mut due) = to_a_browser(endpoint);
+    let now = due.delivery.created_at;
+    for (quiet, urgency) in [(false, "high"), (true, "low")] {
+        due.notification.quiet = quiet;
+        let request = sender.browser_request(&due, now).await.unwrap();
+        let request = request.build().unwrap();
+        assert_eq!(request.url().as_str(), endpoint);
+        let header = |name: &str| request.headers()[name].to_str().unwrap().to_owned();
+        assert!(header("authorization").starts_with("vapid t="));
+        assert_eq!(header("content-encoding"), "aes128gcm");
+        assert_eq!(header("ttl"), "86400");
+        assert_eq!(header("urgency"), urgency);
+        let body = request.body().unwrap().as_bytes().unwrap();
+        for seen in ["Front", "Porch", "nvr.example"] {
+            let seen = seen.as_bytes();
+            assert!(!body.windows(seen.len()).any(|w| w == seen));
+        }
+    }
+}
+
+#[test]
+fn a_message_says_what_happened_and_leads_to_the_footage() {
+    let (_, due) = to_a_browser("");
+    let mut n = due.notification;
+    let app = Url::parse("https://nvr.example/").unwrap();
+    let read = |n: &AlertNotification| -> serde_json::Value {
+        serde_json::from_slice(&browser::message(&app, n).unwrap()).unwrap()
+    };
+    let message = read(&n);
+    assert_eq!(message["web_push"], 8030);
+    let shown = &message["notification"];
+    assert_eq!(shown["title"], "Person at Front");
+    assert_eq!(shown["body"], "Porch");
+    assert_eq!(shown["silent"], false);
+    assert_eq!(shown["tag"], n.id.to_string());
+    let leads = Url::parse(shown["navigate"].as_str().unwrap()).unwrap();
+    assert_eq!(leads.origin(), app.origin());
+    assert_eq!(
+        leads.path(),
+        format!("/ui/playback/{}", n.camera_id.unwrap())
+    );
+    let (_, at) = leads.query_pairs().find(|(k, _)| k == "at").unwrap();
+    assert_eq!(at.parse::<Timestamp>().unwrap(), n.created_at);
+
+    n.camera_id = None;
+    n.quiet = true;
+    let shown = &read(&n)["notification"];
+    assert_eq!(shown["navigate"], "https://nvr.example/ui/notifications");
+    assert_eq!(shown["silent"], true);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_to_a_browser_that_cannot_be() {
+    let refused = |outcome: Outcome| matches!(outcome, Outcome::Reject(_));
+    // Not even were such an address stored.
+    let (sender, due) = to_a_browser("https://10.0.0.5/abc");
+    assert!(refused(sender.send(&due, due.delivery.created_at).await));
+    let (sender, mut due) = to_a_browser("https://web.push.apple.com/abc");
+    due.channel.secret = None;
+    assert!(refused(sender.send(&due, due.delivery.created_at).await));
+}
+
+#[test]
+fn an_ended_subscription_is_gone_and_no_other_refusal_is() {
+    let means = |status| browser::outcome(Outcome::of_status(status));
+    assert_eq!(means(201), Outcome::Delivered);
+    assert_eq!(means(404), Outcome::Gone);
+    assert_eq!(means(410), Outcome::Gone);
+    // A key or a clock of ours that is wrong ends no subscription.
+    for status in [400, 401, 403, 413] {
+        assert!(matches!(means(status), Outcome::Reject(_)), "{status}");
+    }
+    assert!(matches!(means(429), Outcome::Retry(_)));
+}

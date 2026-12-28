@@ -15,6 +15,7 @@ mod event_search;
 mod face_memory;
 mod keys;
 mod live_path;
+mod push_identity;
 mod reconciler;
 mod signal;
 mod snapshots;

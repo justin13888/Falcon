@@ -21,7 +21,7 @@ flowchart LR
   live --> api
   api --> edge[Reverse proxy]:::external
   edge --> client[Web app, CLI, players]:::client
-  alerts --> push[Webhook, UnifiedPush]:::external
+  alerts --> push[Webhook, UnifiedPush, Web Push]:::external
   store -.-> replica[(Off-site replica)]:::store
 ```
 

@@ -1,11 +1,22 @@
 <script lang="ts">
-  // Where the caller's notifications go besides this app.
+  // Where the caller's notifications go while this app is closed.
   import { onMount } from "svelte";
 
   import { api, ok, type Schemas } from "../lib/api";
   import { isAdmin } from "../lib/me";
+  import { type PushState, pushState, turnOffPush, turnOnPush } from "../lib/push";
+  import { faultRule, tellsOfFaults } from "../lib/rules";
   import { Task } from "../lib/task.svelte";
 
+  interface Props {
+    /** The caller's rules, or null until they are read. */
+    rules: Schemas["AlertRule"][] | null;
+    /** A rule was added here. */
+    onrule: () => Promise<void>;
+  }
+  const { rules, onrule }: Props = $props();
+
+  let device = $state<PushState | null>(null);
   let channels = $state<Schemas["AlertChannel"][]>([]);
   let form = $state({ name: "", url: "" });
   let chosen = $state<Schemas["AlertChannelKind"] | null>(null);
@@ -16,6 +27,7 @@
   const KINDS: Record<Schemas["AlertChannelKind"], string> = {
     webhook: "Webhook",
     unified_push: "UnifiedPush",
+    web_push: "Browser",
   };
   // Only an administrator may have the server send to an address of their choice.
   const offered = $derived<Schemas["AlertChannelKind"][]>(
@@ -27,8 +39,26 @@
 
   async function read() {
     channels = await ok(api.GET("/api/alerts/channels"));
+    device = await pushState(channels);
   }
   onMount(() => void task.run(read));
+
+  async function onDevice(change: () => Promise<void>) {
+    await task.run(async () => {
+      try {
+        await change();
+      } finally {
+        await read();
+      }
+    });
+  }
+
+  async function addFaultRule() {
+    await task.run(async () => {
+      await ok(api.POST("/api/alerts/rules", { body: faultRule() }));
+      await onrule();
+    });
+  }
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
@@ -57,13 +87,43 @@
 
 <section class="panel stack">
   <h2>Channels</h2>
+  {#if device === "on"}
+    <div class="row">
+      <span class="ok">This device is alerted, also while the app is closed.</span>
+      <button disabled={task.busy} onclick={() => void onDevice(turnOffPush)}>Turn off</button>
+    </div>
+  {:else if device === "off"}
+    <div class="row">
+      <button disabled={task.busy} onclick={() => void onDevice(turnOnPush)}>
+        Alert this device
+      </button>
+      <span class="dim">Also while the app is closed.</span>
+    </div>
+  {:else if device === "install"}
+    <p class="dim">
+      To be alerted on this device, add the app to the Home Screen from the Share menu, and open it
+      from there.
+    </p>
+  {:else if device === "denied"}
+    <p class="dim">This browser blocks notifications for the app. Allow them in its settings.</p>
+  {/if}
+  {#if rules !== null && !tellsOfFaults(rules)}
+    <div class="row">
+      <button disabled={task.busy} onclick={() => void addFaultRule()}>
+        Tell me when a camera or the storage fails
+      </button>
+      <span class="dim">No rule does.</span>
+    </div>
+  {/if}
   <p class="dim">Every notification is shown here, and also sent to each of these.</p>
   <ul class="plain lines">
     {#each channels as channel (channel.id)}
       <li>
         <strong>{channel.name}</strong>
         <span class="tag dim">{KINDS[channel.kind]}</span>
-        <span class="dim">{channel.url}</span>
+        <span class="dim">
+          {channel.kind === "web_push" ? new URL(channel.url).hostname : channel.url}
+        </span>
         <button
           class="danger spread"
           disabled={task.busy}

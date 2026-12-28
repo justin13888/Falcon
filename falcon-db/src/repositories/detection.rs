@@ -372,7 +372,7 @@ mod tests {
             assert_eq!(repo.get(row.id).await.unwrap().is_some(), kept, "{row:?}");
         }
 
-        chunks.delete(&chunk.storage_key).await.unwrap();
+        chunks.delete(&chunk.storage_key, None).await.unwrap();
         assert_eq!(repo.delete_plates_without_footage(now).await.unwrap(), 1);
         assert_eq!(repo.get(stored.id).await.unwrap(), None);
     }

@@ -1,0 +1,61 @@
+amends "Adr.pkl"
+
+id = 93
+title = "A GitHub App opens the release PR"
+status = "accepted"
+date = "2026-12-27"
+context {
+  "Record 27 left the release PR to a token nobody had set, so it ran no CI and needed the repository setting that lets GitHub Actions open pull requests."
+  "This record restates what still holds of record 27 and changes who opens the release PR."
+  "`GET /version` is the AGPL section 13 source offer, so a released build must name the exact commit it came from."
+  "A tag or pull request created with GITHUB_TOKEN starts no workflow."
+}
+decision {
+  "release-plz opens a release PR that bumps the workspace version and generates the changelog from conventional commits with git-cliff; merging it tags `vX.Y.Z`."
+  "The tag publishes multi-arch GHCR images, static musl CLI binaries, the Helm chart, a versioned docs deploy and a GitHub Release."
+  "Server, web UI and CLI share one version; native apps use `app-vX.Y.Z` tags; Falcon stays 0.x until 1.0.0."
+  "falcon-server carries the one tag and the one root CHANGELOG.md; every crate is in one release-plz version group, and the previous release is the newest tag (`git_only`)."
+  "A GitHub App, installed on this repository alone with contents and pull requests write, opens the release PR, so its CI runs. Its client ID is the variable RELEASE_APP_CLIENT_ID and its key the secret RELEASE_APP_PRIVATE_KEY."
+  "release-plz pushes the tag with GITHUB_TOKEN and starts release.yml through workflow_dispatch."
+  "Images are built with `FALCON_GIT_SHA` set to the tagged commit; each architecture builds on a native runner and pushes by digest, and one manifest joins them."
+  "The Helm chart's `version` and `appVersion` are both set to the release version at packaging, so chart `X.Y.Z` always deploys image `X.Y.Z`; the chart has no version line of its own."
+  "Prerelease tags (`vX.Y.Z-rc.N`) never move `latest` and publish as GitHub prereleases."
+  "The chart and docs steps skip with a notice while `deploy/helm/falcon` or the `falcon-docs` site and its Cloudflare secrets are absent."
+}
+consequences {
+  "Releasing is merging a pull request."
+  "Crates are not published to crates.io, except possibly `falcon-client` later; every crate inherits `publish = false`."
+  "Every refresh of the release PR runs the whole release-PR tier of record 26, which no longer waits for RELEASE_PLZ_TOKEN."
+  "The repository Actions setting \"Allow GitHub Actions to create and approve pull requests\" stays off."
+  "A static musl binary cannot load ONNX Runtime, so it serves the command-line uses; analysis needs the image."
+  "Commits touching only root files are not listed in a release's entry, because release-plz scopes the changelog to packages."
+}
+alternatives {
+  new {
+    option = "A maintainer's fine-grained personal access token"
+    rejectedBecause =
+      "It expires, acts as that person, and makes them the author of the release PR they review."
+  }
+  new {
+    option = "Manual tagging and a hand-written changelog"
+    rejectedBecause = "It is the irregular process this decision replaces."
+  }
+  new {
+    option = "Build arm64 images under QEMU on an amd64 runner"
+    rejectedBecause =
+      "Emulated compilation of the workspace takes hours; native arm64 runners build it at amd64 speed."
+  }
+  new {
+    option = "Version the Helm chart independently of the release"
+    rejectedBecause =
+      "The chart ships only with a release and deploys only that release's image; a second version line would need its own bumps and a compatibility table for no consumer."
+  }
+  new {
+    option = "Let release-plz create the GitHub Release"
+    rejectedBecause =
+      "It would exist before its binaries and images; release.yml creates it once every artefact is built."
+  }
+}
+supersedes = 27
+issues { 24 }
+tags { "release" }

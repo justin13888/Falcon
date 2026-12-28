@@ -25,7 +25,7 @@ rust-version = "1.100"
 license = "AGPL-3.0-only"
 repository = "https://github.com/justin13888/Falcon"
 # Releases are git tags and GHCR artefacts, never crates.io
-# (adr/0027-release-model.pkl). Every member inherits this with
+# (adr/0093-a-github-app-opens-the-release-pr.pkl). Every member inherits this with
 # `publish.workspace = true`, so `cargo publish` refuses outright.
 publish = false
 
@@ -90,6 +90,9 @@ url = { version = "2", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`).
 ipnet = "2"
+# Tests alone: an edge that asks the CLI for a client certificate. The TLS
+# stack is the one reqwest already brings.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 # Client generation (adr/0002): `falcon-client`'s build script generates the
 # typed client from falcon-api/openapi.json. Build-time only; nothing of
@@ -158,6 +161,9 @@ sha1 = "0.11"
 argon2 = "0.6"
 chacha20poly1305 = "0.11"
 hkdf = "0.13"
+# Web Push alone (adr/0094): P-256 key agreement and signatures, and
+# AES-128-GCM. Already compiled in, as the back end of rustls.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # Alert webhook signatures (adr/0072); already in the graph through hkdf.
 hmac = "0.13"
 sha2 = "0.11"
