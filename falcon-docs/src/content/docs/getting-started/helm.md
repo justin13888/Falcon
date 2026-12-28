@@ -27,12 +27,54 @@ without it, and the chart never makes one for you.
 Set `ingress.hosts` to your own host, and size `persistence.size` (50 GiB by
 default) with [the sizing formula](../operations/sizing.md).
 
+Keep the database off the disk that footage fills, on an SSD if you have one:
+
+```yaml
+persistence:
+  size: 2Ti
+  database: { enabled: true, storageClass: my-ssd }
+  spool: { enabled: true, storageClass: my-ssd }
+```
+
+Choose this at installation. To change a server that has run, scale it to 0,
+copy `falcon.sqlite*` from the data volume to the root of the database volume,
+and `spool/` to `chunks/` on the spool volume, then upgrade. It would
+otherwise open an empty database.
+
 Create the first admin, then [add a camera](first-camera.md):
 
 ```bash
 read -rs PASSWORD   # at least 8 characters; nothing is shown
 printf '%s\n' "$PASSWORD" | kubectl exec -i deploy/falcon -- falcon admin create alice
 ```
+
+## Keep cameras apart
+
+Treat a camera as a device somebody else may control. Put the cameras on a
+network of their own with no route to the internet or to the rest of your
+network, and let only the cluster's nodes connect to it. Give them the time
+from an NTP server on that network.
+
+`networkPolicy` limits the other side, what Falcon can reach if a camera takes
+it over:
+
+```yaml
+networkPolicy:
+  enabled: true
+  egress:
+    - to: [{ ipBlock: { cidr: 192.0.2.0/24 } }]   # the cameras
+    - to:   # push services, OIDC and S3 on the internet
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+      ports: [{ port: 443, protocol: TCP }]
+```
+
+A policy names addresses, not hosts. Add a rule for anything else Falcon uses,
+such as a database in the cluster or an OIDC issuer at home. DNS and Falcon's
+own pods are always allowed; if your cluster's DNS is not labelled
+`k8s-app: kube-dns`, or runs on each node, add it too. The network plugin has
+to enforce NetworkPolicy, or none of this has any effect.
 
 ## High availability
 
@@ -68,7 +110,8 @@ Every value is described in the chart's `values.yaml`.
 
 The chart sets `server.bind`, `server.ops_bind`, `server.public_origin`,
 `server.trusted_proxies`, `cluster.replicas`, `cluster.advertise_host`,
-`database.url` (from its Secret) and the master key as `FALCON_*` variables,
+`database.url` (from its Secret, or for a database volume),
+`storage.spool_dir` (for a spool volume) and the master key as `FALCON_*` variables,
 which override the file.
 
 It refuses to render more than one replica on SQLite or on a `ReadWriteOnce`

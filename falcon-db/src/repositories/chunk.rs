@@ -13,7 +13,7 @@ use jiff::Timestamp;
 
 use crate::error::DbError;
 use crate::pool::Pool;
-use crate::types::{Chunk, ChunkTier, Recording, Segment};
+use crate::types::{Chunk, ChunkTier, DeletionReason, FootageDeletion, Recording, Segment};
 
 /// One camera's sealed footage of one tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +174,20 @@ pub trait ChunkRepo: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<Chunk>, DbError>;
     /// Delete a chunk and, by cascade, its fragment rows, with the activity
-    /// rows its camera has no other footage from (adr/0070).
-    async fn delete(&self, key: &str) -> Result<(), DbError>;
+    /// rows its camera has no other footage from (adr/0070). `reason` is
+    /// kept, with what it was of (adr/0095); `None` is for a chunk that had
+    /// nothing in it.
+    async fn delete(&self, key: &str, reason: Option<DeletionReason>) -> Result<(), DbError>;
+    /// What was deleted of the camera's footage from between `from` and
+    /// `to`, by hour of footage, oldest first.
+    async fn deletions(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<FootageDeletion>, DbError>;
 }
 
 #[derive(Debug, Clone)]

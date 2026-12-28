@@ -3,14 +3,14 @@
 # which runs the PR tier in full, plus the gates that formalise a release:
 # the images built for both architectures the release publishes, the
 # CPU-budget benchmark and the end-to-end suite against mediamtx. Merging
-# the release PR tags the release (adr/0027), so this tier is the evidence
+# the release PR tags the release (adr/0093), so this tier is the evidence
 # the tag stands on.
 #
 # A release PR is a pull request from a `release-plz-*` branch of this
 # repository; ci.yml's direct run on one skips its gate groups, so no gate
 # runs twice. A
-# release PR opened with GITHUB_TOKEN starts no workflow at all, this one
-# included; RELEASE_PLZ_TOKEN is what makes the tier run (release-plz.yml).
+# release PR opened with GITHUB_TOKEN would start no workflow at all, this one
+# included; the app that opens it is what makes the tier run (release-plz.yml).
 #
 # Slots, keyed on mise tasks the way ci.yml describes:
 #

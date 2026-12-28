@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use falcon_core::{
     AlertNotifier, CameraId, CameraStats, ClipExporter, EventDescriptions, FaceMemory, PortError,
-    RuntimeSettings, StillRow, StillStore,
+    PushServer, RuntimeSettings, StillRow, StillStore,
 };
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CredentialSealer, DiskMonitor};
@@ -24,6 +24,7 @@ use url::Url;
 
 use crate::auth::Authn;
 use crate::camera_check::CameraChecker;
+use crate::copies::Copies;
 use crate::discovery::DiscoveryBackend;
 use crate::journal::JournalFeed;
 use crate::security::{BearerAuth, SessionCookie};
@@ -237,8 +238,12 @@ pub struct ApiContext {
     pub exports: Arc<dyn ClipExporter>,
     /// Sends test notifications through the alert engine (adr/0072).
     pub alerts: Arc<dyn AlertNotifier>,
+    /// The key browsers subscribe to alerts with (adr/0094).
+    pub push: Arc<dyn PushServer>,
     /// What each running camera is doing (adr/0067).
     pub camera_stats: CameraStats,
+    /// The downloads under way, each audited once (adr/0095).
+    pub copies: Copies,
     /// Reads the still frames analysis stored (adr/0065).
     pub stills: Arc<dyn StillStore>,
     /// Makes snapshots of the main streams of running cameras.

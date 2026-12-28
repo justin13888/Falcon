@@ -11,9 +11,11 @@
 
 mod arming;
 mod delivery;
+mod push;
 mod schedule;
 mod trigger;
 
+pub use push::{PushKeys, PushServer};
 pub use trigger::{
     AlertTrigger, CameraDelivery, CameraWatch, MIN_CAMERA_OFFLINE_SECONDS,
     MIN_REPLICATION_LAG_SECONDS, ReplicaBacklog,
@@ -93,6 +95,9 @@ pub enum AlertChannelKind {
     Webhook,
     /// A UnifiedPush endpoint on a self-hosted distributor such as ntfy.
     UnifiedPush,
+    /// A browser, or a web app on a Home Screen, through its maker's push
+    /// service. Messages are encrypted for that browser alone.
+    WebPush,
 }
 
 impl AlertChannelKind {
@@ -102,6 +107,7 @@ impl AlertChannelKind {
         match self {
             Self::Webhook => "webhook",
             Self::UnifiedPush => "unified_push",
+            Self::WebPush => "web_push",
         }
     }
 
@@ -111,6 +117,7 @@ impl AlertChannelKind {
         match s {
             "webhook" => Some(Self::Webhook),
             "unified_push" => Some(Self::UnifiedPush),
+            "web_push" => Some(Self::WebPush),
             _ => None,
         }
     }
@@ -125,7 +132,8 @@ pub struct AlertChannel {
     pub name: String,
     pub kind: AlertChannelKind,
     pub url: String,
-    /// The webhook's signing key; `None` for UnifiedPush.
+    /// The webhook's signing key, or a browser's [`PushKeys`]; `None` for
+    /// UnifiedPush.
     pub secret: Option<String>,
     pub created_at: Timestamp,
 }
@@ -218,6 +226,9 @@ pub trait AlertOutbox: Send + Sync + 'static {
         retry_at: Option<Timestamp>,
         error: &str,
     ) -> Result<(), PortError>;
+    /// Delete a channel nobody is behind any more, with what is still owed
+    /// to it. One already gone is no error.
+    async fn drop_channel(&self, id: AlertChannelId) -> Result<(), PortError>;
     /// Delete notifications raised before `cutoff`, with their deliveries.
     async fn prune_before(&self, cutoff: Timestamp) -> Result<u64, PortError>;
 }

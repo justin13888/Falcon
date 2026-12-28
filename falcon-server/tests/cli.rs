@@ -628,3 +628,90 @@ async fn footage_is_exported_and_outlives_a_key_rotated_beside_it() {
     ok(&site.remote("admin", &to_file));
     assert!(is_mp4(clip.as_ref()));
 }
+
+/// A file of `tests/fixtures/tls`.
+fn certificate(name: &str) -> String {
+    format!("{}/tests/fixtures/tls/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// An edge in front of `server` that turns away whoever presents no
+/// certificate of the test CA. Returns its address.
+async fn edge(server: &str) -> String {
+    use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::server::WebPkiClientVerifier;
+    use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
+
+    let load = |name| CertificateDer::from_pem_file(certificate(name)).unwrap();
+    let provider = std::sync::Arc::new(aws_lc_rs::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(load("ca.pem")).unwrap();
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone())
+        .build()
+        .unwrap();
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![load("server.pem")],
+            PrivateKeyDer::from_pem_file(certificate("server.key")).unwrap(),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    let server = server.trim_start_matches("http://").to_owned();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, server) = (acceptor.clone(), server.clone());
+            tokio::spawn(async move {
+                if let Ok(mut inside) = acceptor.accept(stream).await {
+                    let mut outside = tokio::net::TcpStream::connect(server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut inside, &mut outside).await;
+                }
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_certificate_opens_an_edge_that_asks_for_one() {
+    let site = Site::start().await;
+    let edge = edge(&site.base).await;
+    let login = [
+        "login",
+        "root",
+        "--server",
+        &edge,
+        "--password-env",
+        "ROOT_PASSWORD",
+    ];
+    let (ca, cert, key) = (
+        certificate("ca.pem"),
+        certificate("client.pem"),
+        certificate("client.key"),
+    );
+    let trusting = ["--ca-cert", &ca];
+    let presenting = ["--client-cert", &cert, "--client-key", &key];
+
+    // The edge's own certificate is not trusted, then the CLI has none.
+    let error = refused(&site.remote("admin", &[&login[..], &presenting].concat()));
+    assert!(error.contains("certificate"), "{error}");
+    let error = refused(&site.remote("admin", &[&login[..], &trusting].concat()));
+    assert!(error.contains("cannot reach the server"), "{error}");
+
+    ok(&site.remote("admin", &[&login[..], &trusting, &presenting].concat()));
+    // The session remembers the files, from any directory, and not the key.
+    let away = site
+        .remotely("admin", &["cameras", "list"])
+        .current_dir(site.dir.path())
+        .output()
+        .unwrap();
+    ok(&away);
+    let session = site.home("admin").join("falcon/session.json");
+    let saved = std::fs::read_to_string(&session).unwrap();
+    assert!(saved.contains("client.key") && !saved.contains("BEGIN"));
+    ok(&site.remote("admin", &["logout"]));
+}

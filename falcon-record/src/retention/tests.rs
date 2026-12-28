@@ -13,6 +13,7 @@ use falcon_core::{
     RecordingSchedule, ReviewItemId, ReviewItemRow, ReviewSeverity, ScheduleWindow, SegmentId,
     UtcOffset, Weekday,
 };
+use falcon_db::DeletionReason;
 use falcon_db::{
     CameraRepo, ChunkState, DbError, Hold, HoldRepo, Pool, RecordingRepo, Segment, SegmentRepo,
     SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo, SqlxReviewRepo,
@@ -222,6 +223,18 @@ impl Fixture {
             .tier
     }
 
+    /// Why the camera's footage was deleted, and how many chunks for each.
+    async fn deleted(&self, camera_id: CameraId) -> Vec<(DeletionReason, u64)> {
+        let mut deleted = std::collections::BTreeMap::new();
+        let (from, to) = (now() - days(400), now() + days(1));
+        let of = self.chunks.deletions(camera_id, from, to, 1_000, 0);
+        for d in of.await.unwrap() {
+            let (_, chunks) = deleted.entry(d.reason.as_str()).or_insert((d.reason, 0));
+            *chunks += d.chunks;
+        }
+        deleted.into_values().collect()
+    }
+
     fn sweeper(&self, cameras: Vec<(CameraId, RecordingSettings)>) -> RetentionSweeper {
         self.sweeper_with(cameras, 1000)
     }
@@ -324,6 +337,20 @@ async fn continuous_footage_is_kept_its_window_then_deleted_whole() {
         "inside the decision delay"
     );
     assert!(f.exists(&open).await);
+    assert_eq!(f.deleted(cam.0).await, [(DeletionReason::Expired, 1)]);
+}
+
+/// Footage its mode does not keep is told apart from footage that expired.
+#[tokio::test]
+async fn footage_its_mode_does_not_keep_is_kept_note_of_as_discarded() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let chunk = f.sealed(cam, 0, now() - days(1)).await;
+    let events = settings(RecordingMode::Events, 7, 30);
+    let sweeper = f.sweeper(vec![(cam.0, events)]);
+    sweeper.sweep_at(now()).await.unwrap();
+    assert!(!f.exists(&chunk).await);
+    assert_eq!(f.deleted(cam.0).await, [(DeletionReason::Discarded, 1)]);
 }
 
 /// Each camera is swept by its own windows; `0` keeps forever.
@@ -563,6 +590,7 @@ async fn the_quota_evicts_non_event_footage_first() {
     f.sweeper(vec![(cam.0, s)]).sweep_at(now()).await.unwrap();
     assert!(!f.exists(&c[0]).await, "then the oldest event");
     assert!(f.exists(&c[2]).await);
+    assert_eq!(f.deleted(cam.0).await, [(DeletionReason::Quota, 5)]);
 }
 
 /// The quota neither counts nor evicts a chunk still awaiting its tier:
@@ -877,13 +905,29 @@ impl ChunkRepo for WatchedChunks {
             .listed(self.inner.list_quota_candidates(camera_id, limit).await?)
             .await)
     }
-    async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
+    async fn delete(
+        &self,
+        key: &str,
+        reason: Option<DeletionReason>,
+    ) -> Result<(), falcon_db::DbError> {
         if let Some(disk) = &self.disk
             && let Some(chunk) = self.inner.get(key).await?
         {
             disk.used.fetch_sub(chunk.size_bytes, Ordering::SeqCst);
         }
-        self.inner.delete(key).await
+        self.inner.delete(key, reason).await
+    }
+    async fn deletions(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<falcon_db::FootageDeletion>, falcon_db::DbError> {
+        self.inner
+            .deletions(camera_id, from, to, limit, offset)
+            .await
     }
 }
 
@@ -1576,7 +1620,12 @@ mod holds {
         let listed = f.sealed(cam, 0, now() - days(3)).await;
         let sweeper = f.sweeper(Vec::new());
         f.hold(cam.0, listed.0.started_at, listed.0.ended_at).await;
-        assert_eq!(sweeper.delete_logged(&listed.0).await, Deletion::Held);
+        assert_eq!(
+            sweeper
+                .delete_logged(&listed.0, DeletionReason::Expired)
+                .await,
+            Deletion::Held
+        );
         assert!(f.exists(&listed).await);
     }
 

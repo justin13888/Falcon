@@ -24,7 +24,8 @@ mod system;
 pub use alerts::{
     AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertNotificationDetail,
     AlertRule, AlertRuleInput, AlertTrigger, Arming, ArmingMode, ArmingTransition,
-    CreateAlertChannel, CreatedAlertChannel, DeliveryState, QuietHours, SetArming, Weekday,
+    CreateAlertChannel, CreatedAlertChannel, DeliveryState, PushKey, PushSubscriptionKeys,
+    QuietHours, SetArming, Weekday,
 };
 pub use camera_check::{
     CameraCheck, CameraCheckId, CameraCheckResult, CameraCheckStatus, CheckCamera, CheckedStream,
@@ -65,7 +66,7 @@ pub use settings::{
 };
 pub use stills::{PreviewTiles, Still, StillKind};
 pub use system::{
-    AnalysisRate, AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth,
-    DiscoveredCamera, FootageWarning, ForecastOutcome, HealthStatus, Latency, StorageDisk,
-    StorageForecast, StorageHealth,
+    AnalysisRate, AuditEntry, AuditedFootage, BuildIdentity, CameraFootage, CameraGaps,
+    CameraHealth, DeletionReason, DiscoveredCamera, FootageDeletion, FootageWarning,
+    ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast, StorageHealth,
 };

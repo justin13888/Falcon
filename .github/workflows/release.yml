@@ -1,4 +1,4 @@
-# Falcon releases (adr/0027-release-model.pkl). A `vX.Y.Z` tag publishes:
+# Falcon releases (adr/0093-a-github-app-opens-the-release-pr.pkl). A `vX.Y.Z` tag publishes:
 #
 #   - the CPU image for linux/amd64 and linux/arm64 as one multi-arch tag,
 #     on GHCR;
@@ -8,11 +8,10 @@
 #     is a site and the Cloudflare secrets exist;
 #   - the GitHub Release, with git-cliff notes, the binaries and SHA256SUMS.
 #
-# The tag comes from merging the release PR (release-plz.yml). It arrives
-# as a tag push when release-plz pushed it with RELEASE_PLZ_TOKEN, and as a
-# workflow_dispatch from release-plz.yml when it pushed it with
-# GITHUB_TOKEN, whose pushes start no workflow. A dispatch by hand rebuilds
-# an existing tag; every publish step is idempotent.
+# The tag comes from merging the release PR (release-plz.yml), which pushes
+# it with GITHUB_TOKEN and starts this workflow through workflow_dispatch,
+# as that token's pushes start none. A tag pushed by hand starts it too. A
+# dispatch by hand rebuilds an existing tag; every publish step is idempotent.
 #
 # Deliberately NOT triggered by a push to master: a release is a human
 # decision, and merging the release PR is how that decision is expressed.

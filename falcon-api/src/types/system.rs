@@ -283,6 +283,61 @@ pub struct AuditEntry {
     pub action: String,
     pub resource: String,
     pub resource_id: Option<String>,
+    /// The footage it was of, for a copy that was made of some.
+    pub footage: Option<AuditedFootage>,
+}
+
+/// A camera's footage over `[from, to)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AuditedFootage {
+    pub camera_id: Uuid,
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+/// Why footage was deleted: its mode does not keep it (`discarded`), its
+/// days were over (`expired`), its camera was over its quota (`quota`), or
+/// the store was filling up (`evicted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionReason {
+    Discarded,
+    Expired,
+    Quota,
+    Evicted,
+}
+
+/// What was deleted of one hour of a camera's footage for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct FootageDeletion {
+    pub reason: DeletionReason,
+    /// Start of the earliest footage deleted.
+    pub from: Timestamp,
+    /// End of the latest. Some in between may have been kept.
+    pub to: Timestamp,
+    /// How many chunks, of about a minute each.
+    pub chunks: u64,
+    pub size_bytes: u64,
+    /// When the last of it was deleted.
+    pub deleted_at: Timestamp,
+}
+
+impl From<falcon_db::FootageDeletion> for FootageDeletion {
+    fn from(d: falcon_db::FootageDeletion) -> Self {
+        Self {
+            reason: match d.reason {
+                falcon_db::DeletionReason::Discarded => DeletionReason::Discarded,
+                falcon_db::DeletionReason::Expired => DeletionReason::Expired,
+                falcon_db::DeletionReason::Quota => DeletionReason::Quota,
+                falcon_db::DeletionReason::Evicted => DeletionReason::Evicted,
+            },
+            from: d.started_at,
+            to: d.ended_at,
+            chunks: d.chunks,
+            size_bytes: d.size_bytes,
+            deleted_at: d.deleted_at,
+        }
+    }
 }
 
 impl From<falcon_db::AuditLogEntry> for AuditEntry {
@@ -294,6 +349,10 @@ impl From<falcon_db::AuditLogEntry> for AuditEntry {
             action: a.action,
             resource: a.resource,
             resource_id: a.resource_id,
+            footage: a
+                .details
+                .and_then(|mut details| details.get_mut("footage").map(serde_json::Value::take))
+                .and_then(|footage| serde_json::from_value(footage).ok()),
         }
     }
 }

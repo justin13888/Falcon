@@ -1,5 +1,5 @@
 // The service worker (adr/0079): it lets the installed app open without the
-// server, and nothing more. It holds the app's own files, named by the build,
+// server, and shows alerts while the app is closed. It holds the app's own files, named by the build,
 // and the shell. It never answers for `/api` or `/streams`, so what the app
 // shows of the cameras is always the server's own answer, and nothing
 // recorded or personal is kept on the device.
@@ -68,4 +68,51 @@ self.addEventListener("fetch", (event) => {
   } else if (FILES.includes(url.pathname)) {
     event.respondWith(file(request));
   }
+});
+
+// An alert while the app is closed (adr/0094), in the form of Declarative Web
+// Push. A browser that knows the form may show it without asking the worker.
+self.addEventListener("push", (event) => {
+  let notification;
+  try {
+    ({ notification } = event.data.json());
+  } catch {
+    // Each push has to be shown, even one that cannot be read.
+  }
+  const { title = "Falcon", body, tag, silent, navigate } = notification ?? {};
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag,
+      silent,
+      icon: "/ui/icons/icon-192.png",
+      data: { navigate },
+    }),
+  );
+});
+
+/** The app's own page that `navigate` names, or its first. */
+function page(navigate) {
+  try {
+    const url = new URL(navigate);
+    if (url.origin === self.location.origin && url.pathname.startsWith("/ui/")) return url.href;
+  } catch {
+    // Not a URL.
+  }
+  return new URL("/ui", self.location.origin).href;
+}
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = page(event.notification.data?.navigate);
+  event.waitUntil(
+    self.clients.matchAll({ type: "window" }).then(async ([open]) => {
+      try {
+        await (await open.navigate(url)).focus();
+      } catch {
+        // No window is open, or it cannot be taken there.
+        await self.clients.openWindow(url);
+      }
+    }),
+  );
 });

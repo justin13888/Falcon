@@ -1,7 +1,11 @@
-//! Sending one delivery (adr/0072): a signed webhook POST or a UnifiedPush
-//! POST to the user's self-hosted distributor, and what its answer means
-//! for the outbox.
+//! Sending one delivery (adr/0072): a signed webhook POST, a UnifiedPush
+//! POST to the user's self-hosted distributor or an encrypted message to a
+//! browser's push service (adr/0094), and what its answer means for the
+//! outbox.
 
+mod browser;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,8 +15,10 @@ use falcon_core::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::signature::{SIGNATURE_HEADER, sign};
+use crate::web_push::ServerKeySource;
 
 /// The webhook header naming the event, for receivers that take several.
 pub const EVENT_HEADER: &str = "X-Falcon-Event";
@@ -36,6 +42,8 @@ pub enum Outcome {
     /// Trying again would not help: any other answer, such as 404 or 410
     /// from a UnifiedPush endpoint the phone unregistered.
     Reject(String),
+    /// The browser unsubscribed, or was uninstalled: its channel is to go.
+    Gone,
 }
 
 impl Outcome {
@@ -100,6 +108,23 @@ impl From<&AlertNotification> for PushPayload {
 pub struct HttpSender {
     client: reqwest::Client,
     user_agent: String,
+    browsers: Option<Browsers>,
+}
+
+/// What sending to browsers takes.
+#[derive(Clone)]
+struct Browsers {
+    keys: Arc<dyn ServerKeySource>,
+    /// Where a notification that is tapped leads.
+    app: Url,
+}
+
+impl std::fmt::Debug for Browsers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Browsers")
+            .field("app", &self.app.as_str())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpSender {
@@ -115,7 +140,16 @@ impl HttpSender {
         Ok(Self {
             client,
             user_agent: format!("Falcon/{}", falcon_core::VERSION),
+            browsers: None,
         })
+    }
+
+    /// Send to browsers too, signed with the key `keys` holds. A
+    /// notification leads to the web app at the origin `app`.
+    #[must_use]
+    pub fn with_browsers(mut self, keys: Arc<dyn ServerKeySource>, app: Url) -> Self {
+        self.browsers = Some(Browsers { keys, app });
+        self
     }
 
     async fn post(&self, request: reqwest::RequestBuilder) -> Outcome {
@@ -187,6 +221,10 @@ impl Sender for HttpSender {
                     .body(body);
                 self.post(request).await
             }
+            AlertChannelKind::WebPush => match self.browser_request(due, now).await {
+                Ok(request) => browser::outcome(self.post(request).await),
+                Err(outcome) => outcome,
+            },
         }
     }
 }

@@ -1,0 +1,52 @@
+amends "Adr.pkl"
+
+id = 94
+title = "Alert phones and browsers by encrypted Web Push"
+status = "accepted"
+date = "2026-12-27"
+supersedes = 4
+context {
+  "Record 4 chose alerting without any public relay. An iPhone was therefore alerted only while the app was open, and an Android phone only through a UnifiedPush distributor somebody runs."
+  "iOS and iPadOS 16.4 and later deliver Web Push to web apps on the Home Screen, with no Apple developer account. The server only makes requests out, so it need not be reachable from the internet."
+  "A push service sees who is sent to and when. The message itself is encrypted for the browser that subscribed (RFC 8291)."
+}
+decision {
+  "What record 4 decided besides stands: per-user rules, a retrying outbox, and delivery over the event stream, UnifiedPush and signed webhooks. Records 72 and 79 go on as they are."
+  "Web Push is a third kind of channel, `web_push`. Nothing uses it until a user turns it on for a device. FCM's and APNs' own protocols and email stay out."
+  "A message holds the title, text, time, camera id and link of a notification, never an image. It is encrypted for the one browser, and signed by the server's key (RFC 8292)."
+  "The server's key is made once per installation, when first needed. It is kept in the database, sealed under the `system` data key, and never replaced: each subscription is bound to it."
+  "A subscription is taken only at the push services of Google, Mozilla, Apple and Microsoft, over https on the standard port. This is checked when it is added and at each send, as any account may add one."
+  "The contact in each signature is the project's address, not the installation's or its operator's."
+  "The body is that of Declarative Web Push, which WebKit can show with no code running. The service worker shows the same body in other browsers. A tap opens the footage."
+  "Every message must be shown, or browsers withdraw the permission, so in quiet hours one is shown without a sound."
+  "404 and 410 mean the subscription has ended: its channel is deleted. Any other refusal fails that delivery alone."
+  "A browser has one subscription. Adding it takes it from whichever account had it, and signing out ends it."
+  "The Alerts page offers a rule for the system's faults to whoever has none. It is not made without asking."
+  "`aws-lc-rs`, already compiled in under rustls, does the cryptography. No Web Push crate is added."
+}
+consequences {
+  "A closed app is alerted on iPhones and Android phones with nothing more to run."
+  "The server needs to reach the push services. Without them deliveries are retried and then fail, and recording is not affected."
+  "Apple, Google, Mozilla or Microsoft learn that a device is alerted, and when."
+  "A database restored without its master key cannot open the server's key, and no browser can be sent to or added until it is back."
+  "A browser maker that moves its push service needs a new Falcon release."
+}
+alternatives {
+  new {
+    option = "A relay the project runs, or native apps over APNs and FCM"
+    rejectedBecause =
+      "Each needs a public service or developer accounts paid for and kept running for every installation."
+  }
+  new {
+    option = "Allow any https endpoint"
+    rejectedBecause =
+      "A viewer could then have the server send requests to addresses inside the network."
+  }
+  new {
+    option = "Send only a signal, and have the app fetch the notification"
+    rejectedBecause =
+      "The app may have no session, or no way to the server, just when it matters; and Declarative Web Push needs the text."
+  }
+}
+issues { 42; 163 }
+tags { "alerts"; "security" }

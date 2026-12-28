@@ -21,7 +21,7 @@ pub struct IngestConfig {
     /// supervisor retries with backoff.
     #[serde(with = "humantime_serde_compat")]
     pub connect_timeout: Duration,
-    /// Maximum silence between demuxed frames before the session is
+    /// Longest time without a video frame before the session is
     /// declared dead and torn down for supervisor-driven reconnect.
     #[serde(with = "humantime_serde_compat")]
     pub read_timeout: Duration,

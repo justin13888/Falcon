@@ -1,7 +1,7 @@
 //! Tiering a chunk, and deleting one.
 
 use falcon_core::{RecordingMode, RecordingSettings};
-use falcon_db::{Chunk, ChunkTier};
+use falcon_db::{Chunk, ChunkTier, DeletionReason};
 use falcon_storage::StorageKey;
 use tracing::{debug, warn};
 
@@ -54,8 +54,8 @@ impl RetentionSweeper {
     }
 
     /// [`Self::delete_one`], logging a failure the next sweep retries.
-    pub(super) async fn delete_logged(&self, chunk: &Chunk) -> Deletion {
-        match self.delete_one(chunk).await {
+    pub(super) async fn delete_logged(&self, chunk: &Chunk, reason: DeletionReason) -> Deletion {
+        match self.delete_one(chunk, reason).await {
             Ok(true) => Deletion::Deleted,
             Ok(false) => Deletion::Held,
             Err(e) => {
@@ -78,14 +78,14 @@ impl RetentionSweeper {
     /// Every deletion comes through here. The feeds leave held chunks out,
     /// but a slow store can put minutes between listing a chunk and reaching
     /// it, so the hold is looked for again now (adr/0066).
-    async fn delete_one(&self, chunk: &Chunk) -> Result<bool, RecordError> {
+    async fn delete_one(&self, chunk: &Chunk, reason: DeletionReason) -> Result<bool, RecordError> {
         let key = StorageKey::new(chunk.storage_key.clone())?;
         if self.chunks.is_held(&chunk.storage_key).await? {
             debug!(storage_key = %chunk.storage_key, "chunk is held; not deleting it");
             return Ok(false);
         }
         self.storage.delete(&key).await?;
-        self.chunks.delete(&chunk.storage_key).await?;
+        self.chunks.delete(&chunk.storage_key, Some(reason)).await?;
         Ok(true)
     }
 }

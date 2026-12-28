@@ -19,6 +19,7 @@ mod export;
 mod session;
 #[cfg(test)]
 mod tests;
+mod tls;
 mod users;
 
 use std::future::Future;
@@ -27,7 +28,7 @@ use eyre::Result;
 
 pub use args::{
     CameraChangeArgs, CamerasArgs, CamerasCommand, DestinationArgs, ExportArgs, ExportCommand,
-    LoginArgs, MotionSourceArg, RemoteArgs, UsersArgs, UsersCommand,
+    LoginArgs, MotionSourceArg, RemoteArgs, TlsArgs, UsersArgs, UsersCommand,
 };
 pub use cameras::cameras;
 pub use export::export;

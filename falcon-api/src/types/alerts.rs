@@ -208,6 +208,9 @@ pub enum AlertChannelKind {
     Webhook,
     /// A UnifiedPush endpoint on a self-hosted distributor such as ntfy.
     UnifiedPush,
+    /// A browser, or the web app on a Home Screen. Needs the `keys` of its
+    /// `PushSubscription`.
+    WebPush,
 }
 
 impl From<falcon_core::AlertChannelKind> for AlertChannelKind {
@@ -215,6 +218,7 @@ impl From<falcon_core::AlertChannelKind> for AlertChannelKind {
         match k {
             falcon_core::AlertChannelKind::Webhook => Self::Webhook,
             falcon_core::AlertChannelKind::UnifiedPush => Self::UnifiedPush,
+            falcon_core::AlertChannelKind::WebPush => Self::WebPush,
         }
     }
 }
@@ -224,6 +228,7 @@ impl From<AlertChannelKind> for falcon_core::AlertChannelKind {
         match k {
             AlertChannelKind::Webhook => Self::Webhook,
             AlertChannelKind::UnifiedPush => Self::UnifiedPush,
+            AlertChannelKind::WebPush => Self::WebPush,
         }
     }
 }
@@ -258,12 +263,30 @@ pub struct CreateAlertChannel {
     pub name: String,
     /// A webhook needs the `admin` permission.
     pub kind: AlertChannelKind,
-    /// An absolute `http` or `https` URL, at most 2048 characters.
+    /// An absolute `http` or `https` URL, at most 2048 characters. For
+    /// `web_push`, the subscription's `endpoint`.
     pub url: String,
+    /// For `web_push`, and only for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<PushSubscriptionKeys>,
+}
+
+/// The `keys` of a browser's `PushSubscription`, base64url.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct PushSubscriptionKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// What a browser subscribes to this server's alerts with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct PushKey {
+    /// The `applicationServerKey`, base64url. It never changes.
+    pub public_key: String,
 }
 
 /// A channel just created. A webhook's `secret` signs its deliveries and is
-/// shown here once; a UnifiedPush channel has none.
+/// shown here once; other channels have none to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct CreatedAlertChannel {
     pub channel: AlertChannel,

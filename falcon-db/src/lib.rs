@@ -45,6 +45,7 @@ pub use repositories::{
     FaceSightingFilter, FaceSightingRepo, FaceSightingWithIdentity, SqlxFaceSightingRepo,
 };
 pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
+pub use repositories::{PushIdentityRepo, SqlxPushIdentityRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
@@ -55,11 +56,11 @@ pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, S
 pub use repositories::{SqlxUnassignedFaceRepo, UnassignedFaceRepo, UnassignedFaceRow};
 pub use signals::{Signal, Signals};
 pub use types::{
-    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
-    DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink,
-    Recording, RecordingStatus, Role, Segment, Session, SessionTransport, SystemEventRow,
-    SystemEventSeverity, User, camera_state_as_db_str, decode_embedding, encode_embedding,
-    parse_camera_db_state,
+    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier, DeletionReason,
+    DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity,
+    FootageDeletion, OidcLink, Recording, RecordingStatus, Role, Segment, Session,
+    SessionTransport, SystemEventRow, SystemEventSeverity, User, camera_state_as_db_str,
+    decode_embedding, encode_embedding, parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]
