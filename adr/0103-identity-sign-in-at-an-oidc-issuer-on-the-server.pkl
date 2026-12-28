@@ -1,0 +1,104 @@
+amends "Adr.pkl"
+
+id = 103
+title = "Identity: sign-in at an OIDC issuer on the server, sessions and grants"
+status = "accepted"
+date = "2026-12-28"
+context {
+  "ADR 0039 had the web app sign in at the issuer itself, as a public client with PKCE, and hold the token in memory. A reload lost it, and an issuer with short tokens signed people out every few minutes."
+  "Issuers that follow FAPI 2.0 give access tokens that are not JWTs, sign with EdDSA, and expect a client that proves itself with a key; Falcon could use none of that."
+  "Falcon did not start while the issuer was down, so an outage there stopped recording after a restart."
+  "This record replaces ADR 0039 whole, so it repeats what of it still holds. Media requests are ADR 0068's."
+}
+decision {
+  "The server signs people in: `GET /api/auth/oidc/login` sends the browser to the issuer, `GET /api/auth/oidc/callback` trades the code for an ID token, provisions the account and sets the `falcon_session` cookie. The browser holds no token of the issuer's."
+  "With `auth.client_key`, an Ed25519 key, the flow is that of FAPI 2.0 and no part can be left out: pushed requests, PKCE S256, `private_key_jwt` with the issuer as the only `aud`, DPoP on the token request, and `iss` required on the callback."
+  "With `auth.client_secret` instead, for an issuer that takes no key: `client_secret_basic`, or `_post` where the issuer has no basic, with PKCE and `iss` checked, and a pushed request only where the issuer requires one."
+  "The DPoP key is derived from the client key, so any replica finishes a sign-in another began. `state` (as its SHA-256), `nonce` and the PKCE verifier wait in the database for 10 minutes and are taken once."
+  "A `SameSite=Lax`, HttpOnly cookie holds the `state`, and a callback without it is refused, so nobody signs a browser in to an account of theirs. `return_to` is a path under `/ui` or is ignored."
+  "An ID token holds if its signature (RSA, EC or Ed25519), `iss`, `aud`, `azp`, `nonce`, `exp`, `nbf` and `iat` do. Its claims alone make the account; userinfo is not asked."
+  "A sign-in that fails sends the browser to `/ui` with a `sign_in_error` code and says why only in the log. One client address begins at most 100 sign-ins in 10 minutes."
+  "The issuer is asked for its metadata and keys when they are needed and, from startup on, until it first answers. While it is down new sign-ins fail; startup, recording and sessions do not. A client key or secret that cannot be read stops startup."
+  "`auth.local_accounts = false` refuses passwords, first-run setup, and the sessions and API tokens of every account that did not come from the issuer. Recovery is `falcon admin create` with the setting on again."
+  "Falcon's secrets are a kind prefix and 32 random bytes in hex: `falcon_s_` for a session, `falcon_t_` for an API token. Only their SHA-256 is stored; 256 random bits need no slow hash."
+  "A bearer token with a Falcon prefix is looked up by digest; any other is verified as a JWT of the issuer for `auth.audience`, by default `auth.client_id`, and refused where no issuer is set."
+  "Passwords are hashed with argon2id at the argon2 crate's default parameters, 8 to 1024 bytes long; a sign-in for an unknown account verifies against a dummy hash so its timing matches a wrong password."
+  "A sign-in chooses its transport: `cookie` sets the HttpOnly, SameSite=Strict `falcon_session` cookie (Secure unless `server.public_origin` is plain HTTP), `bearer` returns the session token in the body."
+  "A session lives `auth.session_ttl` (30 days), or `auth.oidc_session_ttl` (24 hours) when signed in at the issuer, which bounds how long somebody removed there keeps access. Expired ones are pruned at each sign-in."
+  "Signing out ends Falcon's session and leaves the issuer's."
+  "A request authenticated by the cookie with any method but GET, HEAD and OPTIONS must also send an `X-Falcon-CSRF` header, which a cross-site form cannot set; without it the answer is 403."
+  "Roles are cumulative permissions used as scopes: viewer holds `view`, operator adds `operate` (acknowledge, bookmark and mark), admin adds `admin`. An API token carries the scopes it was minted with, intersected with its owner's current role on every request."
+  "An admin, or an account with `all_cameras`, sees every camera; any other sees only its grants, read on every request."
+  "A resource on an ungranted camera answers 404, lists are filtered, the event stream drops its events, and listing face matches by identity needs every camera (403)."
+  "A first OIDC sign-in provisions an account keyed by issuer and subject, named from `preferred_username`, `email` or `sub`, with a short digest suffix when a local account holds the name."
+  "An OIDC account's role follows the highest role the `auth.roles_claim` claim names, read at every sign-in; a claim that names none keeps the stored role, and a first sign-in naming none is a viewer."
+  "The roles claim wins over the last-active-admin rule: the issuer decides an OIDC account's role, so a claimed demotion of the only active admin is followed, and `falcon admin create` restores an admin."
+  "Failed sign-ins count per lowercased username and per client address: past `auth.login_max_failures` inside `auth.login_window` either key answers 429 with `Retry-After`. Password changes count per username. Counts are in memory, per process."
+  "A guess counts as a failure from the moment it is admitted and is refunded unless it fails on its secret, so guesses in flight together never outnumber the limit."
+  "First-run setup counts per client address only, so no client can lock setup for another; requests with no known address share one count. A 256-bit setup token needs no global bound."
+  "While no account exists the server logs a one-time setup token at startup; `POST /api/setup` with it creates the first admin, once. `falcon admin create` does the same directly against the database at any time."
+  "Minting an API token and changing a password need a sign-in session. A password change, a password reset or disabling an account ends all of its sessions. The last active admin cannot be demoted, disabled or deleted."
+  "Sign-ins, failed sign-ins, sign-outs, setup, and account, grant, token and password changes are written to the audit log, attributed `user:<id>`; no entry holds a password or a secret."
+  "`auth.browser_client_id` has no effect; it is accepted with a warning for one release."
+}
+consequences {
+  "A sign-in survives a reload and lasts as long as the session, whatever the lifetime of the issuer's tokens."
+  "An issuer sees one confidential client, whose public key Falcon logs as it starts. Every replica needs the same key or secret, and `server.public_origin` has to be the address people use, as the redirect URI is made from it."
+  "Somebody removed at the issuer keeps access for at most `auth.oidc_session_ttl`; disabling their account ends it at once. API tokens they made outlive the session and end with the account."
+  "The CLI has no sign-in at the issuer of its own: an account from there makes an API token in the web app and passes it with `--token-env`."
+  "A failure of the issuer's shows as the warnings of the background task and as failed sign-ins, not as a server that does not start."
+  "A leaked database holds no usable credential: secrets are digests, passwords argon2id hashes, and the sign-ins under way are worthless without the client's key and the code."
+  "Revoking a session, a token or a grant, or demoting an account, takes effect on the next request."
+  "Every authenticated request reads the account and its grants, one or two indexed lookups."
+  "The login limiter is per process: replicas behind a load balancer each allow the limit, and a restart clears it."
+}
+alternatives {
+  new {
+    option = "Keep PKCE in the browser as a public client"
+    rejectedBecause =
+      "Its token lives in JavaScript for minutes and is lost on reload, silent renewal needs an iframe and third-party cookies, and an issuer with opaque access tokens or no public clients cannot be used."
+  }
+  new {
+    option = "Make PAR, DPoP and `private_key_jwt` settings of their own"
+    rejectedBecause =
+      "Each is a way to be less safe by accident; an issuer without them is served by a client secret."
+  }
+  new {
+    option = "End sessions by back-channel logout"
+    rejectedBecause =
+      "It needs the issuer to reach Falcon, which a server at home often is not; a shorter session bounds the same access everywhere, and logout can be added to it."
+  }
+  new {
+    option = "Keep the issuer's refresh token and renew the session with it"
+    rejectedBecause =
+      "It is one more secret to store, and a day's session with a silent trip to the issuer costs the person a click."
+  }
+  new {
+    option = "Keep the sign-in under way in an encrypted cookie"
+    rejectedBecause =
+      "It could be used more than once, and would need a key every replica shares even with a client secret."
+  }
+  new {
+    option = "Hash session and API token secrets with argon2id too"
+    rejectedBecause =
+      "Lookup by a random 256-bit secret cannot be brute-forced, so a slow hash only adds latency to every request."
+  }
+  new {
+    option = "Answer 403 for a camera the caller is not granted"
+    rejectedBecause =
+      "A 403 confirms that the camera exists; a 404 reveals nothing an ungranted account could not already see."
+  }
+  new {
+    option = "Double-submit CSRF tokens"
+    rejectedBecause =
+      "SameSite=Strict already keeps the cookie off cross-site requests; a custom header covers any same-site case with no token to issue."
+  }
+  new {
+    option = "Keep the stored admin role when the roles claim would demote the last active admin"
+    rejectedBecause =
+      "It would grant admin to someone the issuer revoked it from; a server without an admin is recovered from the CLI."
+  }
+}
+supersedes = 39
+issues { 38; 203 }
+tags { "auth"; "security"; "api" }

@@ -1,5 +1,5 @@
 //! Local accounts, sessions, API tokens, OIDC sign-in, roles and per-camera
-//! grants, enforced across the routes (adr/0005, adr/0039).
+//! grants, enforced across the routes (adr/0005, adr/0103).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

@@ -24,7 +24,7 @@ impl Authn {
     /// Link a verified OIDC subject to its account, creating one on first
     /// sign-in, and keep its role in step with the roles claim.
     ///
-    /// The claim wins over the last-active-admin rule (adr/0039): the
+    /// The claim wins over the last-active-admin rule (adr/0103): the
     /// issuer decides an OIDC account's role, so a demotion it claims is
     /// followed even when it leaves no active admin.
     pub(crate) async fn oidc_user(&self, claims: &OidcClaims) -> Result<User, AuthnError> {

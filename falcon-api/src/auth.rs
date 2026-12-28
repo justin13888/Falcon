@@ -1,4 +1,4 @@
-//! Identity (adr/0005, adr/0039): local accounts with argon2id passwords,
+//! Identity (adr/0005, adr/0103): local accounts with argon2id passwords,
 //! server-side sessions, scoped API tokens, optional OIDC (adr/0103), and
 //! the viewer/operator/admin roles with per-camera grants.
 //!

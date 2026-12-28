@@ -1,4 +1,4 @@
-//! How an API request proves who sent it (adr/0005, adr/0039).
+//! How an API request proves who sent it (adr/0005, adr/0103).
 //!
 //! Two schemes, declared once so the OpenAPI document and the check cannot
 //! disagree, and every guarded operation accepts either ([`Caller`]):

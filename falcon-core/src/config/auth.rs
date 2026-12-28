@@ -17,7 +17,7 @@ pub struct AuthConfig {
     /// the feature refuses to start.
     pub enabled: bool,
     /// How long a login session lives from sign-in; it is not extended by
-    /// use (adr/0039). Default 30 days.
+    /// use (adr/0103). Default 30 days.
     #[serde(with = "humantime_serde_compat")]
     pub session_ttl: Duration,
     /// Failed sign-ins within `login_window` that lock a username or a

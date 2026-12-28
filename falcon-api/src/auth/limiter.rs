@@ -1,4 +1,4 @@
-//! Login rate limiting (adr/0039): failed sign-ins are counted per username
+//! Login rate limiting (adr/0103): failed sign-ins are counted per username
 //! and per client address over a sliding window, and a key that reaches the
 //! limit is refused before its password is checked until its oldest
 //! counted failure leaves the window. A guess is counted when it is

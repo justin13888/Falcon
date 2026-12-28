@@ -1,5 +1,5 @@
 //! `/api/auth` and `/api/setup`: password sign-in, sign-out, and creating
-//! the first admin (adr/0005, adr/0039).
+//! the first admin (adr/0005, adr/0103).
 //!
 //! A sign-in that fails answers one uniform 401 whatever was wrong, after
 //! the same argon2id work, so it reveals neither whether the account
