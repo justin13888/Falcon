@@ -1,13 +1,13 @@
-# Falcon CI, master tier (adr/0026): every push to master runs the PR tier
+# Falcon CI, master tier (adr/0102): every push to master runs the PR tier
 # in full, with no path filters, and adds the gates too slow or too
 # environment-bound for every pull request. Master is never considered
 # stable: a regression only this tier catches lands before it is found,
 # and the release-PR tier (release-pr.yml, which runs this workflow) is
 # what formalises a release.
 #
-# `features` is `mise run features:check`, `coverage` is `mise run
-# coverage` and `deny` is `mise run deny`. The `container` job has no mise
-# task: it needs a Docker daemon, which a pre-handoff gate on a developer
+# The `vibe-check` job runs the slow checks of vibe-check.toml. What
+# vibe-check has no check for stays a plain job. The `container` job has no
+# mise task: it needs a Docker daemon, which a pre-handoff gate on a developer
 # machine cannot assume. It ends with `mise run e2e:compose` on its image.
 #
 # Slots, keyed on mise tasks the way ci.yml describes:
@@ -37,6 +37,7 @@ env:
   # See ci.yml: debug info overflows the hosted runner's disk.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   pr-tier:
@@ -44,43 +45,27 @@ jobs:
     with:
       full: true
 
-  # `mise run features:check`. The PR tier's single `--all-features` pass
-  # proves the union compiles; it says nothing about the combinations in
-  # between, which is where an unguarded `cfg` or a feature-gated import
-  # actually breaks.
-  features:
+  # vibe-check's checks (vibe-check.toml) too slow for every pull request:
+  #
+  #   rust.powerset    `mise run features:check`. The PR tier's single
+  #                    `--all-features` pass proves the union compiles; it
+  #                    says nothing about the combinations in between, which
+  #                    is where an unguarded `cfg` or a feature-gated import
+  #                    actually breaks.
+  #   rust.coverage    `mise run coverage`, with an lcov report kept as an
+  #                    artifact. Coverage is reported, not gated: the tier
+  #                    fails on a failing test, never on a percentage.
+  #   rust.deny        `mise run deny` (deny.toml): licenses, bans, sources,
+  #   rust.advisories  and advisories, whose verdict changes with no change
+  #                    here.
+  vibe-check:
     runs-on: ubuntu-latest
     steps:
+      # vibe-check computes the merge base itself, so it needs the history.
       - uses: actions/checkout@v4
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - name: Install toolchain
-        run: rustup toolchain install
-      - name: Install nasm (openh264 source build)
-        run: sudo apt-get update && sudo apt-get install -y nasm
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-hack
-      # The combinations with `embed-ui` embed the web app's build.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: falcon-server/ui/package-lock.json
-      - name: build the web app
-        working-directory: falcon-server/ui
-        run: npm ci && npm run build
-      - name: every reachable feature combination
-        run: cargo hack check --workspace --feature-powerset --no-dev-deps
-
-  # `mise run coverage`, plus an lcov report kept as an artifact. Coverage
-  # is reported, not gated: the tier fails on a failing test, never on a
-  # percentage.
-  coverage:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+          fetch-depth: 0
+          persist-credentials: false
       - name: Free runner disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - name: Install toolchain
@@ -89,18 +74,27 @@ jobs:
           rustup component add llvm-tools-preview
       - name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      # The combinations with `embed-ui` embed the web app's build.
+      - uses: actions/setup-node@v4
         with:
-          tool: cargo-llvm-cov,cargo-nextest
-      - name: coverage
-        run: cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
-        env:
-          CARGO_INCREMENTAL: "0"
-      - uses: actions/upload-artifact@v4
+          node-version: 22
+          cache: npm
+          cache-dependency-path: falcon-server/ui/package-lock.json
+      - name: build the web app
+        working-directory: falcon-server/ui
+        run: npm ci && npm run build && rm -rf node_modules
+      # --no-cache, as in ci.yml; a cached rust.coverage writes no report.
+      - uses: getkono/vibe-check@e64013b0fd94cd5e3edbad9531cf13f2111bbc0f # v0.2.0
+        id: vibe-check
+        with:
+          args: --no-cache --check rust.powerset --check rust.coverage --check rust.deny --check rust.advisories
+      # Also after another check failed, as when coverage was a job of its own.
+      # A run that passed and names no report fails here.
+      - if: always() && (steps.vibe-check.outcome == 'success' || steps.vibe-check.outputs.coverage-lcov != '')
+        uses: actions/upload-artifact@v4
         with:
           name: coverage-lcov
-          path: lcov.info
+          path: ${{ steps.vibe-check.outputs.coverage-lcov }}
           if-no-files-found: error
 
   # Container image (deploy/Dockerfile). Image-only regressions -- a missing
@@ -256,26 +250,9 @@ jobs:
           FALCON_E2E_IMAGE: falcon:e2e
         run: mise run "$TASK"
 
-  # `mise run deny` (deny.toml): advisories, licenses, bans and sources.
-  # Only cargo-deny is installed; cargo itself comes from rustup, which
-  # `cargo metadata` needs.
-  deny:
-    runs-on: ubuntu-latest
-    env:
-      MISE_TASK_RUN_AUTO_INSTALL: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain
-        run: rustup toolchain install
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: aqua:EmbarkStudios/cargo-deny
-      - name: deny
-        run: mise run deny
-
   # The tier's one required check, as in ci.yml.
   master-tier:
-    needs: [pr-tier, features, coverage, container, helm, e2e-kind, deny]
+    needs: [pr-tier, vibe-check, container, helm, e2e-kind]
     if: always()
     runs-on: ubuntu-latest
     steps:

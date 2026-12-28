@@ -1,56 +1,57 @@
-# vibe-check configuration (side-by-side trial; see
-# .github/workflows/vibe-check-trial.yml). Every key is documented by
-# `vibe-check schema`. Each choice mirrors what ci.yml / master.yml already
-# check; nothing here is stricter than the existing gates on purpose.
+# The gates CI runs through vibe-check (adr/0102). Every key is documented by
+# `vibe-check schema`. .github/ci/changes.sh names the checks the PR tier
+# (ci.yml) runs for a change, and master.yml the ones only the master tier
+# runs; `mise run ci:test` fails on a check here that neither names.
 version = 1
 
-# Checks see a fixed allowlist of the job's variables. These two keep debug
-# info off the hosted runner's disk; the workflow sets them.
+# Checks see a fixed allowlist of the job's variables. These keep debug
+# info and incremental state off the hosted runner's disk; the workflows set
+# them.
 [env]
-pass = ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"]
+pass = ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "CARGO_INCREMENTAL"]
 
 [rust]
 fmt = true
-# Mirrored as `repo.command.clippy` below: rust.clippy always passes
+# `repo.command.clippy` below: rust.clippy always passes
 # `-D warnings`, which this workspace fails on purpose (root Cargo.toml
 # [workspace.lints]). A baseline cannot absorb that: cargo stops at the
 # first failing crates, so which findings each run reports is a race.
 clippy = false
-# ci.yml: `cargo nextest run --workspace`.
+# `mise run test`, and the doctests (`mise run test:doc`).
 test = "nextest"
-# ci.yml runs clippy, tests and docs at the default feature set.
+# Tests, docs and coverage run at the default feature set.
 features = "default"
-# ci.yml: `cargo doc --workspace --no-deps` with RUSTDOCFLAGS=-D warnings.
+# `mise run docs:check`.
 docs = true
-# master.yml `deny` job: `cargo deny --locked check` (deny.toml).
+# `mise run deny` (deny.toml), on the master tier.
 deny = true
 advisories = true
-# CI has no MSRV job: rust-version is only a floor (adr/0056).
+# No MSRV check: rust-version is only a floor (adr/0056).
 msrv = false
 semver = false
-# master.yml `features` job: `cargo hack check --feature-powerset --no-dev-deps`.
+# `mise run features:check`, on the master tier.
 powerset = true
-# master.yml `coverage` job: `cargo llvm-cov nextest --workspace`, written to
-# target/lcov.info. That job sets no minimum percentage, so neither does 0.
+# `mise run coverage`, on the master tier, written to target/lcov.info.
+# Coverage is reported, not gated, so no percentage fails it.
 coverage = 0
 unused-deps = false
 
 [js]
 # CI does not run biome (only the hk hooks do, with style flags on the
-# command line and no biome.json), so it is not mirrored here.
+# command line and no biome.json), so it is not run here.
 check = "none"
-# The ui job type-checks with svelte-check, not tsc: see
+# The web app type-checks with svelte-check, not tsc: see
 # `repo.freshness.ui-check` below.
 typecheck = "none"
-# ui job: `npm test`; docs-site job: `bun run test` (both vitest run).
+# `mise run ui:test` and `mise run site:test`.
 test = "script"
 
-# Locked by package-lock.json; CI runs `npm ci`.
+# Locked by package-lock.json: `npm ci`.
 [[js.scope]]
 path = "falcon-server/ui"
 package-manager = "npm"
 
-# Locked by bun.lock; CI runs `bun install --frozen-lockfile`.
+# Locked by bun.lock: `bun install --frozen-lockfile`.
 [[js.scope]]
 path = "falcon-docs"
 package-manager = "bun"
@@ -69,22 +70,22 @@ toml = "none"
 typos = false
 deps = "none"
 
-# The next three generate nothing committed. They are here, not under
-# `repo.command`, because the first two reinstall node_modules and the third
+# These generate nothing committed, save the last. They are here, not under
+# `repo.command`, because three of them reinstall node_modules and `ui-dist`
 # reads it: a freshness command runs alone, while a `repo.command` would race
 # js.install and js.test over the same directory.
 
-# ui job: svelte-check.
+# svelte-check.
 [[repo.freshness]]
 name = "ui-check"
 command = ["mise", "run", "ui:check"]
 
-# docs-site job: the site builds with no dead link or unrenderable diagram.
+# The site builds with no dead link or unrenderable diagram.
 [[repo.freshness]]
 name = "site-build"
 command = ["mise", "run", "site:build"]
 
-# ui job: the web app's production build succeeds. Its output, `dist/`, is not
+# The web app's production build succeeds. Its output, `dist/`, is not
 # committed (adr/0022), so no diff is expected of it. Freshness commands run
 # last, so the bundle that the `embed-ui` builds in `rust.powerset` and
 # `repo.command.all-features` need comes from a workflow step that builds the
@@ -93,30 +94,39 @@ command = ["mise", "run", "site:build"]
 name = "ui-dist"
 command = ["npm", "--prefix", "falcon-server/ui", "run", "build"]
 
-# ui job: the committed API types must match openapi-typescript's output.
+# The committed API types must match openapi-typescript's output (adr/0002).
+# The task, not the generator alone: it also refuses a file that is generated
+# but not committed, which `git diff` does not see.
 [[repo.freshness]]
 name = "ui-api-types"
-command = ["npm", "--prefix", "falcon-server/ui", "run", "gen:api"]
+command = ["mise", "run", "ui:gen-api:check"]
 
-# ci.yml `openapi` slot: falcon-api/openapi.json must match the router.
-[[repo.freshness]]
+# falcon-api/openapi.json must match the router.
+[[repo.command]]
 name = "openapi"
-command = ["cargo", "run", "--quiet", "-p", "falcon-api", "--example", "openapi"]
+command = ["mise", "run", "openapi:check"]
+group = "cargo"
 
-# ci.yml `check` job: clippy, failing only on deny-level lints.
+# Clippy, failing only on deny-level lints.
 [[repo.command]]
 name = "clippy"
 command = ["cargo", "clippy", "--workspace", "--all-targets"]
 group = "cargo"
 
-# ci.yml `check` job: every feature compiles together.
+# Every feature compiles together.
 [[repo.command]]
 name = "all-features"
 command = ["cargo", "check", "--workspace", "--all-features"]
 group = "cargo"
 
-# ci.yml `adr`, `commits` and `ci` jobs, by the tasks those jobs run. The
-# workflow installs the tools the tasks need.
+# What falcon-server serves with the web app embedded.
+[[repo.command]]
+name = "test-embed-ui"
+command = ["mise", "run", "test:embed-ui"]
+group = "cargo"
+
+# Decision records, the commit rule, CI itself and the issue forms, by their
+# tasks. The workflow installs the tools the tasks need.
 [[repo.command]]
 name = "adr-check"
 command = ["mise", "run", "adr:check"]
@@ -136,3 +146,8 @@ command = ["mise", "run", "ci:test"]
 [[repo.command]]
 name = "templates-check"
 command = ["mise", "run", "templates:check"]
+
+# The master tier fails on any advisory deny.toml does not ignore by id,
+# whether or not the merge base has it too: on master they are the same commit.
+[baseline]
+"rust.advisories" = false

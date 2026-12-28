@@ -1,0 +1,59 @@
+amends "Adr.pkl"
+
+id = 102
+title = "CI gates run through vibe-check"
+status = "accepted"
+date = "2026-12-28"
+context {
+  "The tiers of ADR 0026 spelled each gate out in workflow YAML, a second copy of what mise.toml defines, runnable only on GitHub."
+  "vibe-check reads its checks from vibe-check.toml, runs the same ones locally and in CI, and prints one report; a side-by-side trial of it passed on Falcon's pull requests and master."
+  "Running every check on every pull request is slow; running too few lets master break. Master is never considered stable; release pull requests formalise the checks."
+  "vibe-check has no check for some gates: the PR title, container images, Helm, kind, releases and the nightly benchmarks."
+}
+decision {
+  "vibe-check runs the gates vibe-check.toml configures; every other gate stays a plain job. The workflows pin its action by commit, at the release mise.toml pins."
+  "PR tier (ci.yml, pr-title.yml): fmt, clippy, the feature union, nextest and doctests, rustdoc, ADR, commit-rule and CI checks, commit messages, UI check, test and screens, docs-site build, OpenAPI drift and PR-title lint."
+  "Master tier (master.yml) runs the PR tier in full and adds the feature powerset, coverage and cargo-deny through vibe-check, the container build and smoke test, and Helm lint with a kind e2e."
+  "Release-PR tier (release-pr.yml) runs the master tier and adds amd64 and arm64 image builds, the CPU-budget benchmark gate and the full e2e against mediamtx; nightly.yml runs the benchmarks."
+  "Tiers nest as reusable workflows, and each ends in one aggregate job (pr-tier, master-tier, release-pr-tier) that is the check to require."
+  "On a pull request, .github/ci/changes.sh names the checks a change can reach, and vibe-check runs those; an unclassified path runs the Rust gates. `mise run ci:test` tests it, and fails on a configured check no tier names."
+  "A release PR is a pull request from a `release-plz-*` branch of this repository; ci.yml's direct run on one skips its gate groups, so no gate group runs twice."
+  "vibe-check keeps no results between runs (`--no-cache`): every gate a tier names runs. It caches only what a build or an install left behind."
+  "Every advisory blocks the master tier, on the merge base or not. deny.toml is cargo-deny's policy, and an advisory is accepted only there, by id."
+  "A plain gate whose subject has not landed is a slot keyed on a mise task: it runs the task once mise.toml defines it, with only the tools the task names, and passes with a notice until then."
+}
+consequences {
+  "A developer runs one CI check as CI does: `vibe-check --check rust.fmt`."
+  "One runner runs the PR tier's checks, the cargo ones in turn, so a pull request that reaches every group waits longer than when each group had its own."
+  "vibe-check's action caches about 4.5 GB, `target` included, for each selection of checks and set of lockfiles, whatever the selection builds; GitHub keeps 10 GB for a repository."
+  "A pull request saves its own copy, which no other can use, unless master has one for the same selection and lockfiles. Master runs every group, so a Rust-only or docs-only pull request saves one."
+  "Master's two vibe-check jobs take about 9 GB, so one such pull request overruns the 10 GB. GitHub then evicts the entries used longest ago, master's included, and a run that needed one is cold: slower, with the same verdict."
+  "Adding a check takes an entry in vibe-check.toml and its id in changes.sh or master.yml."
+  "vibe-check is before 1.0 and its configuration may change between minor releases; an upgrade is a change to review here."
+  "A pushed commit whose message breaks the rule fails the PR tier, where before only the pre-push hook refused it."
+  "A regression only the master tier catches lands before it is found, and a new RustSEC advisory turns that tier red with no change to the repository."
+}
+alternatives {
+  new {
+    option = "Keep each gate in workflow YAML"
+    rejectedBecause =
+      "Two copies of every gate drift, and a failure in CI has no single local command that repeats it."
+  }
+  new {
+    option = "Wait until vibe-check has a check for every gate"
+    rejectedBecause = "The gates it lacks run as plain jobs beside it and lose nothing by it."
+  }
+  new {
+    option = "Run every configured check on every pull request"
+    rejectedBecause =
+      "The powerset and coverage about double the wait, and ADR 0026 rejected it for that reason."
+  }
+  new {
+    option = "One vibe-check job for each gate group"
+    rejectedBecause =
+      "Each job saves its own copy of the build cache, so one run of a tier would overrun the 10 GB GitHub keeps."
+  }
+}
+supersedes = 26
+issues { 118 }
+tags { "ci" }

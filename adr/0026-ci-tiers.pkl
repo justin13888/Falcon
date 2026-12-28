@@ -2,8 +2,8 @@ amends "Adr.pkl"
 
 id = 26
 title = "Tiered CI: PR, master, release PR and nightly"
-status = "accepted"
-date = "2026-11-21"
+status = "superseded"
+date = "2026-12-28"
 context {
   "Running every check on every pull request is slow; running too few lets master break."
   "Master is never considered stable; release pull requests formalise the checks."
@@ -44,5 +44,6 @@ alternatives {
       "Each landing issue would then also have to edit the tier, and the tier would silently lack the gate if it forgot."
   }
 }
+supersededBy = 102
 issues { 23; 25 }
 tags { "ci" }
