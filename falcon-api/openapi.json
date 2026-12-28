@@ -36990,7 +36990,7 @@
           "read_timeout_seconds": {
             "type": "number",
             "format": "double",
-            "description": "Silence after which a session is torn down. Positive."
+            "description": "Time without video after which a session is torn down. Positive."
           },
           "max_consecutive_invalid_frames": {
             "type": "integer",
