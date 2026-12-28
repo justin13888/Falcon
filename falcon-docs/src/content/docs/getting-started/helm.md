@@ -78,6 +78,9 @@ to enforce NetworkPolicy, or none of this has any effect.
 
 ## High availability
 
+**Experimental**: tested in CI, but not proven over time. A stable release
+covers one replica.
+
 `values-ha.yaml` runs two replicas, which share the cameras
 ([how](../concepts/high-availability.md)). It needs PostgreSQL that is itself
 highly available, and S3-compatible storage.
