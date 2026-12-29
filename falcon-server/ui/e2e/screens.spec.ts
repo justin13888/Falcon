@@ -110,6 +110,9 @@ test("live: every camera on its substream, the chosen one on its main stream", a
 test("live: a camera's state and detections follow the event stream", async ({ page, api }) => {
   await page.goto("/ui");
   await expect.poll(() => api.listening).toBe(true);
+  // An event ahead of the camera list has no row to change: the app reads the
+  // list again, and the fake's still says what it did.
+  await expect(page.getByText("connection refused")).toBeVisible();
   const at = new Date().toISOString();
   api.emit({ kind: "camera_state", camera_id: YARD, state: "healthy", at });
   await expect(page.getByText("connection refused")).toBeHidden();
