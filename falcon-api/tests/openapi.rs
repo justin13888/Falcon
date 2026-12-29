@@ -23,9 +23,15 @@ fn the_description_is_openapi_3_2_at_the_contract_version() {
     assert_eq!(doc["openapi"], "3.2.0");
     assert_eq!(doc["info"]["version"], falcon_api::API_VERSION);
     assert_eq!(doc["info"]["license"]["identifier"], "AGPL-3.0-only");
-    // Every operation is behind a credential but the source offer and the
-    // two that issue one: sign-in and first-run setup.
-    let open = ["/version", "/api/auth/login", "/api/setup"];
+    // Every operation is behind a credential but the source offer and
+    // those that issue one: sign-in and first-run setup.
+    let open = [
+        "/version",
+        "/api/auth/login",
+        "/api/auth/oidc/login",
+        "/api/auth/oidc/callback",
+        "/api/setup",
+    ];
     for (path, item) in doc["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             let secured = op

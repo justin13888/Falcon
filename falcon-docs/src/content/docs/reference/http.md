@@ -15,7 +15,8 @@ What holds for every operation. The operations themselves are in the
 | Session cookie, in browsers | the cookie, and `X-Falcon-CSRF` on anything but reads |
 | Stream token, for `/streams/` | in the URL the API gives you |
 
-`POST /api/auth/login` answers a session. Each operation needs one of the scopes
+`POST /api/auth/login` answers a session. A browser gets one through OIDC at
+`GET /api/auth/oidc/login`. Each operation needs one of the scopes
 `view`, `operate` and `admin`; a camera you may not see is a 404.
 
 ## Errors

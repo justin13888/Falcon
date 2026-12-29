@@ -239,8 +239,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         ));
     let mut router: Router = health.merge(hls);
     // Ops UI mounted only when enabled — absent routes 404. The auth section
-    // feeds the shell's static PKCE configuration and the issuer entries of
-    // the UI's Content-Security-Policy.
+    // tells the shell which ways to sign in there are.
     if config.server.enable_ui {
         router = router.merge(crate::ui::ui_router(&config.auth));
     }

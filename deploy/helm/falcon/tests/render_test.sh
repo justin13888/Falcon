@@ -102,6 +102,18 @@ else
   fail "apart: both made claims outlive the release"
 fi
 
+# --- OIDC client ---------------------------------------------------------------
+refuse "oidc: no client credential by default" "OIDC_CLIENT" "$single"
+oidckey="$(render "${key[@]}" --set oidc.clientKey.existingSecret=my-oidc)"
+expect "oidc: the key from its Secret" "name: my-oidc" "$oidckey"
+expect "oidc: Falcon reads the key there" "name: FALCON_AUTH__CLIENT_KEY__VAR" "$oidckey"
+refuse "oidc: no secret beside a key" "CLIENT_SECRET" "$oidckey"
+oidcsecret="$(render "${key[@]}" --set oidc.clientSecret.existingSecret=my-oidc)"
+expect "oidc: Falcon reads the secret there" "name: FALCON_AUTH__CLIENT_SECRET__VAR" "$oidcsecret"
+refuse "oidc: no key beside a secret" "CLIENT_KEY" "$oidcsecret"
+rejects "oidc: a key and a secret" "are alternatives" "${key[@]}" \
+  --set oidc.clientKey.existingSecret=a --set oidc.clientSecret.existingSecret=b
+
 # --- HA -----------------------------------------------------------------------
 haout="$(render "${ha[@]}")"
 expect "ha: two replicas" "replicas: 2" "$haout"

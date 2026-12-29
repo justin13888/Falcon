@@ -1,4 +1,4 @@
-//! JWT / JWKS fixtures for OIDC verifier tests: a fixed RSA test keypair, the
+//! JWT / JWKS fixtures for OIDC verifier tests: fixed test keypairs, the
 //! matching JWKS document, a signed-token builder, and a `wiremock`-backed
 //! issuer that serves OIDC discovery + JWKS. These let `OidcVerifier` tests
 //! (discovery, JWKS caching, kid/aud/iss/exp rejection) run against a localhost
@@ -68,9 +68,20 @@ pub const EC_Y: &str = "TqpXBPaQhRP6JPdMzBRCHMjWn7Oan7wo2kPqT1_omvA";
 /// The `kid` published for the EC key and stamped into ES256-signed tokens.
 pub const EC_KID: &str = "falcon-test-ec-1";
 
-/// The JWKS document (`{ "keys": [ … ] }`) publishing both fixture public keys:
-/// the RSA-2048 signing key ([`KID`]) and the EC P-256 key ([`EC_KID`]). A
-/// single issuer therefore serves keys for both RS256 and ES256 tokens.
+/// PKCS#8 PEM of the fixture Ed25519 private key, the one of RFC 8037,
+/// appendix A, as `openssl genpkey` writes such a key.
+pub const ED_PRIVATE_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
+-----END PRIVATE KEY-----";
+/// The public half of the fixture Ed25519 key, base64url.
+pub const ED_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+/// The `kid` published for it and stamped into `EdDSA`-signed tokens.
+pub const ED_KID: &str = "falcon-test-ed-1";
+
+/// The JWKS document (`{ "keys": [ … ] }`) publishing the fixture public keys:
+/// the RSA-2048 signing key ([`KID`]), the EC P-256 key ([`EC_KID`]) and the
+/// Ed25519 key ([`ED_KID`]).
 #[must_use]
 pub fn jwks() -> Value {
     json!({
@@ -91,6 +102,14 @@ pub fn jwks() -> Value {
                 "crv": EC_CRV,
                 "x": EC_X,
                 "y": EC_Y,
+            },
+            {
+                "kty": "OKP",
+                "use": "sig",
+                "alg": "EdDSA",
+                "kid": ED_KID,
+                "crv": "Ed25519",
+                "x": ED_X,
             }
         ]
     })
@@ -128,6 +147,7 @@ pub struct TokenBuilder {
     exp: i64,
     kid: Option<String>,
     algorithm: Algorithm,
+    others: serde_json::Map<String, Value>,
 }
 
 impl TokenBuilder {
@@ -146,6 +166,7 @@ impl TokenBuilder {
             exp: now + 3600,
             kid: Some(KID.to_string()),
             algorithm: Algorithm::RS256,
+            others: serde_json::Map::new(),
         }
     }
 
@@ -215,6 +236,22 @@ impl TokenBuilder {
         self
     }
 
+    /// Sign with the fixture Ed25519 key, under [`ED_KID`].
+    #[must_use]
+    pub fn eddsa(mut self) -> Self {
+        self.algorithm = Algorithm::EdDSA;
+        self.kid = Some(ED_KID.to_string());
+        self
+    }
+
+    /// Set any claim, in place of the builder's own of that name; `null`
+    /// leaves it out.
+    #[must_use]
+    pub fn claim(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.others.insert(name.to_owned(), value.into());
+        self
+    }
+
     /// Sign and return the compact JWT string.
     ///
     /// # Panics
@@ -232,6 +269,13 @@ impl TokenBuilder {
             email: self.email.clone(),
             name: self.name.clone(),
         };
+        let mut claims = serde_json::to_value(claims).expect("claims are JSON");
+        for (name, value) in &self.others {
+            claims[name] = value.clone();
+        }
+        if let Value::Object(claims) = &mut claims {
+            claims.retain(|_, value| !value.is_null());
+        }
         let mut header = Header::new(self.algorithm);
         header.kid = self.kid.clone();
         let key = match self.algorithm {
@@ -239,6 +283,8 @@ impl TokenBuilder {
                 EncodingKey::from_ec_pem(EC_PRIVATE_KEY_PEM.as_bytes())
                     .expect("fixture EC private key must parse")
             }
+            Algorithm::EdDSA => EncodingKey::from_ed_pem(ED_PRIVATE_KEY_PEM.as_bytes())
+                .expect("fixture Ed25519 private key must parse"),
             _ => EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY_PEM.as_bytes())
                 .expect("fixture RSA private key must parse"),
         };
@@ -369,15 +415,17 @@ mod tests {
     }
 
     #[test]
-    fn jwks_document_publishes_the_rsa_and_ec_sig_keys() {
+    fn jwks_document_publishes_every_sig_key() {
         let doc = jwks();
         let keys = doc["keys"].as_array().unwrap();
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.len(), 3);
         assert_eq!(keys[0]["kty"], "RSA");
         assert_eq!(keys[0]["kid"], KID);
         assert_eq!(keys[1]["kty"], "EC");
         assert_eq!(keys[1]["kid"], EC_KID);
         assert_eq!(keys[1]["crv"], EC_CRV);
+        assert_eq!(keys[2]["kty"], "OKP");
+        assert_eq!(keys[2]["kid"], ED_KID);
     }
 
     #[test]

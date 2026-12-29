@@ -41,7 +41,7 @@ mod storage;
 mod zones;
 
 pub use audio::AudioConfig;
-pub use auth::AuthConfig;
+pub use auth::{AuthConfig, SecretSource};
 pub(crate) use camera::default_segment_duration_seconds;
 pub use camera::{CameraConfig, CameraPassword, MotionSource, RtspTransport};
 use camera::{
@@ -138,9 +138,8 @@ impl FalconConfig {
         cfg.storage.encryption.check()?;
         cfg.check_spool_dir()?;
         cfg.check_replicas()?;
-        // Load-time auth rule: OIDC is optional (adr/0005), but half of it is
-        // a typo, not a choice — an issuer without an audience would verify
-        // tokens minted for any client. Fail here naming both keys.
+        // OIDC is optional (adr/0005), but half of it is a typo, not a
+        // choice: fail here naming the keys.
         if let Some(message) = cfg.auth.load_time_violation() {
             let mut wrapped = ValidationErrors::new();
             wrapped.add(

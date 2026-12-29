@@ -6,8 +6,7 @@
 #   - mediamtx: an RTSP server you can point a real camera at (or stream
 #     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
 #     -f rtsp rtsp://localhost:8554/cam`)
-#   - dex: OIDC provider (Falcon only verifies tokens; obtain them from dex
-#     out-of-band via the device flow — see dex.yaml)
+#   - dex: the OIDC provider Falcon signs people in at (see dex.yaml)
 #   - prometheus: scrapes falcon's /metrics
 #   - otel-collector: receives OTLP traces from falcon and forwards them
 
@@ -29,10 +28,12 @@ services:
       # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
       FALCON_CONFIG: "/etc/falcon/config.toml"
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
-      # The example config's auth placeholders are overridden to the bundled
-      # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
+      # Sign in at the bundled dex (see dex.yaml).
       FALCON_AUTH__ISSUER: "http://dex:5556/dex"
-      FALCON_AUTH__AUDIENCE: "falcon-web"
+      FALCON_AUTH__CLIENT_ID: "falcon"
+      FALCON_AUTH__CLIENT_SECRET__SOURCE: "env"
+      FALCON_AUTH__CLIENT_SECRET__VAR: "OIDC_CLIENT_SECRET"
+      OIDC_CLIENT_SECRET: "dev-only-secret"
       # Whichever configuration file is mounted. `ports:` decides who can
       # connect.
       FALCON_SERVER__BIND: "0.0.0.0:3000"
@@ -46,8 +47,6 @@ services:
       - mediamtx
       - otel-collector
       - dex
-    # OIDC discovery runs eagerly at boot; if dex isn't listening yet the
-    # first boot fails and compose retries until it is.
     restart: unless-stopped
     # Repeats the image HEALTHCHECK so compose overrides can't drop it.
     # Probes /livez, never /readyz: readiness takes a replica out of

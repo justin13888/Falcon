@@ -54,6 +54,8 @@ pub struct Options {
     pub key_vault: Option<Arc<dyn falcon_storage::KeyVault>>,
     /// The OIDC verifier; `None` is a local-accounts-only deployment.
     pub oidc: Option<Arc<dyn TokenVerifier>>,
+    /// The client people sign in through at the issuer, if any.
+    pub sign_in: Option<falcon_api::OidcSignIn>,
     pub settings: AuthSettings,
     /// Seed [`ADMIN`], [`OPERATOR`] and [`VIEWER`]; `false` leaves the
     /// database without accounts, for first-run setup.
@@ -116,6 +118,7 @@ impl Default for Options {
             master_key: Some([7; 32]),
             key_vault: None,
             oidc: None,
+            sign_in: None,
             settings: AuthSettings::default(),
             seed: true,
             exports: Arc::default(),
@@ -149,7 +152,12 @@ impl Harness {
 
     pub async fn with(options: Options) -> Self {
         let infra = TestInfra::new().await.unwrap();
-        let auth = Authn::new(infra.repos.clone(), options.settings, options.oidc);
+        let auth = Authn::new(
+            infra.repos.clone(),
+            options.settings,
+            options.oidc,
+            options.sign_in,
+        );
         let credentials = match options.key_vault {
             Some(vault) => {
                 falcon_storage::CredentialSealer::new(Arc::new(falcon_storage::Envelope::new(

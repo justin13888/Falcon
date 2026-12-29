@@ -1,4 +1,4 @@
-//! Login rate limiting (adr/0039): failed sign-ins are counted per username
+//! Login rate limiting (adr/0103): failed sign-ins are counted per username
 //! and per client address over a sliding window, and a key that reaches the
 //! limit is refused before its password is checked until its oldest
 //! counted failure leaves the window. A guess is counted when it is
@@ -21,9 +21,9 @@ pub enum LimitKey {
     User(String),
     /// The client address the host resolved.
     Client(IpAddr),
-    /// First-run setup from a client whose address is unknown; setup has no
-    /// username, and a known address is counted as [`Self::Client`].
-    Setup,
+    /// Every client whose address is unknown, where there is no username to
+    /// count: at first-run setup, and as sign-ins at the OIDC issuer begin.
+    Unknown,
 }
 
 /// A guess [`LoginLimiter::begin`] admitted and counted.

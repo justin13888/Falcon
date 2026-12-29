@@ -109,16 +109,18 @@ Every value is described in the chart's `values.yaml`.
 | `publicOrigin` | the address users open, such as `https://falcon.example.com` |
 | `trustedProxies` | CIDRs your ingress controller connects from; without them logs name the controller as every client |
 | `ingress`, `httpRoute` | one of the two; [buffering and timeouts](../operations/reverse-proxy.md) are your controller's annotations |
+| `oidc.clientKey`, `oidc.clientSecret` | the Secret with the key or secret of the [OIDC client](../operations/accounts.md#oidc); the rest of `[auth]` is in `config` |
 | `extraVolumes`, `extraVolumeMounts` | a volume at `/app/models` for more [models](../reference/models.md#in-a-container). **It hides the object detector in the image**: fetch that one into it too |
 
 The chart sets `server.bind`, `server.ops_bind`, `server.public_origin`,
 `server.trusted_proxies`, `cluster.replicas`, `cluster.advertise_host`,
 `database.url` (from its Secret, or for a database volume),
-`storage.spool_dir` (for a spool volume) and the master key as `FALCON_*` variables,
+`storage.spool_dir` (for a spool volume), `auth.client_key` or
+`auth.client_secret` (from its Secret) and the master key as `FALCON_*` variables,
 which override the file.
 
 It refuses to render more than one replica on SQLite or on a `ReadWriteOnce`
-volume, a missing master key, or both `ingress` and `httpRoute`.
+volume, a missing master key, both a client key and a client secret, or both `ingress` and `httpRoute`.
 
 Metrics and probes are on the ops port, 9464. It has no authentication, and
 nothing routes it outside the cluster; an optional `ServiceMonitor` scrapes it.

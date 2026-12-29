@@ -39,6 +39,22 @@ test("first-run setup makes the first account and signs in", async ({ page, api 
   await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
 });
 
+test("first-run setup leaves the way in through the identity provider open", async ({
+  page,
+  api,
+}) => {
+  [api.setupRequired, api.signedIn, api.oidc] = [true, false, true];
+  api.oidcFailure = "denied";
+  await page.goto("/ui");
+  const button = page.getByRole("button", { name: "Sign in with your identity provider" });
+  await button.click();
+  await expect(page.getByRole("alert")).toContainText("did not let you in");
+  await settled(page);
+  api.oidcFailure = null;
+  await button.click();
+  await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
+});
+
 test("signing in opens the page that was asked for, and signing out closes it", async ({
   page,
   api,
@@ -262,22 +278,27 @@ test("review: a picture stored after the last news of its item is still found", 
   await expect(page.getByRole("img", { name: "person at Front door" })).toBeVisible();
 });
 
-test("signed in with an identity provider, pictures and exports are fetched with its token", async ({
-  page,
-  api,
-}) => {
-  [api.oidc, api.signedIn] = [true, false];
-  await page.goto("/ui");
-  await page.getByRole("button", { name: "Sign in with your identity provider" }).click();
-  await expect(page.getByRole("heading", { name: "Live" })).toBeVisible();
-  await go(page, "Review");
-  const picture = page.getByRole("img", { name: "person at Front door" });
-  await expect(picture).toBeVisible();
-  await expect(picture).toHaveAttribute("src", /^blob:/);
-  await expect
-    .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
-    .toBeGreaterThan(0);
+test("the identity provider signs in to the page that was asked for", async ({ page, api }) => {
+  [api.oidc, api.localAccounts, api.signedIn] = [true, false, false];
+  api.oidcFailure = "issuer_unavailable";
+  await page.goto("/ui/exports");
+  await settled(page);
+  await expect(page.getByLabel("Password")).toBeHidden();
+  const button = page.getByRole("button", { name: "Sign in with your identity provider" });
+  await button.click();
+  await expect(page.getByRole("alert")).toContainText("cannot be reached");
+  await settled(page);
+  expect(new URL(page.url()).search).toBe("");
 
+  api.oidcFailure = null;
+  await page.goto("/ui/exports");
+  await button.click();
+  await expect(page.getByRole("heading", { name: "Exports" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Exports" })).toBeVisible();
+});
+
+test("exports: the file and its signed manifest are downloaded", async ({ page, api }) => {
   api.exports = [
     {
       id: "e",
@@ -291,13 +312,12 @@ test("signed in with an identity provider, pictures and exports are fetched with
       manifest_url: "/api/exports/e/manifest",
     },
   ];
-  await go(page, "Exports");
+  await page.goto("/ui/exports");
   const download = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download" }).click();
   const file = await download;
   expect(file.suggestedFilename()).toMatch(/^Front door .*\.mp4$/);
   expect(await readFile(await file.path(), "utf8")).toBe("mp4");
-  expect(api.last("GET", "/api/exports/e/download")?.authorization).toMatch(/^Bearer /);
   const signed = page.waitForEvent("download");
   await page.getByRole("link", { name: "Manifest" }).click();
   expect((await signed).suggestedFilename()).toMatch(/^Front door .*\.mp4\.manifest\.json$/);

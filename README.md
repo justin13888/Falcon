@@ -56,7 +56,7 @@ docker compose -f deploy/dev/compose.yaml up --build
 
 Then:
 
-- Web UI (the embedded first-party frontend, OIDC PKCE login against the
+- Web UI (the embedded first-party frontend, OIDC sign-in at the
   bundled dex): `http://localhost:3000/ui`
 - Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0076)
 - Metrics, on the ops listener only: `curl localhost:9464/metrics`

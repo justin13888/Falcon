@@ -38,7 +38,7 @@ async fn with_lasting(infra: &TestInfra, test: impl AsyncFnOnce(&Lasting<'_>)) {
     let hls_registry = HlsRegistry::new(0);
     let camera_stats = CameraStats::new();
     let storage_writes = Arc::new(HealthSignal::new("storage:writes", infra.bus.clone()));
-    let authn = wire_api::authenticator(&config.auth, &config.server, &sealer, infra.repos.clone())
+    let (authn, _) = wire_api::authenticator(&config, &sealer, infra.repos.clone(), &shutdown)
         .await
         .unwrap();
     let (journal_feed, journal) =

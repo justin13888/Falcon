@@ -228,8 +228,8 @@ pub(crate) async fn run_server(
              Refusing to start without auth."
         );
     }
-    let authn =
-        wire_api::authenticator(&config.auth, &config.server, &sealer, repos.clone()).await?;
+    let (authn, discovery_handle) =
+        wire_api::authenticator(&config, &sealer, repos.clone(), &shutdown).await?;
     wire_api::announce_setup(&authn).await;
 
     let (reloads, mut reload_rx) = tokio::sync::mpsc::channel::<generation::Reload>(1);
@@ -370,6 +370,7 @@ pub(crate) async fn run_server(
     handles.push(health_handle);
     handles.push(journal_handle);
     handles.extend(export_handles);
+    handles.extend(discovery_handle);
     handles.extend(alert_handles);
     let pending = drain_until(handles, deadline).await;
     if pending > 0 {

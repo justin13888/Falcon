@@ -11,17 +11,14 @@
 //! Three properties are pinned here:
 //!
 //! - **SPA fallback**: any unmatched `GET /ui/*` returns the app shell with
-//!   `200`, which is what lets client-side routes — critically
-//!   `/ui/auth/callback`, the PKCE redirect target — resolve on a hard
-//!   reload. No axum handler parses an authorization code; Falcon stays a
-//!   pure resource server.
+//!   `200`, which is what lets client-side routes resolve on a hard reload.
 //! - **Static frontend configuration**: the shell's `falcon-config` meta
 //!   placeholder is substituted once at router construction with HTML-escaped
-//!   JSON (`authEnabled`, `issuer`, `audience`, `clientId`) — the three
-//!   pieces the browser PKCE flow needs, none of them secret.
+//!   JSON: which ways to sign in there are (`authEnabled`, `localAccounts`,
+//!   `oidc`) and what build this is, none of it secret.
 //! - **Content-Security-Policy**: self-only plus exactly what the app needs —
-//!   `blob:` workers, media and images, and the configured OIDC issuer for
-//!   the token exchange and the silent-renew iframe.
+//!   `blob:` workers, media and images. The app talks to no other host: the
+//!   server is the client of an OIDC issuer (adr/0103).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -114,7 +111,6 @@ const CONFIG_PLACEHOLDER: &str = "__FALCON_UI_CONFIG__";
 /// the process lifetime).
 struct Shell {
     html: String,
-    csp: String,
     file: fn(&str) -> Option<&'static [u8]>,
 }
 
@@ -127,7 +123,6 @@ pub(crate) fn ui_router(auth: &AuthConfig) -> Router {
 fn router(bundle: &Bundle, auth: &AuthConfig) -> Router {
     let shell = Arc::new(Shell {
         html: render_shell(&bundle.shell, auth),
-        csp: content_security_policy(auth),
         file: bundle.file,
     });
     let root_shell = shell.clone();
@@ -209,7 +204,7 @@ fn shell_response(shell: &Shell) -> Response {
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
-            (header::CONTENT_SECURITY_POLICY, shell.csp.as_str()),
+            (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
         ],
         shell.html.clone(),
     )
@@ -217,7 +212,7 @@ fn shell_response(shell: &Shell) -> Response {
 }
 
 /// Substitute the `falcon-config` placeholder with HTML-escaped JSON: the
-/// static configuration the PKCE flow needs, plus the build identity behind
+/// ways to sign in, plus the build identity behind
 /// the footer's AGPL-3.0 source offer. Under dev-noauth the frontend sees
 /// `authEnabled: false` and skips login entirely.
 ///
@@ -229,9 +224,8 @@ fn render_shell(template: &str, auth: &AuthConfig) -> String {
     let build = BuildInfo::current();
     let config = serde_json::json!({
         "authEnabled": auth.enabled,
-        "issuer": auth.issuer.as_ref().map(url::Url::as_str),
-        "audience": auth.audience,
-        "clientId": auth.browser_client_id,
+        "localAccounts": auth.local_accounts,
+        "oidc": auth.enabled && auth.oidc_sign_in(),
         "version": build.version,
         "revision": build.revision,
         "license": build.license,
@@ -242,7 +236,7 @@ fn render_shell(template: &str, auth: &AuthConfig) -> String {
 
 /// Minimal HTML attribute escaping for the injected JSON. The values are
 /// operator configuration, not user input, but the shell must stay
-/// well-formed for any legal URL/audience string.
+/// well-formed for any legal string.
 fn escape_attribute(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -258,7 +252,7 @@ fn escape_attribute(value: &str) -> String {
     out
 }
 
-/// Build the UI's Content-Security-Policy.
+/// The UI's Content-Security-Policy.
 ///
 /// Baseline is self-only — no CDN, no external host, matching the vendored
 /// asset discipline. The additions, each load-bearing:
@@ -266,29 +260,12 @@ fn escape_attribute(value: &str) -> String {
 /// - `worker-src blob:` + `media-src blob:`: hls.js spawns its demuxer
 ///   worker from a blob URL and attaches MediaSource objects as blob: media
 ///   URLs.
-/// - `img-src blob:`: signed in with OIDC the app holds a bearer token, which
-///   an `<img>` cannot send, so it fetches stills itself.
-/// - the issuer origin in `connect-src` (discovery + token exchange from the
-///   browser) and `frame-src` (the `prompt=none`
-///   silent-renew iframe). Only present when auth is enabled and an issuer
-///   is configured.
-fn content_security_policy(auth: &AuthConfig) -> String {
-    let issuer_origin = auth
-        .enabled
-        .then_some(auth.issuer.as_ref())
-        .flatten()
-        .map(|u| u.origin().ascii_serialization());
-    let issuer = issuer_origin
-        .as_deref()
-        .map_or_else(String::new, |o| format!(" {o}"));
-    format!(
-        "default-src 'self'; script-src 'self'; style-src 'self'; \
-         img-src 'self' data: blob:; \
-         media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'{issuer}; \
-         frame-src 'self'{issuer}; object-src 'none'; base-uri 'self'; form-action 'self'; \
-         frame-ancestors 'self'"
-    )
-}
+/// - `img-src blob:`: a snapshot taken from the live view is shown from
+///   memory.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
+     img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; \
+     connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; \
+     form-action 'self'; frame-ancestors 'self'";
 
 /// Content type by extension for the embedded asset tree. Only extensions
 /// the Vite build can actually emit; anything unknown is served as bytes.
@@ -321,7 +298,7 @@ mod tests {
         AuthConfig {
             enabled,
             issuer: issuer.map(|u| url::Url::parse(u).unwrap()),
-            audience: enabled.then(|| "falcon".to_string()),
+            client_id: issuer.map(|_| "falcon".to_owned()),
             ..AuthConfig::default()
         }
     }
@@ -380,47 +357,34 @@ mod tests {
             "placeholder must be substituted"
         );
         assert!(body.contains("&quot;authEnabled&quot;:true"), "{body}");
-        assert!(body.contains("https://idp.example/realm"), "{body}");
-        assert!(
-            body.contains("&quot;clientId&quot;:&quot;falcon-web&quot;"),
-            "{body}"
-        );
-        // CSP: self-only baseline plus the issuer origin for token exchange
-        // and the silent-renew iframe.
+        assert!(body.contains("&quot;oidc&quot;:true"), "{body}");
+        assert!(body.contains("&quot;localAccounts&quot;:true"), "{body}");
+        // The browser never talks to the issuer itself.
+        assert!(!body.contains("idp.example"), "{body}");
         let csp = header(&headers, header::CONTENT_SECURITY_POLICY);
         assert!(csp.contains("default-src 'self'"), "{csp}");
-        assert!(
-            csp.contains("connect-src 'self' https://idp.example;"),
-            "{csp}"
-        );
-        assert!(
-            csp.contains("frame-src 'self' https://idp.example"),
-            "{csp}"
-        );
+        assert!(csp.contains("connect-src 'self';"), "{csp}");
         assert!(csp.contains("worker-src 'self' blob:"), "{csp}");
         assert!(csp.contains("media-src 'self' blob:"), "{csp}");
         assert!(!csp.contains("unsafe-inline"), "{csp}");
     }
 
     #[tokio::test]
-    async fn dev_noauth_shell_has_no_issuer_and_self_only_csp() {
+    async fn dev_noauth_shell_offers_no_sign_in() {
         let router = app_router(&auth_config(false, None));
-        let (status, headers, body) = get_response(router, "/ui").await;
+        let (status, _, body) = get_response(router, "/ui").await;
         assert_eq!(status, StatusCode::OK);
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains("&quot;authEnabled&quot;:false"), "{body}");
-        let csp = header(&headers, header::CONTENT_SECURITY_POLICY);
-        assert!(csp.contains("connect-src 'self';"), "{csp}");
-        assert!(csp.contains("frame-src 'self';"), "{csp}");
+        assert!(body.contains("&quot;oidc&quot;:false"), "{body}");
     }
 
     #[tokio::test]
     async fn spa_fallback_serves_shell_for_deep_links() {
-        // Client-side routes — critically the PKCE callback — must resolve on
-        // a hard reload.
+        // Client-side routes must resolve on a hard reload.
         for deep_link in [
             "/ui/",
-            "/ui/auth/callback?code=abc&state=xyz",
+            "/ui?sign_in_error=expired",
             "/ui/cameras/0193a",
             "/ui/settings",
         ] {

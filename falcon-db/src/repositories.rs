@@ -33,6 +33,7 @@ mod grant;
 mod hold;
 mod identity;
 mod journal;
+mod oidc_login;
 mod recording;
 mod replication;
 mod review;
@@ -82,6 +83,7 @@ pub use grant::{GrantRepo, SqlxGrantRepo};
 pub use hold::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use identity::{Identity, IdentityRepo, SqlxIdentityRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
+pub use oidc_login::{OidcLogin, OidcLoginRepo, SqlxOidcLoginRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use replication::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
@@ -214,6 +216,8 @@ pub struct Repositories {
     pub setup_tokens: Arc<dyn SetupTokenRepo>,
     pub grants: Arc<dyn GrantRepo>,
     pub sessions: Arc<dyn SessionRepo>,
+    /// Sign-ins under way at the OIDC issuer (adr/0103).
+    pub oidc_logins: Arc<dyn OidcLoginRepo>,
     pub api_tokens: Arc<dyn ApiTokenRepo>,
     pub alert_rules: Arc<dyn AlertRuleRepo>,
     pub alert_channels: Arc<dyn AlertChannelRepo>,
@@ -281,6 +285,7 @@ impl Repositories {
             setup_tokens: Arc::new(SqlxSetupTokenRepo::new(pool.clone()).as_replica(replica)),
             grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
             sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),
+            oidc_logins: Arc::new(SqlxOidcLoginRepo::new(pool.clone())),
             api_tokens: Arc::new(SqlxApiTokenRepo::new(pool.clone())),
             alert_rules: Arc::new(SqlxAlertRuleRepo::new(pool.clone())),
             alert_channels: Arc::new(SqlxAlertChannelRepo::new(pool.clone())),

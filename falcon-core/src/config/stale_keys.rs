@@ -12,6 +12,8 @@ use figment::Provider;
 const TAGGED_ENUM_KEYS: &[(&str, &str)] = &[
     ("storage.primary", "kind"),
     ("storage.encryption.key_vault", "source"),
+    ("auth.client_key", "source"),
+    ("auth.client_secret", "source"),
 ];
 
 /// For each layer, lowest precedence first, the tagged-enum keys it must

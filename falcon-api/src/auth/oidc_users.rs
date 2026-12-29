@@ -10,16 +10,24 @@ use super::principal::{CredentialKind, Permission, Principal};
 use super::{Authn, AuthnError, MAX_USERNAME_LEN, rejected, role_from_claims, secret};
 
 impl Authn {
-    /// Link a verified OIDC subject to its account, creating one on first
-    /// sign-in, and keep its role in step with the roles claim.
-    ///
-    /// The claim wins over the last-active-admin rule (adr/0039): the
-    /// issuer decides an OIDC account's role, so a demotion it claims is
-    /// followed even when it leaves no active admin.
+    /// The principal of a bearer token of the issuer's.
     pub(super) async fn oidc_principal(
         &self,
         claims: &OidcClaims,
     ) -> Result<Principal, AuthnError> {
+        let user = self.oidc_user(claims).await?;
+        let permissions = Permission::of_role(user.role);
+        self.principal(&user, permissions, CredentialKind::Oidc)
+            .await
+    }
+
+    /// Link a verified OIDC subject to its account, creating one on first
+    /// sign-in, and keep its role in step with the roles claim.
+    ///
+    /// The claim wins over the last-active-admin rule (adr/0103): the
+    /// issuer decides an OIDC account's role, so a demotion it claims is
+    /// followed even when it leaves no active admin.
+    pub(crate) async fn oidc_user(&self, claims: &OidcClaims) -> Result<User, AuthnError> {
         let users = &self.0.repos.users;
         let claimed = role_from_claims(&claims.roles);
         let user = match users.get_by_oidc(&claims.issuer, &claims.sub).await? {
@@ -40,9 +48,7 @@ impl Authn {
         if user.disabled {
             return Err(rejected(AuthFailureReason::DisabledAccount));
         }
-        let permissions = Permission::of_role(user.role);
-        self.principal(&user, permissions, CredentialKind::Oidc)
-            .await
+        Ok(user)
     }
 
     async fn provision_oidc(

@@ -1,5 +1,5 @@
-// Vitest tests for the auth module (node environment: WebCrypto via
-// globalThis.crypto, no DOM needed). The local-account flows run against a
+// Vitest tests for the auth module (node environment, no DOM needed). The
+// local-account flows run against a
 // stubbed `fetch` that records every request, so each test asserts the wire
 // contract (paths, CSRF header, bodies) and the store transition together.
 import { get } from "svelte/store";
@@ -9,27 +9,22 @@ import {
   CSRF_HEADER,
   apiHeaders,
   auth,
-  base64UrlEncode,
-  buildAuthorizeUrl,
-  codeChallenge,
   completeSetup,
-  decodeJwtPayload,
   failureMessage,
   initAuth,
+  issuerLoginUrl,
   logout,
-  oidcConfigured,
   onUnauthorized,
-  selectBearer,
   signIn,
-  silentRenew,
+  signInErrorMessage,
+  takeSignInError,
 } from "./auth";
 import type { FalconUiConfig } from "./config";
 
 const LOCAL: FalconUiConfig = {
   authEnabled: true,
-  issuer: null,
-  audience: null,
-  clientId: "falcon-web",
+  localAccounts: true,
+  oidc: false,
   version: null,
   revision: null,
   license: null,
@@ -81,19 +76,16 @@ afterEach(() => {
 describe("apiHeaders", () => {
   it("sends the CSRF header on every unsafe method and only there", () => {
     for (const m of ["POST", "PUT", "PATCH", "DELETE", "post"]) {
-      expect(apiHeaders(m, null, false)[CSRF_HEADER]).toBe("1");
+      expect(apiHeaders(m, false)[CSRF_HEADER]).toBe("1");
     }
     for (const m of ["GET", "HEAD", "OPTIONS", "get"]) {
-      expect(apiHeaders(m, null, false)[CSRF_HEADER]).toBeUndefined();
+      expect(apiHeaders(m, false)[CSRF_HEADER]).toBeUndefined();
     }
   });
 
-  it("adds the JSON content type and a held bearer token", () => {
-    expect(apiHeaders("GET", "tok", true)).toEqual({
-      "content-type": "application/json",
-      authorization: "Bearer tok",
-    });
-    expect(apiHeaders("GET", null, false)).toEqual({});
+  it("adds the JSON content type to a body", () => {
+    expect(apiHeaders("GET", true)).toEqual({ "content-type": "application/json" });
+    expect(apiHeaders("GET", false)).toEqual({});
   });
 });
 
@@ -108,17 +100,6 @@ describe("failureMessage", () => {
     expect(failureMessage(401, { title: "Invalid credentials", detail: "bad" }, null)).toBe("bad");
     expect(failureMessage(401, { title: "Invalid credentials" }, null)).toBe("Invalid credentials");
     expect(failureMessage(502, null, null)).toBe("Request failed (HTTP 502).");
-  });
-});
-
-describe("oidcConfigured", () => {
-  it("needs auth on, an issuer and a client id", () => {
-    expect(oidcConfigured(LOCAL)).toBe(false);
-    expect(oidcConfigured({ ...LOCAL, issuer: "https://idp.example" })).toBe(true);
-    expect(oidcConfigured({ ...LOCAL, issuer: "https://idp.example", clientId: null })).toBe(false);
-    expect(oidcConfigured({ ...LOCAL, issuer: "https://idp.example", authEnabled: false })).toBe(
-      false,
-    );
   });
 });
 
@@ -143,10 +124,10 @@ describe("initAuth", () => {
       "GET /api/me": { status: 200, body: { username: "alice" } },
     });
     await initAuth(LOCAL);
-    expect(get(auth)).toEqual({ phase: "authenticated", via: "session", who: "alice" });
+    expect(get(auth)).toEqual({ phase: "authenticated", who: "alice" });
   });
 
-  it("falls back to the login form without OIDC", async () => {
+  it("falls back to the login form", async () => {
     const calls = stubApi({
       "GET /api/setup": { status: 200, body: { required: false } },
       "GET /api/me": { status: 401, body: problem("unauthenticated") },
@@ -156,45 +137,21 @@ describe("initAuth", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("says on the login form why the identity provider signed nobody in", async () => {
+    const signedOutReplies = {
+      "GET /api/setup": { status: 200, body: { required: false } },
+      "GET /api/me": { status: 401 },
+    };
+    stubApi(signedOutReplies);
+    await initAuth({ ...LOCAL, oidc: true }, "why");
+    expect(get(auth)).toEqual({ phase: "unauthenticated", detail: "why" });
+  });
+
   it("reports an unreachable server", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("network down")));
     await initAuth(LOCAL);
     expect(get(auth).phase).toBe("error");
     expect(get(auth).detail).toContain("network down");
-  });
-});
-
-describe("a 401 during OIDC silent renewal", () => {
-  const OIDC: FalconUiConfig = { ...LOCAL, issuer: "https://idp.test" };
-
-  it("is left to the renewal in flight, which runs once", async () => {
-    stubApi({
-      "GET /api/setup": { status: 200, body: { required: false } },
-      "GET /api/me": { status: 401 },
-    });
-    const api = globalThis.fetch;
-    // Hold issuer discovery open so the boot-time renewal stays in flight.
-    const discoveries: ((e: Error) => void)[] = [];
-    vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
-      path.startsWith("https://idp.test/")
-        ? new Promise((_, reject) => discoveries.push(reject))
-        : api(path, init),
-    );
-    const booting = initAuth(OIDC);
-    await vi.waitFor(() => expect(discoveries).toHaveLength(1));
-    expect(get(auth)).toEqual({ phase: "pending" });
-
-    // Concurrent 401s and a second renewal request join the one in flight.
-    onUnauthorized();
-    onUnauthorized();
-    expect(get(auth)).toEqual({ phase: "pending" });
-    const again = silentRenew();
-
-    for (const fail of discoveries) fail(new Error("issuer down"));
-    await booting;
-    expect(await again).toBe(false);
-    expect(discoveries).toHaveLength(1);
-    expect(get(auth).phase).toBe("error");
   });
 });
 
@@ -220,7 +177,7 @@ describe("signIn", () => {
       password: "correct horse",
       transport: "cookie",
     });
-    expect(get(auth)).toEqual({ phase: "authenticated", via: "session", who: "alice" });
+    expect(get(auth)).toEqual({ phase: "authenticated", who: "alice" });
   });
 
   it("returns the server's uniform message and stays signed out", async () => {
@@ -264,7 +221,7 @@ describe("completeSetup", () => {
       username: "root",
       password: "long enough",
     });
-    expect(get(auth)).toEqual({ phase: "authenticated", via: "session", who: "root" });
+    expect(get(auth)).toEqual({ phase: "authenticated", who: "root" });
   });
 
   it("keeps the setup screen on a rejected token or password", async () => {
@@ -341,84 +298,30 @@ describe("logout and expiry", () => {
   });
 });
 
-describe("codeChallenge", () => {
-  it("matches the RFC 7636 appendix B vector", async () => {
-    // verifier → challenge pair straight from the RFC.
-    const challenge = await codeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
-    expect(challenge).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
-  });
-});
-
-describe("base64UrlEncode", () => {
-  it("uses the url-safe alphabet with no padding", () => {
-    expect(base64UrlEncode(new Uint8Array([251, 255, 190]))).toBe("-_--");
-    expect(base64UrlEncode(new Uint8Array([0]))).toBe("AA");
-  });
-});
-
-describe("buildAuthorizeUrl", () => {
-  it("pins S256 and carries state, nonce, and redirect_uri", () => {
-    const url = new URL(
-      buildAuthorizeUrl("https://idp.example/auth", {
-        clientId: "falcon-web",
-        redirectUri: "https://nvr.example/ui/auth/callback",
-        challenge: "c",
-        state: "s",
-        nonce: "n",
-      }),
+describe("the identity provider", () => {
+  it("is asked to come back to the page the browser is on", () => {
+    expect(issuerLoginUrl("/ui/exports?camera=1&x=2")).toBe(
+      "/api/auth/oidc/login?return_to=%2Fui%2Fexports%3Fcamera%3D1%26x%3D2",
     );
-    expect(url.searchParams.get("response_type")).toBe("code");
-    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(url.searchParams.get("client_id")).toBe("falcon-web");
-    expect(url.searchParams.get("redirect_uri")).toBe("https://nvr.example/ui/auth/callback");
-    expect(url.searchParams.get("state")).toBe("s");
-    expect(url.searchParams.get("nonce")).toBe("n");
-    expect(url.searchParams.get("scope")).toBe("openid profile email");
-    expect(url.searchParams.get("prompt")).toBeNull();
   });
 
-  it("adds prompt=none only for silent renewal", () => {
-    const url = new URL(
-      buildAuthorizeUrl("https://idp.example/auth", {
-        clientId: "falcon-web",
-        redirectUri: "https://nvr.example/ui/auth/callback",
-        challenge: "c",
-        state: "s",
-        nonce: "n",
-        prompt: "none",
-      }),
-    );
-    expect(url.searchParams.get("prompt")).toBe("none");
-  });
-});
-
-function fakeJwt(payload: Record<string, unknown>): string {
-  const b64 = (o: unknown) =>
-    btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${b64({ alg: "RS256" })}.${b64(payload)}.sig`;
-}
-
-describe("selectBearer", () => {
-  it("prefers a JWT access token", () => {
-    const jwt = fakeJwt({ sub: "a" });
-    expect(selectBearer({ access_token: jwt, id_token: "x.y.z" })).toBe(jwt);
+  it("has its failure taken out of the address", () => {
+    const replaced: string[] = [];
+    vi.stubGlobal("location", { href: "https://nvr.example/ui?a=1&sign_in_error=denied" });
+    vi.stubGlobal("history", {
+      replaceState: (_state: unknown, _title: string, url: string) => replaced.push(url),
+    });
+    expect(takeSignInError()).toBe(signInErrorMessage("denied"));
+    expect(replaced).toEqual(["/ui?a=1"]);
+    vi.stubGlobal("location", { href: "https://nvr.example/ui?a=1" });
+    expect(takeSignInError()).toBeUndefined();
+    expect(replaced).toHaveLength(1);
   });
 
-  it("falls back to the id_token for opaque access tokens", () => {
-    expect(selectBearer({ access_token: "opaque", id_token: "x.y.z" })).toBe("x.y.z");
-  });
-
-  it("returns null when the response carries nothing usable", () => {
-    expect(selectBearer({})).toBeNull();
-  });
-});
-
-describe("decodeJwtPayload", () => {
-  it("round-trips claims", () => {
-    expect(decodeJwtPayload(fakeJwt({ sub: "me", exp: 123 }))).toEqual({ sub: "me", exp: 123 });
-  });
-
-  it("returns null for garbage", () => {
-    expect(decodeJwtPayload("not-a-jwt")).toBeNull();
+  it("has a sentence for every failure, and one for those to come", () => {
+    const codes = ["issuer_unavailable", "unavailable", "expired", "denied", "disabled"];
+    const said = [...codes, "throttled", "failed"].map(signInErrorMessage);
+    expect(new Set(said).size).toBe(said.length);
+    expect(signInErrorMessage("<b>")).toBe(signInErrorMessage("failed"));
   });
 });

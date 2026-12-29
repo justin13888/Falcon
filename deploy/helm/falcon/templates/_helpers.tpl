@@ -62,6 +62,9 @@ applied.
 {{- if and .Values.masterKey.enabled (not .Values.masterKey.existingSecret) (not .Values.masterKey.value) }}
 {{- fail "masterKey: set masterKey.existingSecret (a Secret holding `falcon generate-key` output) or masterKey.value. Set masterKey.enabled: false only with storage encryption disabled in config." }}
 {{- end }}
+{{- if and .Values.oidc.clientKey.existingSecret .Values.oidc.clientSecret.existingSecret }}
+{{- fail "oidc.clientKey and oidc.clientSecret are alternatives: set one." }}
+{{- end }}
 {{- if and .Values.ingress.enabled .Values.httpRoute.enabled }}
 {{- fail "ingress and httpRoute are alternatives: enable one." }}
 {{- end }}

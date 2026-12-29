@@ -146,9 +146,8 @@ fn auth_config(issuer: &str) -> AuthConfig {
     }
 }
 
-async fn verifier_for(issuer: &str) -> OidcVerifier {
+fn verifier_for(issuer: &str) -> OidcVerifier {
     OidcVerifier::from_config(&auth_config(issuer))
-        .await
         .expect("verifier must build against the mock issuer")
 }
 
@@ -163,7 +162,7 @@ async fn reason_of(verifier: &OidcVerifier, token: &str) -> AuthFailureReason {
 #[tokio::test]
 async fn garbage_token_classifies_as_malformed() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     assert_eq!(
         reason_of(&verifier, "not-a-jwt").await,
         AuthFailureReason::Malformed
@@ -173,7 +172,7 @@ async fn garbage_token_classifies_as_malformed() {
 #[tokio::test]
 async fn token_without_kid_classifies_as_missing_kid() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(None)
         .sign();
@@ -186,7 +185,7 @@ async fn token_without_kid_classifies_as_missing_kid() {
 #[tokio::test]
 async fn unknown_kid_classifies_and_carries_the_kid() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(Some("no-such-key".to_string()))
         .sign();
@@ -200,7 +199,7 @@ async fn unknown_kid_classifies_and_carries_the_kid() {
 #[tokio::test]
 async fn expired_token_classifies_as_expired() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .expired(600)
         .sign();
@@ -213,7 +212,7 @@ async fn expired_token_classifies_as_expired() {
 #[tokio::test]
 async fn wrong_audience_classifies_as_bad_audience() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let token = TokenBuilder::new(issuer.issuer_url(), "someone-else").sign();
     assert_eq!(
         reason_of(&verifier, &token).await,
@@ -224,7 +223,7 @@ async fn wrong_audience_classifies_as_bad_audience() {
 #[tokio::test]
 async fn wrong_issuer_classifies_as_bad_issuer() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let token = TokenBuilder::new("https://evil.example", "falcon").sign();
     assert_eq!(
         reason_of(&verifier, &token).await,
@@ -235,7 +234,7 @@ async fn wrong_issuer_classifies_as_bad_issuer() {
 #[tokio::test]
 async fn tampered_signature_classifies_as_bad_signature() {
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let mut token = TokenBuilder::new(issuer.issuer_url(), "falcon").sign();
     // Flip the last signature character to a different base64url character.
     let tampered = if token.ends_with('A') { 'B' } else { 'A' };
@@ -257,7 +256,7 @@ async fn token_without_sub_classifies_as_missing_claim() {
         iat: i64,
     }
     let issuer = MockIssuer::start().await;
-    let verifier = verifier_for(&issuer.issuer_url()).await;
+    let verifier = verifier_for(&issuer.issuer_url());
     let now = jiff::Timestamp::now().as_second();
     let claims = NoSubClaims {
         iss: issuer.issuer_url(),
@@ -298,7 +297,7 @@ async fn non_rsa_ec_jwk_classifies_as_unsupported_key() {
         .mount(&server)
         .await;
 
-    let verifier = verifier_for(&issuer).await;
+    let verifier = verifier_for(&issuer);
     let token = TokenBuilder::new(&issuer, "falcon").sign();
     assert_eq!(
         reason_of(&verifier, &token).await,
@@ -327,7 +326,7 @@ async fn jwks_fetch_failure_classifies_as_jwks_unavailable() {
         .mount(&server)
         .await;
 
-    let verifier = verifier_for(&issuer).await;
+    let verifier = verifier_for(&issuer);
     let token = TokenBuilder::new(&issuer, "falcon").sign();
     assert_eq!(
         reason_of(&verifier, &token).await,

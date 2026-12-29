@@ -1,5 +1,5 @@
 //! `/api/auth` and `/api/setup`: password sign-in, sign-out, and creating
-//! the first admin (adr/0005, adr/0039).
+//! the first admin (adr/0005, adr/0103).
 //!
 //! A sign-in that fails answers one uniform 401 whatever was wrong, after
 //! the same argon2id work, so it reveals neither whether the account
@@ -46,6 +46,11 @@ pub(crate) enum SignInError {
     #[error("{0}")]
     #[problem(status = 401, title = "Invalid credentials")]
     InvalidCredentials(&'static str),
+
+    /// The server takes no passwords: `auth.local_accounts` is off.
+    #[error("local accounts are off on this server; sign in through its identity provider")]
+    #[problem(status = 403, title = "Local accounts are off")]
+    LocalAccountsOff,
 
     /// Too many failures from this account name or client address.
     #[error("too many failed attempts; retry later")]
@@ -111,9 +116,9 @@ fn retry_seconds(wait: Duration) -> u64 {
 }
 
 /// The session cookie a sign-in sets, or the removal a sign-out sends.
-fn session_cookie(authn: &Authn, value: Option<&str>) -> Cookie {
+pub(super) fn session_cookie(authn: &Authn, value: Option<(&str, Duration)>) -> Cookie {
     let mut cookie = match value {
-        Some(v) => Cookie::new(SESSION_COOKIE, v.to_owned()).max_age(authn.settings().session_ttl),
+        Some((v, ttl)) => Cookie::new(SESSION_COOKIE, v.to_owned()).max_age(ttl),
         None => Cookie::removal(SESSION_COOKIE),
     }
     .path("/")
@@ -135,6 +140,10 @@ pub(crate) async fn login(
     Json(body): Json<Login>,
 ) -> Result<WithHeaders<Json<LoginSession>, SetCookieHeaders>, SignInError> {
     let authn = &api.auth;
+    let settings = authn.settings();
+    if settings.enforced && !settings.local_accounts {
+        return Err(SignInError::LocalAccountsOff);
+    }
     let name = body.username.trim().to_lowercase();
     let keys = limit_keys(LimitKey::User(name.clone()));
     let user = guarded(authn, &keys, check_login(&api, &name, body.password)).await?;
@@ -148,6 +157,7 @@ pub(crate) async fn login(
                 LoginTransport::Cookie => SessionTransport::Cookie,
                 LoginTransport::Bearer => SessionTransport::Bearer,
             },
+            settings.session_ttl,
         )
         .await?;
     write_audit(
@@ -162,7 +172,9 @@ pub(crate) async fn login(
     let mut cookies = SetCookieHeaders::default();
     let token = match transport {
         LoginTransport::Cookie => {
-            cookies.cookies.push(session_cookie(authn, Some(&secret)));
+            cookies
+                .cookies
+                .push(session_cookie(authn, Some((&secret, settings.session_ttl))));
             None
         }
         LoginTransport::Bearer => Some(secret),
@@ -243,7 +255,7 @@ pub(crate) async fn logout(
 pub(crate) async fn setup_status(
     Inject(api): Inject<Arc<ApiContext>>,
 ) -> Result<Json<SetupStatus>, ApiError> {
-    let required = api.auth.settings().enforced && api.repositories.users.count().await? == 0;
+    let required = api.auth.setup_allowed() && api.repositories.users.count().await? == 0;
     Ok(Json(SetupStatus { required }))
 }
 
@@ -260,7 +272,7 @@ pub(crate) async fn setup(
     // stands in only where no client address is known.
     let keys = match RequestMeta::current().client_ip {
         Some(ip) => vec![LimitKey::Client(ip)],
-        None => vec![LimitKey::Setup],
+        None => vec![LimitKey::Unknown],
     };
     guarded(&api.auth, &keys, create_first_admin(&api, body)).await
 }
@@ -278,7 +290,7 @@ async fn create_first_admin(
     if api.repositories.users.count().await? > 0 {
         return Err(setup_complete());
     }
-    if !api.auth.settings().enforced {
+    if !api.auth.setup_allowed() {
         return Err(ApiError::Conflict("setup is not open on this server".into()).into());
     }
     // Known by its digest alone, so timing reveals nothing about a token.

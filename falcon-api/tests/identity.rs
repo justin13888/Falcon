@@ -1,5 +1,5 @@
 //! Local accounts, sessions, API tokens, OIDC sign-in, roles and per-camera
-//! grants, enforced across the routes (adr/0005, adr/0039).
+//! grants, enforced across the routes (adr/0005, adr/0103).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -919,7 +919,7 @@ async fn servers_sharing_a_database_take_each_others_setup_token() {
     let tokens = falcon_db::SqlxSetupTokenRepo::new(h.infra.pool.clone());
     let mut repos = h.infra.repos.clone();
     repos.setup_tokens = Arc::new(tokens.as_replica(replica));
-    let theirs = falcon_api::Authn::new(repos, AuthSettings::default(), None);
+    let theirs = falcon_api::Authn::new(repos, AuthSettings::default(), None, None);
     let ours = h.api.context().auth.issue_setup_token().await;
     let ours = ours.unwrap().unwrap();
     let theirs = theirs.issue_setup_token().await.unwrap().unwrap();

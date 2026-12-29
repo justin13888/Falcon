@@ -132,14 +132,20 @@ See [Accounts and access](../operations/accounts.md).
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | `false` works only in builds with the `dev-noauth` feature |
+| `local_accounts` | `true` | `false` leaves OIDC as the only way in |
 | `session_ttl` | `30d` | how long a sign-in lasts |
+| `oidc_session_ttl` | `24h` | how long one through OIDC lasts |
 | `login_max_failures` | `5` | failures before a user name or address is locked out |
 | `login_window` | `15m` | the time they are counted over |
-| `issuer`, `audience` | unset | turn on OIDC; set both or neither |
+| `issuer` | unset | the OIDC provider. Needs `client_id` or `audience` |
+| `client_id` | unset | the client Falcon signs people in as. Needs one of the next two |
+| `client_key` | unset | its Ed25519 key in PKCS#8, as PEM or base64: `{ source = "file", path = "…" }`, or `{ source = "env", var = "…" }` |
+| `client_secret` | unset | its secret, from the same sources, for a provider that takes no key |
+| `audience` | `client_id` | `aud` of the provider's tokens the API accepts as bearer tokens |
 | `roles_claim` | `"roles"` | token claim with `viewer`, `operator` or `admin` |
 | `jwks_cache_ttl` | `10m` | how long the issuer's keys are kept |
 | `clock_skew` | `30s` | clock difference allowed with the issuer |
-| `browser_client_id` | `"falcon-web"` | OIDC client id of the web app |
+| `browser_client_id` | unset | no longer used; accepted with a warning, and to be removed |
 
 ## Import: runtime settings and cameras
 

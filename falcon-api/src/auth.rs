@@ -1,6 +1,6 @@
-//! Identity (adr/0005, adr/0039): local accounts with argon2id passwords,
-//! server-side sessions, scoped API tokens, optional OIDC, and the
-//! viewer/operator/admin roles with per-camera grants.
+//! Identity (adr/0005, adr/0103): local accounts with argon2id passwords,
+//! server-side sessions, scoped API tokens, optional OIDC (adr/0103), and
+//! the viewer/operator/admin roles with per-camera grants.
 //!
 //! [`Authn`] turns a presented credential into a [`Principal`]. The schemes
 //! that carry credentials live in [`crate::security`]; the operations that
@@ -26,7 +26,7 @@ use tracing::warn;
 
 pub use failure::{AuthFailureReason, AuthRejection, AuthTransport, record_auth_failure};
 pub use limiter::{Attempt, LimitKey, LoginLimiter};
-pub use oidc::{OidcClaims, OidcInitError, OidcVerifier, TokenVerifier};
+pub use oidc::{OidcClaims, OidcInitError, OidcSignIn, OidcVerifier, SignInFailure, TokenVerifier};
 pub(crate) use password::verify_password;
 pub use password::{
     MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, PasswordError, hash_password, hash_password_blocking,
@@ -38,6 +38,13 @@ pub use stream_token::{STREAM_TOKEN_TTL, StreamKey};
 
 /// The longest username, in bytes.
 pub(crate) const MAX_USERNAME_LEN: usize = 64;
+
+/// How long somebody has to sign in at the OIDC issuer.
+pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// The most sign-ins one client address begins at the issuer in that time.
+/// Many people may share an address; each one costs a row and a request.
+const MAX_BEGUN: u32 = 100;
 
 /// Why a credential did not authenticate.
 #[derive(Debug)]
@@ -73,6 +80,12 @@ pub struct AuthSettings {
     pub enforced: bool,
     /// How long a login session lives (`auth.session_ttl`).
     pub session_ttl: Duration,
+    /// How long one lives that was signed in at the OIDC issuer
+    /// (`auth.oidc_session_ttl`).
+    pub oidc_session_ttl: Duration,
+    /// Whether accounts that did not come from the issuer count, and
+    /// first-run setup is open (`auth.local_accounts`).
+    pub local_accounts: bool,
     /// Mark the session cookie `Secure`: the public origin is HTTPS.
     pub cookie_secure: bool,
     /// `auth.login_max_failures`.
@@ -88,6 +101,8 @@ impl Default for AuthSettings {
         Self {
             enforced: true,
             session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
+            oidc_session_ttl: Duration::from_secs(24 * 60 * 60),
+            local_accounts: true,
             cookie_secure: true,
             login_max_failures: 5,
             login_window: Duration::from_secs(15 * 60),
@@ -105,7 +120,10 @@ struct Inner {
     repos: Repositories,
     settings: AuthSettings,
     oidc: Option<Arc<dyn TokenVerifier>>,
+    sign_in: Option<OidcSignIn>,
     limiter: LoginLimiter,
+    /// Sign-ins begun at the issuer, which anybody may do.
+    begun: LoginLimiter,
 }
 
 impl std::fmt::Debug for Authn {
@@ -123,13 +141,16 @@ impl Authn {
         repos: Repositories,
         settings: AuthSettings,
         oidc: Option<Arc<dyn TokenVerifier>>,
+        sign_in: Option<OidcSignIn>,
     ) -> Self {
         let limiter = LoginLimiter::new(settings.login_max_failures, settings.login_window);
         Self(Arc::new(Inner {
             repos,
             settings,
             oidc,
+            sign_in,
             limiter,
+            begun: LoginLimiter::new(MAX_BEGUN, SIGN_IN_TTL),
         }))
     }
 
@@ -141,6 +162,23 @@ impl Authn {
     #[must_use]
     pub fn limiter(&self) -> &LoginLimiter {
         &self.0.limiter
+    }
+
+    /// The client people sign in through at the OIDC issuer, if any.
+    #[must_use]
+    pub fn sign_in(&self) -> Option<&OidcSignIn> {
+        self.0.sign_in.as_ref()
+    }
+
+    /// Counts the sign-ins each client begins at the issuer.
+    pub(crate) fn begun(&self) -> &LoginLimiter {
+        &self.0.begun
+    }
+
+    /// Whether first-run setup may create the first admin.
+    #[must_use]
+    pub fn setup_allowed(&self) -> bool {
+        self.0.settings.enforced && self.0.settings.local_accounts
     }
 
     /// When no account exists yet, issue a one-time setup token and return
@@ -155,7 +193,7 @@ impl Authn {
         if !self.0.settings.enforced {
             return Ok(None);
         }
-        if repos.users.count().await? > 0 {
+        if !self.setup_allowed() || repos.users.count().await? > 0 {
             repos.setup_tokens.clear().await?;
             return Ok(None);
         }

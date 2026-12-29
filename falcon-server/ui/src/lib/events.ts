@@ -4,7 +4,7 @@
 import { type Readable, writable } from "svelte/store";
 
 import type { Schemas } from "./api";
-import { apiHeaders, onUnauthorized, token } from "./auth";
+import { apiHeaders, onUnauthorized } from "./auth";
 import { SseParser } from "./sse";
 
 export type StreamEvent = Schemas["StreamEvent"];
@@ -73,7 +73,7 @@ export function connectEvents(): () => void {
         cache: "no-store",
         signal: mine.signal,
         headers: {
-          ...apiHeaders("GET", token(), false),
+          ...apiHeaders("GET", false),
           accept: "text/event-stream",
           ...(lastId === null ? {} : { "last-event-id": lastId }),
         },

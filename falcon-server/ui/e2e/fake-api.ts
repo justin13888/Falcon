@@ -15,7 +15,7 @@ type Schemas = components["schemas"];
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
-// `content_security_policy` in falcon-server/src/ui.rs, without an issuer.
+// `content_security_policy` in falcon-server/src/ui.rs.
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; " +
   "media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self'; " +
@@ -258,8 +258,6 @@ export interface Received {
   contentType: string | undefined;
   /** Whether the app closed the request before it was answered. */
   abandoned: boolean;
-  /** The `Authorization` header. */
-  authorization: string | undefined;
   /** The `Last-Event-ID` header. */
   lastEventId: string | undefined;
 }
@@ -292,10 +290,12 @@ type Handler = (call: Call) => unknown;
 export class FakeApi {
   // What a test sets before the app opens, or reads after.
   signedIn = true;
-  /** Whether an identity provider, here `/issuer`, is set up. */
+  /** Whether the server signs people in at an identity provider. */
   oidc = false;
-  /** Whether somebody is signed in at the identity provider. */
-  issuerSession = false;
+  /** Whether a username and password sign anyone in. */
+  localAccounts = true;
+  /** Why the identity provider signs nobody in, as the server says it. */
+  oidcFailure: string | null = null;
   /** Whether the pictures of review items are stored yet. */
   pictured = true;
   setupRequired = false;
@@ -435,8 +435,6 @@ export class FakeApi {
   #streams = new Set<ServerResponse>();
   /** Every event sent, whose place in it, from 1, is its id. */
   #journal: string[] = [];
-  /** The nonce of the authorization request being answered. */
-  #nonce = "";
 
   constructor() {
     this.#server = createServer((request, response) => {
@@ -509,18 +507,17 @@ export class FakeApi {
       csrf: request.headers["x-falcon-csrf"] !== undefined,
       contentType,
       abandoned: false,
-      authorization: request.headers.authorization,
       lastEventId: request.headers["last-event-id"]?.toString(),
     };
     this.received.push(received);
     response.on("close", () => {
       received.abandoned = !response.writableEnded;
     });
-    if (url.pathname === "/issuer/authorize") {
-      response.writeHead(302, { location: this.#authorize(url.searchParams) }).end();
+    if (url.pathname === "/api/auth/oidc/login" && this.oidc) {
+      response.writeHead(303, { location: this.#signInAtIssuer(url.searchParams) }).end();
       return;
     }
-    if (url.pathname === "/api/events/stream" && this.#known(received)) {
+    if (url.pathname === "/api/events/stream" && this.signedIn) {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       response.write(": connected\n\n");
       // As the server does: what came after the id it is told, or nothing.
@@ -569,7 +566,8 @@ export class FakeApi {
       revision: "abc123",
       license: "AGPL-3.0-only",
       sourceUrl: "https://example.com/source",
-      ...(this.oidc ? { issuer: `${this.url}/issuer`, audience: "falcon", clientId: "web" } : {}),
+      localAccounts: this.localAccounts,
+      oidc: this.oidc,
     };
     const shell = await readFile(`${DIST}index.html`, "utf8");
     response
@@ -581,39 +579,21 @@ export class FakeApi {
       .end(shell.replace("__FALCON_UI_CONFIG__", JSON.stringify(config).replaceAll('"', "&quot;")));
   }
 
-  /** Whether a request came with a session or with the issuer's token. */
-  #known({ authorization }: Received): boolean {
-    return this.signedIn || (this.oidc && authorization === `Bearer ${this.#token()}`);
-  }
-
-  /** The issuer's token, for the last sign-in it was asked for. */
-  #token(): string {
-    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const claims = { sub: ALICE, email: "alice@example.com", nonce: this.#nonce };
-    return `${part({ alg: "none" })}.${part(claims)}.signature`;
-  }
-
-  /** Where the issuer sends the browser back to: silently only once somebody signed in there. */
-  #authorize(query: URLSearchParams): string {
-    const back = new URL(query.get("redirect_uri") ?? "");
-    back.searchParams.set("state", query.get("state") ?? "");
-    if (query.get("prompt") === "none" && !this.issuerSession) {
-      back.searchParams.set("error", "login_required");
-    } else {
-      this.issuerSession = true;
-      this.#nonce = query.get("nonce") ?? "";
-      back.searchParams.set("code", "code");
-    }
-    return back.href;
+  /** Where the browser ends once the identity provider is done with it. */
+  #signInAtIssuer(query: URLSearchParams): string {
+    if (this.oidcFailure !== null) return `/ui?sign_in_error=${this.oidcFailure}`;
+    this.signedIn = true;
+    // An account exists now.
+    this.setupRequired = false;
+    return query.get("return_to") ?? "/ui";
   }
 
   #answer(received: Received): unknown {
     const { method, path } = received;
     const refusal = this.refusals.get(`${method} ${path}`);
     if (refusal !== undefined) throw new Refusal(...refusal);
-    const open =
-      ["/api/setup", "/api/auth/login", "/readyz"].includes(path) || path.startsWith("/issuer/");
-    if (!open && !this.#known(received)) throw new Refusal(401, "sign in first");
+    const open = ["/api/setup", "/api/auth/login", "/readyz"].includes(path);
+    if (!open && !this.signedIn) throw new Refusal(401, "sign in first");
     // As the server does, for a caller who came with the session cookie.
     if (!open && this.signedIn && method !== "GET" && !received.csrf) {
       throw new Refusal(403, "no CSRF header");
@@ -750,17 +730,6 @@ export class FakeApi {
 
   readonly #routes: [string, Handler][] = [
     ["GET /readyz", () => ({ status: "ready", checks: { database: "ok", storage: "ok" } })],
-    [
-      "GET /issuer/.well-known/openid-configuration",
-      () => ({
-        authorization_endpoint: `${this.url}/issuer/authorize`,
-        token_endpoint: `${this.url}/issuer/token`,
-      }),
-    ],
-    [
-      "POST /issuer/token",
-      () => ({ access_token: "opaque", id_token: this.#token(), expires_in: 3600 }),
-    ],
     ["GET /api/setup", () => ({ required: this.setupRequired })],
     [
       "POST /api/setup",

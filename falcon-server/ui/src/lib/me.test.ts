@@ -10,9 +10,8 @@ import { type Me, isAdmin, me, refreshMe } from "./me";
 
 const LOCAL: FalconUiConfig = {
   authEnabled: true,
-  issuer: null,
-  audience: null,
-  clientId: null,
+  localAccounts: true,
+  oidc: false,
   version: null,
   revision: null,
   license: null,
